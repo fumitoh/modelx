@@ -188,6 +188,20 @@ Backward Incompatible Changes
   were those of the copy. The value of the Reference, and what the
   formulas see, are unchanged.
 
+* A Reference made by :meth:`~modelx.core.space.UserSpace.relref`
+  in a Space ``P``, or in a Space inside ``P``, to a Space outside ``P``
+  whose name begins with the name of ``P``, or to a Cells or a Space
+  inside such a Space, now makes the ItemSpaces of ``P`` fail, as one
+  to any other Space outside ``P`` does: with ``P.relref(r=PX)``,
+  ``P[1]`` raises :class:`~modelx.core.errors.FormulaError` from
+  ``ValueError: 'PX' referred as 'P.r' is out of 'P'``.
+  ``P[1]`` used to be made, with the faults that the same Reference
+  made without ``relref`` had (see Bug Fixes): every formula of
+  ``P[1]``, or of the DynamicSpace in it whose Space holds the
+  Reference, failed, or, for ``Base.relref(rates=Base_Rates)`` where
+  ``Base`` has a child ``Rates``, ``Base[1].rates`` was
+  ``Base[1].Rates``, with no error.
+
 
 Bug Fixes
 ============
@@ -319,7 +333,9 @@ Bug Fixes
   So ``P[1].r`` was missing, and every formula of ``P[1]`` raised
   :obj:`AttributeError`
   (``'NoneType' object has no attribute 'interface'``),
-  also one that does not read ``r``;
+  also one that does not read ``r``
+  (for a Reference of ``P.Child``, ``P[1].Child.r`` was missing,
+  and every formula of ``P[1].Child`` raised);
   ``P[1]._get_object("r")`` raised :obj:`NameError`, and with
   ``as_proxy=True`` it gave a proxy whose ``value`` and ``name`` raised
   :obj:`AttributeError`;
@@ -328,12 +344,19 @@ Bug Fixes
   of the Model raised :obj:`AttributeError`, and the Model's
   ``_baseattrs`` :obj:`RuntimeError`, so spyder-modelx could not show
   the Model.
-  ``P[1].r`` is now ``PX``, as ``P.r`` is, and its proxy is that of
-  ``P.r``. A Reference made by ``relref``, whose value must be inside
-  ``P``, now makes ``P[1]`` fail as for any other Space outside ``P``,
-  with :class:`~modelx.core.errors.FormulaError` from
-  ``ValueError: 'PX' referred as 'P.r' is out of 'P'``,
-  where ``P[1]`` was made and its formulas failed as above.
+  modelx looked for the copy by the part of the name after ``P``'s and
+  one more character, so when that part named a member of ``P``, the
+  Reference referred to ``P[1]``'s copy of that member instead, with no
+  error: for ``Base.rates = Base_Rates``, where ``Base`` has a child
+  ``Rates``, ``Base[1].rates`` was ``Base[1].Rates``, and a formula
+  that reads ``rates.q()`` gave 0.01, the value of ``Base.Rates.q``,
+  in ``Base[1]``, where it gives 0.02, the value of ``Base_Rates.q``,
+  in ``Base``.
+  ``P[1].r`` is now ``PX`` and ``Base[1].rates`` is ``Base_Rates``,
+  as in ``P`` and ``Base``, and their proxies are those of ``P.r`` and
+  ``Base.rates``.
+  A Reference made by ``relref`` now makes ``P[1]`` fail
+  (see Backward Incompatible Changes).
 
 * An ItemSpace can be made from a Space whose derived Reference has
   the mode ``'auto'`` and refers, relative to the sub Space, to a Space

@@ -479,7 +479,11 @@ with other parameters.
        it gives ``PX``, and with ``as_proxy=True`` the proxy of ``P.r``.
        Before, it raised :obj:`NameError`,
        and with ``as_proxy=True`` it gave a proxy whose ``value``,
-       ``name`` and ``_idstr`` raised :obj:`AttributeError`.
+       ``name`` and ``_idstr`` raised :obj:`AttributeError`;
+       when the part of the name of ``PX`` after the name of ``P``
+       and one more character named a member of ``P``,
+       it gave the ItemSpace's copy of that member,
+       and with ``as_proxy=True`` a proxy that stood for that copy.
 
 ``Model._get_from_name(name)``
     Finds an object by its ``_idstr``.
@@ -1352,7 +1356,11 @@ for tools that show a model in another process, such as spyder-modelx.
        the dicts of the ItemSpaces of ``P``, of their ``refs`` views
        and of every object that has them in its tree, the Model's
        included, raised :obj:`AttributeError`, and the Model's
-       ``_baseattrs`` raised :obj:`RuntimeError`.
+       ``_baseattrs`` raised :obj:`RuntimeError`;
+       when the part of the name of ``PX`` after the name of ``P``
+       and one more character named a member of ``P``,
+       the record of ``r`` was that of the ItemSpace's copy
+       of that member.
 
     ``extattrs`` is a list of further names to add to the dicts.
     It is passed down to every object that the walk reaches.

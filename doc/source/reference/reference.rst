@@ -203,8 +203,12 @@ the Reference of ``B`` that it copies.
    and :attr:`~ReferenceProxy.refmode` raised :obj:`AttributeError`.
    A Reference to a Space beside ``B`` whose name begins with the name
    of ``B``, as ``Space1X`` is for ``Space1``, was taken to be inside
-   ``B``: in the ItemSpace it was missing, and every formula of the
-   ItemSpace failed.
+   ``B``. In the ItemSpace, or in the DynamicSpace in it whose Space
+   holds the Reference, it was missing, and every formula of that Space
+   failed. When the part of its name after the name of ``B`` and one
+   more character named a member of ``B``, as for ``Space1_Rates`` and
+   ``Space1.Rates``, it referred to the ItemSpace's copy of that member
+   instead, with no error.
 
 
 .. _reference-proxy-refmode:

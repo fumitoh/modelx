@@ -212,6 +212,17 @@ class DynamicSpaceImpl(BaseSpaceImpl):
                     # ('... no attribute 'name'') (fix-reference-identity/
                     # g06). With 'relative', P[1] is now refused as for any
                     # other sibling: "'PX' referred as 'P.r' is out of 'P'".
+                    # The binding returned below when the tree has no copy
+                    # fixes P.r = PX too, as 'PX'[len('P') + 1:] is '',
+                    # which names no copy. Only the boundary fixes a
+                    # sibling whose name, past the Space's name and one
+                    # more character, names a member of the Space: for
+                    # Base.rates = Base_Rates, where Base has a child
+                    # Rates, the slot held Base[1].Rates, and
+                    # Base[1].rate(), which reads rates.q(), gave
+                    # Base.Rates.q's 0.01 with no error, where Base.rate()
+                    # gave Base_Rates.q's 0.02; with 'relative', Base[1]
+                    # was made, with the same 0.01.
                     copy = self.rootspace.get_impl_from_name(
                         impl[len(root) + 1:])   # +1 to remove preceding dot
                     if copy is not None:

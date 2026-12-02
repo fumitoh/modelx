@@ -295,7 +295,7 @@ class ReferenceProxy:
         impl = self._impl
         # An isinstance test, not a try. Before resolved slots, a proxy's
         # impl could be an item's DynamicSpaceImpl, ItemSpaceImpl or
-        # DynamicCellsImpl, or None, and a whole-model
+        # DynamicCellsImpl, or None; without this test a whole-model
         # _get_attrdict(['_is_derived']) raised
         # "AttributeError: 'DynamicSpaceImpl' object has no attribute
         # 'is_derived'". modelx no longer makes such proxies; the test stays
