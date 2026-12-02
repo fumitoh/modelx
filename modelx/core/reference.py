@@ -294,9 +294,10 @@ class ReferenceProxy:
             value the model file holds: an int for a Reference of a
             UserSpace whose value is that of an IOSpec, in a model saved
             in serializer version 7 or earlier, the default format
-            before modelx 0.32, and any other mode given to ``set_ref``,
-            as a str, such as ``'sideways'``, or ``'None'`` for
-            :obj:`None`.
+            before modelx 0.32, and, for a Reference whose value is a
+            modelx object, such as a Cells or a Space, any other mode
+            given to ``set_ref``, as a str, such as ``'sideways'``, or
+            ``'None'`` for :obj:`None`.
             This is not part of the frozen contract and may change.
 
         Raises:

@@ -549,6 +549,11 @@ with other parameters.
     The other members of a proxy whose Reference is no longer bound
     still answer, and its ``value`` is the value that the Reference had,
     so a tool gets a new proxy.
+    The exception is ``_idtuple`` while the Space or the ItemSpace
+    that held the Reference is deleted:
+    ``parent`` and ``_parent`` are then that deleted object,
+    and ``_idtuple`` raises
+    :class:`~modelx.core.errors.DeletedObjectError`.
     ``repr()`` of such a proxy shows a null object. ::
 
         >>> base.tmp = 1
@@ -1331,8 +1336,10 @@ Equality and hash
          UserSpace whose value is the value of an IOSpec,
          in a model saved in serializer version 7 or earlier,
          the default format before modelx 0.32;
-       * after :func:`~modelx.read_model`, the str of any other mode
-         given to ``set_ref``, such as ``'sideways'``,
+       * after :func:`~modelx.read_model`, for a Reference whose value
+         is a modelx object, such as a Cells or a Space,
+         the str of any other mode given to ``set_ref``,
+         such as ``'sideways'``,
          or ``'None'`` and ``'42'`` for :obj:`None` and ``42``.
 
        Through an ItemSpace, or a DynamicSpace in it,

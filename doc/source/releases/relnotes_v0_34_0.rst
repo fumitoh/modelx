@@ -186,8 +186,11 @@ Backward Incompatible Changes
   ``<DynamicReferenceProxy null object>``, where it showed the
   Reference, as in ``<ReferenceProxy Model1.Base.rate>``.
   The other members of such a proxy still answer, and its ``value``
-  is the value the Reference had. The proxies of a closed Model's
-  References stay valid, as the closed Model does.
+  is the value the Reference had, except that ``_idtuple`` raises
+  :class:`~modelx.core.errors.DeletedObjectError`, as it did before,
+  while the Space or the ItemSpace that held the Reference is deleted.
+  The proxies of a closed Model's References stay valid, as the closed
+  Model does.
 
 
 Bug Fixes
