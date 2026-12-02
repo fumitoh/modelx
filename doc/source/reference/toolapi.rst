@@ -1315,7 +1315,8 @@ Equality and hash
     A global Reference, also through a Space or an ItemSpace,
     an argument of an ItemSpace, and the ``_self``, ``_space`` and
     ``_model`` of a Space have no mode: :obj:`None`.
-    See :ref:`reference-proxy-refmode` for what each mode does. ::
+    :ref:`reference-proxy-refmode` says how a Reference gets its mode,
+    and :meth:`~modelx.core.space.UserSpace.set_ref` what each mode does. ::
 
         >>> [p.refmode for p in (rate, item._get_object("i", as_proxy=True),
         ...                      m._get_object("scale", as_proxy=True))]
