@@ -30,6 +30,8 @@ Most examples on this page use this model::
 
     >>> child = proj.new_space("Child")
 
+    >>> proj.rel = child
+
     >>> bar = proj.new_cells("bar", formula=lambda: i)
 
     >>> m.scale = 10
@@ -350,8 +352,10 @@ with other parameters.
     so an ``_idstr`` that contains one is valid only while that ItemSpace lives.
     On a ReferenceProxy, a global Reference has its name alone as its
     ``_idstr``, from whichever Space the proxy was obtained,
-    and an argument of an ItemSpace has the ``_idstr`` of the ItemSpace
-    followed by its name.
+    and a Reference that an ItemSpace makes, such as an argument
+    or a :ref:`resolved slot <toolapi-resolved-slots>`,
+    has the ``_idstr`` of its parent, the ItemSpace or the DynamicSpace
+    in it, followed by its name.
     The ``'namedid'`` key of :ref:`attrdicts <toolapi-wire>` holds it. ::
 
         >>> [obj._idstr for obj in (m, base, foo, item, item.bar, item.Child)]
@@ -362,6 +366,9 @@ with other parameters.
 
         >>> item._get_object("i", as_proxy=True)._idstr
         'Proj.__Space1.i'
+
+        >>> item._get_object("rel", as_proxy=True)._idstr
+        'Proj.__Space1.rel'
 
 ``_idtuple``
     A tuple that starts with the name of the Model,
@@ -465,13 +472,14 @@ with other parameters.
        The type and the message of this exception are not part of
        the frozen contract and may change.
 
-    .. admonition:: Known limitation
-
-       In the ItemSpaces of a Space, a Reference of the Space to a Space
-       whose name begins with the name of the Space is not found,
-       or gives a broken proxy with ``as_proxy=True``;
-       see :ref:`the note on such References <toolapi-prefix-ref>`.
-       This is not part of the frozen contract and may change.
+    .. versionchanged:: 0.34.0
+       In the ItemSpaces of a Space ``P``, a Reference of ``P`` to a Space
+       outside ``P`` whose name begins with the name of ``P``,
+       as ``P.r`` is for ``P.r = PX``, is found:
+       it gives ``PX``, and with ``as_proxy=True`` the proxy of ``P.r``.
+       Before, it raised :obj:`NameError`,
+       and with ``as_proxy=True`` it gave a proxy whose ``value``,
+       ``name`` and ``_idstr`` raised :obj:`AttributeError`.
 
 ``Model._get_from_name(name)``
     Finds an object by its ``_idstr``.
@@ -503,8 +511,6 @@ with other parameters.
        What it returns for them, which other names it finds,
        and what it raises for the names it does not find,
        are not part of the frozen contract and may change.
-       See also :ref:`the known limitation on a Reference to a Space
-       whose name begins with the name of the Space <toolapi-prefix-ref>`.
 
 ``_named_itemspaces`` (Spaces)
     A mapping of the ItemSpaces that the Space has created and that exist,
@@ -747,11 +753,15 @@ The twelve names are:
      - A Macro.
    * - ``'ReferenceProxy'``
      - The proxy of a global Reference, and of a Reference of a UserSpace,
-       also when it is obtained through an ItemSpace of the Space.
+       also when it is obtained through an ItemSpace of the Space
+       that shares it, as ``Proj[1].k`` is ``Proj.k``.
    * - ``'DynamicReferenceProxy'``
      - The proxy of a Reference that an ItemSpace makes:
        an argument of the ItemSpace, a Reference that its Space formula
-       returns in ``'refs'``, and the ``_self``, ``_space`` and ``_model``
+       returns in ``'refs'``,
+       a :ref:`resolved slot <toolapi-resolved-slots>`, such as
+       ``Proj[1].rel``,
+       and the ``_self``, ``_space`` and ``_model``
        of the ItemSpace and of the DynamicSpaces in it
        (:class:`~modelx.core.reference.DynamicReferenceProxy`).
    * - ``'PandasData'``, ``'ExcelRange'``, ``'ModuleData'``
@@ -831,7 +841,9 @@ Dynamic objects
     the ItemSpace itself and the DynamicSpaces in it, their Cells,
     and the References that the ItemSpace makes,
     which are its arguments, the References that its Space formula
-    returns in ``'refs'``, and its ``_self``, ``_space`` and ``_model``.
+    returns in ``'refs'``,
+    its :ref:`resolved slots <toolapi-resolved-slots>`,
+    and its ``_self``, ``_space`` and ``_model``.
     Its kind is one of four::
 
         >>> DYNAMIC = frozenset({'ItemSpace', 'DynamicSpace', 'DynamicCells',
@@ -840,24 +852,19 @@ Dynamic objects
         >>> [kind(obj) in DYNAMIC for obj in (proj, item, item.Child, foo, item.bar)]
         [False, True, True, False, True]
 
+        >>> kind(item._get_object("rel", as_proxy=True)) in DYNAMIC
+        True
+
     Not dynamic are the Model, every UserSpace and its Cells,
     the global References, the References of a UserSpace,
-    also when they are seen through an ItemSpace of the Space,
+    also when an ItemSpace of the Space shares them,
     and Macros.
 
-    .. admonition:: Known limitation
-
-       Seen through an ItemSpace or a DynamicSpace in it,
-       a Reference that refers to the ItemSpace's own copy of its value,
-       as the note under :ref:`reference-proxy-identity` describes
-       (``P[1].rel`` for ``P.rel = P.Child``,
-       or ``P[1].Child.up`` for ``P.Child.up = P``),
-       has a proxy that stands for the copy,
-       and the proxy is a ReferenceProxy on this release.
-       So is the proxy of a Reference to a Space whose name begins
-       with the name of the Space
-       (see :ref:`the note on such References <toolapi-prefix-ref>`).
-       This is not part of the frozen contract and may change.
+    .. versionchanged:: 0.34.0
+       A resolved slot is a Reference of its own, and its proxy is
+       a DynamicReferenceProxy.
+       Before, its proxy stood for the ItemSpace's copy of the value
+       and was a ReferenceProxy.
 
     Until modelx 0.34.0, the Space classes had ``_is_dynamic()``,
     ``_is_static()`` and ``_is_root()``.
@@ -985,9 +992,13 @@ not by a derived flag.
     for an argument of an ItemSpace,
     for a Reference that a Space formula returns,
     and for the ``_self``, ``_space`` and ``_model`` of a Space.
-    Through an ItemSpace, a Reference of its Space
-    gives the flag of that Reference.
-    It is :obj:`None` for a proxy that does not stand for a Reference,
+    Through an ItemSpace, a Reference of its Space that the ItemSpace
+    shares gives the flag of that Reference,
+    and a :ref:`resolved slot <toolapi-resolved-slots>`,
+    which is the ItemSpace's copy of a Reference of its Space,
+    gives :obj:`True`, as a DynamicCells does.
+    It is :obj:`None` only for a proxy made over an object that is
+    not a Reference, which modelx does not make,
     so a tool that asks every proxy in a model gets an answer from each,
     and no exception. ::
 
@@ -1000,25 +1011,10 @@ not by a derived flag.
         >>> item._get_object("i", as_proxy=True)._is_derived()
         False
 
+        >>> item._get_object("rel", as_proxy=True)._is_derived()
+        True
+
     .. versionadded:: 0.34.0
-
-    .. admonition:: Known limitation
-
-       On this release, two kinds of proxies obtained through an ItemSpace,
-       or through a DynamicSpace in it,
-       do not stand for a Reference, and ``_is_derived()`` is :obj:`None`
-       on them:
-
-       * the proxy of a Reference that refers to the ItemSpace's own copy
-         of its value, as the note under :ref:`reference-proxy-identity`
-         describes, such as ``P[1].rel`` for ``P.rel = P.Child``,
-         or ``P[1].Child.up`` for ``P.Child.up = P``,
-         which stands for the copy;
-       * the proxy of a Reference to a Space whose name
-         begins with the name of the Space, such as ``P.r = PX``
-         (see :ref:`the note on such References <toolapi-prefix-ref>`).
-
-       This is not part of the frozen contract and may change.
 
 ``ReferenceProxy.is_derived()``
     Kept for modelx-bridge 0.10; use ``_is_derived()``.
@@ -1026,9 +1022,15 @@ not by a derived flag.
 
     .. versionchanged:: 0.34.0
        It is the same as ``_is_derived()``.
-       Before, on the proxies of the known limitation above,
-       it raised :obj:`AttributeError`, or returned :obj:`True`
-       for an ItemSpace's copy of a Cells.
+       Before, a proxy obtained through an ItemSpace for a Reference
+       that is now a resolved slot stood for the ItemSpace's copy
+       of the value: ``is_derived()`` raised :obj:`AttributeError`
+       when the copy was a Space, and returned the flag of the copy,
+       :obj:`True`, when it was a Cells.
+       For a Reference of a Space ``P`` to a Space outside ``P`` whose
+       name begins with the name of ``P``, such as ``P.r = PX``,
+       the proxy obtained through an ItemSpace of ``P``
+       raised :obj:`AttributeError`; it is now the proxy of ``P.r``.
 
 With the kinds of :ref:`toolapi-kinds`, a tool sorts the Cells and
 the References of a Space:
@@ -1039,8 +1041,10 @@ the References of a Space:
 * defined in the Space itself: ``_is_derived()`` is :obj:`False`
   and the kind is not in ``DYNAMIC``.
 
-A Reference of a Space seen through an ItemSpace of the Space
+A Reference of a Space that an ItemSpace of the Space shares
 is sorted as in that Space, which is its ``parent``.
+A resolved slot has the ItemSpace, or a DynamicSpace in it, as its
+``parent``, and is sorted as made for the ItemSpace.
 
 >>> [(kind(c), c._is_derived()) for c in (foo, sub.foo, item.bar)]
 [('Cells', False), ('Cells', True), ('DynamicCells', True)]
@@ -1157,6 +1161,86 @@ is sorted as in that Space, which is its ``parent``.
 
   ItemSpace.argvalues
 
+.. _toolapi-resolved-slots:
+
+Resolved slots
+    An ItemSpace sees the References of the Space it was made from,
+    and a DynamicSpace in it those of the child Space it copies.
+    It shares most of them with that Space: ``Proj[1].k`` is
+    the Reference ``Proj.k``, whose parent is ``Proj``.
+    A Reference whose value the ItemSpace replaces by its own copy
+    of the value, as the note under :ref:`reference-proxy-identity`
+    describes, is the exception: ``Proj.rel`` is ``Proj.Child``,
+    and ``Proj[1].rel`` is ``Proj[1].Child``.
+    For each such Reference, the ItemSpace, or the DynamicSpace,
+    makes a Reference of its own, a *resolved slot*,
+    which is its copy of the Reference of the Space.
+
+    A resolved slot is a Reference like an argument of the ItemSpace.
+    Its ``name`` is the name of the Reference it copies,
+    its ``parent`` is the ItemSpace or the DynamicSpace,
+    and its ``_idstr``, ``_evalrepr`` and ``_get_repr()`` follow from them.
+    Its proxy is a DynamicReferenceProxy, ``_is_derived()`` is
+    :obj:`True`, and ``refmode`` is the mode of the Reference it copies.
+    Its ``value`` is the copy, which is what the formulas of the ItemSpace
+    see.
+    The Reference it copies is
+    ``slot.parent.bases[0]._get_object(slot.name, as_proxy=True)``,
+    because the only base of an ItemSpace or a DynamicSpace is the
+    UserSpace it was made from. ::
+
+        >>> rel = item._get_object("rel", as_proxy=True)
+
+        >>> rel.value is item.Child, rel.parent is item, rel.name
+        (True, True, 'rel')
+
+        >>> rel._idstr, rel._evalrepr, rel._get_repr(fullname=True)
+        ('Proj.__Space1.rel', 'Model1.Proj(1).rel', 'Model1.Proj[1].rel')
+
+        >>> kind(rel), rel._is_derived(), rel.refmode
+        ('DynamicReferenceProxy', True, 'auto')
+
+        >>> copied = rel.parent.bases[0]._get_object(rel.name, as_proxy=True)
+
+        >>> copied, copied._idstr, copied.value is child
+        (<ReferenceProxy Model1.Proj.rel>, 'Proj.rel', True)
+
+    Seen through an ItemSpace, or a DynamicSpace in it, a name in
+    ``refs`` is one of these:
+
+    .. list-table::
+       :header-rows: 1
+       :widths: 40 30 30
+
+       * - Reference
+         - Parent
+         - Proxy
+       * - A Reference of the Space that the ItemSpace shares,
+           which is every Reference of the Space other than those
+           that the note under :ref:`reference-proxy-identity` describes,
+           such as one whose value is not a modelx object
+           or whose mode is ``'absolute'``
+         - The Space
+         - The Space's, a ReferenceProxy
+       * - A global Reference
+         - The Model
+         - The Model's, a ReferenceProxy
+       * - An argument, a Reference that the Space formula returns,
+           a resolved slot
+         - The ItemSpace, or the DynamicSpace for a resolved slot in it
+         - Its own, a DynamicReferenceProxy
+
+    .. versionchanged:: 0.34.0
+       Before, the proxy of a Reference that is now a resolved slot
+       stood for the ItemSpace's copy of the value:
+       for ``Proj[1].rel``, its ``name`` was ``'Child'``,
+       its ``_idstr`` ``'Proj.__Space1.Child'`` and its ``_evalrepr``
+       ``'Model1.Proj(1).Child'``; it was a ReferenceProxy,
+       and ``refmode`` raised :obj:`AttributeError`.
+       A formula of the ItemSpace that read such a Reference as an
+       attribute of a namespace, as in ``_space.rel``, raised
+       :obj:`AssertionError`.
+
 
 .. _toolapi-wire:
 
@@ -1256,52 +1340,19 @@ for tools that show a model in another process, such as spyder-modelx.
        ``'repr'`` and ``'repr_parent'`` named the parent item by its
        ``__SpaceN`` name.
 
-    .. _toolapi-prefix-ref:
-
-    .. admonition:: Known limitation
-
-       Take a Space ``P`` that has a formula.
-       A Reference of ``P``, or of a Space inside ``P``,
-       is broken in the ItemSpaces of ``P`` and in the Spaces inside them
-       when its mode is not ``'absolute'`` and its value is a Space
-       outside ``P`` whose full name begins with the full name of ``P``,
-       such as a sibling Space ``PX``,
-       or a Cells or a Space inside such a Space.
-       With ``P.r = PX``,
-       ``P[1].refs`` lists ``r``, but ``P[1].r`` is missing,
-       and a formula in ``P[1]`` that reads ``r`` fails.
-       ``P[1]._get_object("r")`` raises :obj:`NameError`.
-       ``P[1]._get_object("r", as_proxy=True)`` returns a proxy
-       whose ``value``, ``name``, ``_idstr``, ``_evalrepr``,
-       ``_get_repr()``, ``refmode`` and
-       ``_get_attrdict()`` raise :obj:`AttributeError`,
-       and whose ``_is_derived()`` and ``is_derived()`` are :obj:`None`.
-       ``model._get_from_name("P.__Space1.r")`` raises
-       :obj:`AttributeError`.
-       The dict of ``P[1]`` with ``recursive=True``, and the dicts and
-       ``_baseattrs_private`` of its ``refs`` view, raise
-       :obj:`AttributeError`
-       (``'NoneType' object has no attribute 'name'``),
-       and so does the dict of every object that has ``P[1]`` in its tree,
-       the Model's included, so spyder-modelx cannot show the Model.
-       The Model's ``_baseattrs`` raises :obj:`RuntimeError`.
-       This is not part of the frozen contract and may change.
-
-    .. admonition:: Known limitation
-
-       An ItemSpace's dict can hold two records
-       with the same ``'id'`` and ``'namedid'``.
-       In an ItemSpace and in the DynamicSpaces in it, a Reference can
-       refer to the ItemSpace's own copy of its value, as the note under
-       :ref:`reference-proxy-identity` describes
-       (``P[1].rel`` for ``P.rel = P.Child``,
-       or ``P[1].Child.up`` for ``P.Child.up = P``).
-       Its record in the ``'refs'`` of that Space has the ``'type'``
-       ``'Reference'``, but its ``'id'``, ``'namedid'``, ``'name'`` and
-       ``'fullname'`` are those of the copy, the same as in the copy's
-       own record.
-       So do not key records by ``'id'`` or ``'namedid'`` alone.
-       This is not part of the frozen contract and may change.
+    .. versionchanged:: 0.34.0
+       The record of a :ref:`resolved slot <toolapi-resolved-slots>`
+       in the ``'refs'`` of an ItemSpace or a DynamicSpace has the slot's
+       own ``'id'``, ``'name'``, ``'fullname'``, ``'repr'`` and
+       ``'namedid'``, such as ``'Proj.__Space1.rel'``.
+       Before, they were those of the ItemSpace's copy of the value,
+       the same as in the copy's own record.
+       For a Reference of a Space ``P`` to a Space outside ``P`` whose
+       name begins with the name of ``P``, such as ``P.r = PX``,
+       the dicts of the ItemSpaces of ``P``, of their ``refs`` views
+       and of every object that has them in its tree, the Model's
+       included, raised :obj:`AttributeError`, and the Model's
+       ``_baseattrs`` raised :obj:`RuntimeError`.
 
     ``extattrs`` is a list of further names to add to the dicts.
     It is passed down to every object that the walk reaches.
@@ -1347,8 +1398,7 @@ for tools that show a model in another process, such as spyder-modelx.
          - Value
        * - ``_is_derived``
          - Cells and ReferenceProxy; no Space or Model
-         - :obj:`True` or :obj:`False`; also :obj:`None` on a
-           ReferenceProxy that does not stand for a Reference
+         - :obj:`True` or :obj:`False`
        * - ``_evalrepr``
          - Model, Spaces, Cells and ReferenceProxy
          - a str
@@ -1450,21 +1500,18 @@ ReferenceProxy forwarding
         >>> proxy.name, proxy.parent, proxy._idstr, proxy._get_repr(fullname=True)
         ('rate', <UserSpace Model1.Base>, 'Base.rate', 'Model1.Base.rate')
 
-    .. admonition:: Known limitation
+        >>> slot = item._get_object("rel", as_proxy=True)
 
-       In an ItemSpace and in the DynamicSpaces in it, a Reference can
-       refer to the ItemSpace's own copy of its value, as the note under
-       :ref:`reference-proxy-identity` describes
-       (``P[1].Child.up`` for ``P.Child.up = P``, for example).
-       A proxy for it obtained through the ItemSpace or the DynamicSpace
-       stands for the copy, not for the Reference:
+        >>> slot.name, slot.fullname, slot.parent, slot._idtuple
+        ('rel', 'Model1.Proj.__Space1.rel', <ItemSpace Model1.Proj[1]>, ('Model1', 'Proj', (1,), 'rel'))
+
+    .. versionchanged:: 0.34.0
+       The proxy of a :ref:`resolved slot <toolapi-resolved-slots>`
+       answers these members for the slot.
+       Before, it stood for the ItemSpace's copy of the value:
        its ``name``, ``fullname``, ``parent``, ``_idstr``, ``_idtuple``
-       and ``_evalrepr`` name the copy,
-       and ``refmode`` raises :obj:`AttributeError`.
-       For ``P.rel = P.Child``, the proxy for ``rel`` in ``P[1]``
-       has the ``name`` ``'Child'`` and the ``_idstr``
-       ``'P.__Space1.Child'``.
-       This is not part of the frozen contract and may change.
+       and ``_evalrepr`` named the copy, and ``refmode`` raised
+       :obj:`AttributeError`.
 
 .. currentmodule:: modelx.core.model
 

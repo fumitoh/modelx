@@ -278,7 +278,8 @@ class ReferenceProxy:
         ``P[1].rel`` for ``P.rel = P.Child`` or ``P[1].Child.up`` for
         ``P.Child.up = P`` (see :ref:`reference-proxy-identity`, which
         gives the condition): the ItemSpace has a copy of that Reference,
-        which gives :obj:`True`, as ``P[1].h`` does.
+        a resolved slot (:ref:`toolapi-resolved-slots`), which gives
+        :obj:`True`, as ``P[1].h`` does.
 
         :obj:`None` when the proxy does not stand for a Reference,
         so a tool that asks every proxy in a model gets an answer
@@ -400,7 +401,8 @@ class DynamicReferenceProxy(ReferenceProxy):
     ``_space`` and ``_model`` of either Space, and the ItemSpace's copy of
     a Reference of its Space that refers to the ItemSpace's own copy of
     its value, as ``P[1].rel`` is for ``P.rel = P.Child``
-    (:ref:`reference-proxy-identity`). Any other Reference of a Space seen
+    (:ref:`reference-proxy-identity`), which tools call a resolved slot
+    (:ref:`toolapi-resolved-slots`). Any other Reference of a Space seen
     through one of its ItemSpaces, as ``P[1].k`` is ``P.k``, and a global
     Reference keep a :class:`ReferenceProxy`.
 
