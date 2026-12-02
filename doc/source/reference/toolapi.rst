@@ -910,6 +910,22 @@ What a kind can do
          - ``'Model'`` and ``'UserSpace'``.
            An ItemSpace and a DynamicSpace take none,
            and a UserSpace, not a Model, takes new Cells.
+           These routes refuse a name that the parent already uses
+           for another kind of member, and change nothing:
+           :meth:`~modelx.core.space.UserSpace.set_ref`,
+           ``absref`` and ``relref`` raise :obj:`AttributeError`
+           for the name of a Cells of the UserSpace, defined or
+           inherited, or of its child Space,
+           and in a Model, ``new_space``, and ``rename`` and ``copy``
+           of a Space into it, raise :obj:`ValueError`
+           for the name of a Macro.
+           ``add_bases`` checks no names, so a Cells or a Reference
+           that a UserSpace inherits can have the name of a member
+           of the other kind,
+           and assigning to an attribute, as in ``space.a = 3``,
+           sets the input of a Cells ``a`` with no parameters.
+           Assigning to a read-only property of a Model or a UserSpace,
+           such as ``name`` or ``bases``, raises :obj:`AttributeError`.
        * - The Space that created an ItemSpace
          - Its ``parent``.
            For an ItemSpace of an ItemSpace, walk ``parent`` while the
@@ -924,6 +940,22 @@ What a kind can do
 
         >>> item[5].parent is item, item.parent is proj
         (True, True)
+
+        >>> base.set_ref("foo", 1, "auto")
+        Traceback (most recent call last):
+          ...
+        AttributeError: 'foo' is already defined as a Cells
+
+    .. versionchanged:: 0.34.0
+       Before, ``set_ref``, ``absref`` and ``relref`` with the name
+       of a Cells with no parameters set the input of the Cells and made
+       no Reference, and with the name of a child Space raised
+       :obj:`ValueError`. A Space of a Model could take the name of
+       a Macro, and hid the Macro.
+       Assigning to a read-only property raised :obj:`TypeError`
+       (``'NoneType' object is not callable``).
+       Assigning to an attribute, as in ``space.a = 3``,
+       still sets the input of a Cells ``a`` with no parameters.
 
     .. admonition:: Known limitation
 
