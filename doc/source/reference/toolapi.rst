@@ -285,11 +285,17 @@ Members
     .. admonition:: Known limitation
 
        On this release the forwarded members are not attributes of the
-       ReferenceProxy class: ``getattr(type(proxy), "_idstr", None)``
-       is :obj:`None` although ``proxy._idstr`` works.
+       ReferenceProxy class: ``getattr(type(proxy), "_idtuple", None)``
+       is :obj:`None` although ``proxy._idtuple`` works.
        Which of them the class defines and which it forwards
        is not part of the frozen contract and may change:
        a later release may define some of them on the class.
+
+    .. versionchanged:: 0.34.0
+       The ReferenceProxy class defines ``_idstr``, ``_get_repr`` and
+       ``_is_valid`` itself.
+       Before, it forwarded them,
+       so ``getattr(type(proxy), "_idstr", None)`` was :obj:`None`.
 
 Kinds
     Tell a modelx object from any other value, and which kind of
@@ -333,10 +339,11 @@ These members name and find objects.
 Model, the Space classes, Cells and Macro define
 ``_idstr``, ``_idtuple``, ``_evalrepr``, ``_get_repr``,
 ``_name``, ``_parent``, ``_get_object`` and ``_is_valid``.
-A ReferenceProxy defines ``_evalrepr``, and also answers
-``_idstr``, ``_idtuple``, ``_get_repr``, ``_name``, ``_parent``
-and ``_is_valid``
-(see "ReferenceProxy forwarding" under :ref:`toolapi-wire`).
+A ReferenceProxy defines ``_idstr``, ``_evalrepr``, ``_get_repr``
+and ``_is_valid``, and also answers ``_idtuple``, ``_name`` and
+``_parent`` (see "ReferenceProxy forwarding" under :ref:`toolapi-wire`).
+Two proxies of one Reference are equal
+(see :ref:`toolapi-references`).
 The node classes define a ``_get_repr`` of their own,
 with other parameters.
 
@@ -350,8 +357,9 @@ with other parameters.
     so an ``_idstr`` that contains one is valid only while that ItemSpace lives.
     On a ReferenceProxy, a global Reference has its name alone as its
     ``_idstr``, from whichever Space the proxy was obtained,
-    and an argument of an ItemSpace has the ``_idstr`` of the ItemSpace
-    followed by its name.
+    and a Reference that an ItemSpace makes, such as an argument,
+    has the ``_idstr`` of its parent, the ItemSpace or the DynamicSpace
+    in it, followed by its name.
     The ``'namedid'`` key of :ref:`attrdicts <toolapi-wire>` holds it. ::
 
         >>> [obj._idstr for obj in (m, base, foo, item, item.bar, item.Child)]
@@ -520,17 +528,77 @@ with other parameters.
     Most other members of a deleted object raise
     :class:`~modelx.core.errors.DeletedObjectError`.
 
+    On a ReferenceProxy, it tells whether the Reference that the proxy
+    stands for is still bound.
+    It is :obj:`False` once the Reference is deleted or bound again,
+    as by ``space.x = 2``, and once the Space that holds it is deleted.
+    Binding a Reference of a base Space again gives each sub Space
+    a new copy of it, so a proxy of the old copy turns :obj:`False` too.
+    The References that an ItemSpace makes, which are its arguments,
+    the References that its Space formula returns,
+    and the ``_self``, ``_space`` and ``_model`` of the ItemSpace and
+    of the DynamicSpaces in it,
+    turn :obj:`False` when the ItemSpace is deleted:
+    by ``del``, by ``clear_items()``, or by an edit that deletes
+    the ItemSpaces of its Space, such as binding a Reference of that
+    Space or of a base of it, or any global Reference,
+    whether the Reference is new or bound again.
+    They stay :obj:`False` when an ItemSpace with the same arguments
+    is made again, because the new ItemSpace makes References of its own,
+    and their proxies are not equal to the old ones.
+    The other members of a proxy whose Reference is no longer bound
+    still answer, and its ``value`` is the value that the Reference had,
+    so a tool gets a new proxy.
+    ``repr()`` of such a proxy shows a null object. ::
+
+        >>> base.tmp = 1
+
+        >>> tmp = base._get_object("tmp", as_proxy=True)
+
+        >>> base.tmp = 2
+
+        >>> tmp._is_valid(), tmp.value, tmp
+        (False, 1, <ReferenceProxy null object>)
+
+        >>> base._get_object("tmp", as_proxy=True)._is_valid()
+        True
+
+        >>> del base.tmp
+
+        >>> arg = proj[2]._get_object("i", as_proxy=True)
+
+        >>> del proj[2]
+
+        >>> arg._is_valid(), proj[2]._get_object("i", as_proxy=True) == arg
+        (False, False)
+
+        >>> del proj[2]
+
+    .. versionchanged:: 0.34.0
+       On a ReferenceProxy. Before, every proxy returned :obj:`True`,
+       also after its Reference was deleted or bound again,
+       and after the ItemSpace that made it was deleted.
+
     .. admonition:: Known limitation
 
        A :class:`~modelx.core.macro.Macro` returns :obj:`True` after
-       it has been deleted, and a ReferenceProxy returns :obj:`True`
-       after its Reference has been deleted or given another value.
+       it has been deleted.
+       Two kinds of proxies obtained through an ItemSpace,
+       or through a DynamicSpace in it, return :obj:`True`
+       whatever happens to the Reference and to the ItemSpace,
+       as every proxy did before 0.34:
+       a proxy that stands for the ItemSpace's copy of a value
+       (see "ReferenceProxy forwarding" under :ref:`toolapi-wire`),
+       and the proxy of a Reference to a Space whose name begins
+       with the name of the Space
+       (see :ref:`the note on such References <toolapi-prefix-ref>`).
        This is not part of the frozen contract and may change.
 
     .. admonition:: Known limitation
 
        Closing a Model does not make the Model or its objects
-       invalid on this release: their ``_is_valid()`` stays :obj:`True`.
+       invalid on this release: their ``_is_valid()`` stays :obj:`True`,
+       and so does that of the proxies of its References.
        This is not part of the frozen contract and may change.
 
     .. admonition:: Known limitation
@@ -541,7 +609,8 @@ with other parameters.
        because modelx reuses the same objects on this release.
        The ItemSpace's ``_idstr`` then has a new ``__SpaceN`` name.
        The Cells in it are not revived:
-       a Cells of the deleted item that a tool holds stays invalid.
+       a Cells of the deleted item that a tool holds stays invalid,
+       and so does a proxy of a Reference that the deleted item made.
        This is not part of the frozen contract and may change.
 
 ``_get_repr(fullname=True, add_value=False)`` (nodes)
@@ -664,7 +733,10 @@ with other parameters.
   :toctree: generated/
   :template: mxbase.rst
 
+  ReferenceProxy._idstr
   ReferenceProxy._evalrepr
+  ReferenceProxy._get_repr
+  ReferenceProxy._is_valid
 
 .. currentmodule:: modelx.core.node
 
@@ -1158,6 +1230,122 @@ is sorted as in that Space, which is its ``parent``.
   ItemSpace.argvalues
 
 
+.. _toolapi-references:
+
+References
+----------
+
+A tool reads a Reference through a
+:class:`~modelx.core.reference.ReferenceProxy`:
+``_get_object(name, as_proxy=True)`` of a Model or a Space and
+:func:`modelx.get_object` with ``as_proxy=True`` give one,
+and so do the ``obj`` of a :class:`~modelx.core.reference.ReferenceNode`,
+such as one in the ``precedents`` of a Cells,
+and :meth:`~modelx.core.model.Model._get_refs`.
+The ``_self``, ``_space`` and ``_model`` of a Space are in no ``refs``,
+so their proxies come only from ReferenceNodes.
+Each of these calls makes a new proxy object.
+
+Equality and hash
+    Two proxies are equal when they stand for the same Reference,
+    however each was obtained and of either class, and equal proxies
+    have the same :func:`hash`,
+    so a tool can keep proxies in a set or use them as dict keys.
+    A Reference that an ItemSpace shares with its Space is one Reference,
+    so its proxy obtained through the ItemSpace equals its proxy
+    obtained through the Space, and a global Reference has one proxy
+    through the Model and through every Space.
+    The References that a sub Space inherits, and those that each
+    ItemSpace makes, are References of their own:
+    the proxy of an inherited Reference is not equal to the proxy of
+    the Reference of the base Space,
+    and the proxies of the arguments of the same name of two ItemSpaces
+    are not equal.
+    A proxy is never equal to an object that is not a proxy,
+    such as the value of its Reference,
+    and comparing it with one evaluates nothing. ::
+
+        >>> rate = m._get_object("Base.rate", as_proxy=True)
+
+        >>> rate == mx.get_object("Model1.Base.rate", as_proxy=True), len({rate, base._get_object("rate", as_proxy=True)})
+        (True, 1)
+
+        >>> item._get_object("scale", as_proxy=True) == m._get_object("scale", as_proxy=True)
+        True
+
+        >>> sub._get_object("rate", as_proxy=True) == rate, rate == 0.05
+        (False, False)
+
+    With a Cells on the left, ``cells == proxy`` is the comparison
+    of the Cells, which evaluates a Cells with no parameters and raises
+    :obj:`TypeError` for one with parameters,
+    so a tool puts the proxy on the left.
+
+    .. versionchanged:: 0.34.0
+       Before, a proxy was equal only to itself, so two proxies of one
+       Reference made a set of 2, and ``proxy == cells`` was the
+       comparison of the Cells.
+
+    .. admonition:: Known limitation
+
+       Two kinds of proxies obtained through an ItemSpace,
+       or through a DynamicSpace in it, do not stand for a Reference
+       on this release, and compare by what they stand for.
+       A proxy that stands for the ItemSpace's copy of a value
+       (see "ReferenceProxy forwarding" under :ref:`toolapi-wire`)
+       is equal to every other proxy that stands for the same copy,
+       such as the proxy of another Reference to the same Space.
+       The proxies of References to a Space whose name begins
+       with the name of the Space
+       (see :ref:`the note on such References <toolapi-prefix-ref>`)
+       stand for nothing, and are all equal to each other.
+       This is not part of the frozen contract and may change.
+
+``refmode``
+    :attr:`~modelx.core.reference.ReferenceProxy.refmode` is
+    ``'auto'``, ``'absolute'`` or ``'relative'``
+    for a Reference of a UserSpace, for its copies in sub Spaces,
+    and for a Reference that an ItemSpace shares with its Space.
+    A Reference that a Space formula returns in ``'refs'`` is ``'auto'``.
+    A global Reference, also through a Space or an ItemSpace,
+    an argument of an ItemSpace, and the ``_self``, ``_space`` and
+    ``_model`` of a Space have no mode: :obj:`None`.
+    See :ref:`reference-proxy-refmode` for what each mode does. ::
+
+        >>> [p.refmode for p in (rate, item._get_object("i", as_proxy=True),
+        ...                      m._get_object("scale", as_proxy=True))]
+        ['auto', None, None]
+
+    .. admonition:: Known limitation
+
+       Some References have a ``refmode`` that is none of these:
+
+       * :obj:`False` for a Reference that ``new_pandas``,
+         ``new_module`` or ``new_excel_range`` creates in a UserSpace,
+         and for its copies in sub Spaces;
+       * any other mode given to
+         :meth:`~modelx.core.space.UserSpace.set_ref`,
+         such as ``'sideways'`` or ``42``,
+         which ``set_ref`` stores on this release;
+       * after :func:`~modelx.read_model`, an int for a Reference of a
+         UserSpace whose value is the value of an IOSpec,
+         in a model saved in serializer version 7 or earlier,
+         the default format before modelx 0.32;
+       * after :func:`~modelx.read_model`, the str of any other mode
+         given to ``set_ref``, such as ``'sideways'``,
+         or ``'None'`` and ``'42'`` for :obj:`None` and ``42``.
+
+       Through an ItemSpace, or a DynamicSpace in it,
+       ``refmode`` raises :obj:`AttributeError` on a proxy that stands
+       for the ItemSpace's copy of a value
+       (see "ReferenceProxy forwarding" under :ref:`toolapi-wire`),
+       and on the proxy of a Reference to a Space whose name begins
+       with the name of the Space
+       (see :ref:`the note on such References <toolapi-prefix-ref>`).
+
+       This is not part of the frozen contract and may change.
+
+
 .. _toolapi-wire:
 
 The snapshot wire
@@ -1433,11 +1621,13 @@ for tools that show a model in another process, such as spyder-modelx.
 
 ReferenceProxy forwarding
     A :class:`~modelx.core.reference.ReferenceProxy` defines
-    ``value``, ``refmode``, ``_evalrepr``, ``_get_attrdict``,
-    ``_baseattrs``, ``_is_derived()`` and ``is_derived()`` itself.
+    ``value``, ``refmode``, ``_idstr``, ``_evalrepr``,
+    ``_get_repr``, ``_is_valid``, ``_get_attrdict``,
+    ``_baseattrs``, ``_is_derived()`` and ``is_derived()`` itself,
+    and compares by the Reference it stands for
+    (see :ref:`toolapi-references`).
     It also answers ``name``, ``fullname``, ``parent``, ``model``,
-    ``doc``, ``allow_none``, ``_idtuple``, ``_idstr``, ``_get_repr``,
-    ``_is_valid``, ``_name`` and ``_parent``, as
+    ``doc``, ``allow_none``, ``_idtuple``, ``_name`` and ``_parent``, as
     the base class of Model, Spaces and Cells answers them,
     applied to the Reference.
     On this release it forwards them to that class
@@ -1458,13 +1648,19 @@ ReferenceProxy forwarding
        (``P[1].Child.up`` for ``P.Child.up = P``, for example).
        A proxy for it obtained through the ItemSpace or the DynamicSpace
        stands for the copy, not for the Reference:
-       its ``name``, ``fullname``, ``parent``, ``_idstr``, ``_idtuple``
-       and ``_evalrepr`` name the copy,
+       its ``name``, ``fullname``, ``parent``, ``_idstr``, ``_idtuple``,
+       ``_evalrepr`` and ``_get_repr()`` name the copy,
        and ``refmode`` raises :obj:`AttributeError`.
        For ``P.rel = P.Child``, the proxy for ``rel`` in ``P[1]``
        has the ``name`` ``'Child'`` and the ``_idstr``
        ``'P.__Space1.Child'``.
        This is not part of the frozen contract and may change.
+
+    .. versionchanged:: 0.34.0
+       ``_idstr``, ``_get_repr`` and ``_is_valid`` are defined
+       on the class. Their answers are the same as forwarding gave,
+       except that ``_is_valid()`` reports a Reference that is
+       no longer bound.
 
 .. currentmodule:: modelx.core.model
 

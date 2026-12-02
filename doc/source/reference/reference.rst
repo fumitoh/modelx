@@ -188,7 +188,8 @@ with:
   :meth:`UserSpace.relref <modelx.core.space.UserSpace.relref>`,
   or by :meth:`UserSpace.set_ref <modelx.core.space.UserSpace.set_ref>` with ``'relative'``;
 * :obj:`None` for a global Reference, which is set on a Model,
-  and for an argument of an :class:`~modelx.core.space.ItemSpace`.
+  for an argument of an :class:`~modelx.core.space.ItemSpace`,
+  and for the ``_self``, ``_space`` and ``_model`` of a Space.
 
 .. admonition:: Known limitation
 
