@@ -1055,6 +1055,83 @@ is sorted as in that Space, which is its ``parent``.
     >>> sub._is_sub(base), base._is_base(sub), proj._is_base(item)
     (True, True, True)
 
+``_get_inheritance()`` (Spaces)
+    One read of where each Cells and each Reference of the Space
+    is defined. It reads no value, so it evaluates nothing.
+    It returns a new dict on each call, and new lists and dicts in it,
+    with four keys:
+
+    * ``'bases'``: the list that ``bases`` returns;
+    * ``'direct_bases'``: the list that ``_direct_bases`` returns;
+    * ``'cells'``: for each name in ``cells``, in the same order,
+      ``{'state': ..., 'defined_in': ...}``;
+    * ``'refs'``: for each name in ``refs``, in the same order,
+      ``{'scope': ..., 'state': ..., 'defined_in': ...}``.
+
+    ``'state'`` is ``'defined'`` for a member defined in the Space and
+    in none of its bases, ``'overriding'`` for one defined in the Space
+    over a member of the same name in a base, and ``'derived'`` for one
+    inherited from a base.
+    ``'defined_in'`` is the Space whose definition is in use:
+    the Space itself for ``'defined'`` and ``'overriding'``, and for
+    ``'derived'`` the first Space in ``bases`` that defines the name.
+
+    ``'scope'`` tells what kind of binding a formula of the Space sees
+    for the name, where several kinds have it:
+
+    * ``'space'``: a Reference of a UserSpace, defined or inherited;
+    * ``'base'``: in an ItemSpace or a DynamicSpace, a Reference of
+      the UserSpace it was made from, also one that refers to
+      the ItemSpace's own copy of its value,
+      as the note under :ref:`reference-proxy-identity` describes;
+    * ``'argument'``: an argument of the ItemSpace, or of the ItemSpace
+      that a DynamicSpace is in. An argument hides a Reference of
+      the same name;
+    * ``'formula'``: a Reference that the Space formula returned
+      in ``'refs'``;
+    * ``'global'``: a global Reference;
+    * ``'builtins'``: ``__builtins__``, which modelx binds in every Model.
+
+    For the last four, ``'state'`` is :obj:`None`, and ``'defined_in'``
+    is the Model for ``'global'`` and :obj:`None` for the others.
+    An ItemSpace or a DynamicSpace has the states and the ``'defined_in'``
+    of the UserSpace it was made from, its only base.
+    The names ``_self``, ``_space`` and ``_model`` are not reported,
+    as ``refs`` does not list them; other names that start with
+    an underscore are reported, as ``refs`` lists them
+    (see the known limitation under :ref:`toolapi-underscore`).
+    A deleted Space raises :class:`~modelx.core.errors.DeletedObjectError`. ::
+
+        >>> inh = sub._get_inheritance()
+
+        >>> inh["bases"], inh["direct_bases"]
+        ([<UserSpace Model1.Base>], [<UserSpace Model1.Base>])
+
+        >>> inh["cells"]
+        {'foo': {'state': 'derived', 'defined_in': <UserSpace Model1.Base>}}
+
+        >>> inh["refs"]["rate"]
+        {'scope': 'space', 'state': 'derived', 'defined_in': <UserSpace Model1.Base>}
+
+        >>> {name: r["scope"] for name, r in item.Child._get_inheritance()["refs"].items()}
+        {'__builtins__': 'builtins', 'scale': 'global', 'i': 'argument'}
+
+    It costs about one read of ``bases`` and ``_direct_bases``,
+    plus a few tenths of a microsecond for each member:
+    one call for every UserSpace of lifelib's BasicTerm_S,
+    BasicTermASL_ME and simplelife models took 17–19, 108–111
+    and 164–172 µs in all (CPython 3.11.15).
+    A tool detects it with ``getattr(type(space), "_get_inheritance", None)``.
+    On modelx 0.33 it can compute the same answers member by member:
+    the states from the ``bases`` of the UserSpace and the
+    ``_is_derived()`` of each Cells and ``is_derived()`` of each
+    Reference proxy, the arguments from the ``parameters`` of each
+    ItemSpace's parent, and ``'formula'`` apart from ``'base'``
+    by ``_own_refs`` (below).
+    On the models tried, that gives the same answers on 0.34 too.
+
+    .. versionadded:: 0.34.0
+
 ``_own_refs`` (Spaces)
     A mapping of the References defined in or inherited by the Space,
     without the global References and ``__builtins__``
@@ -1085,6 +1162,14 @@ is sorted as in that Space, which is its ``parent``.
 
         >>> dict(q[1].C._own_refs), list(q[1].C.refs)
         ({}, ['__builtins__', 'cref', 'i', 'j'])
+
+    ``_get_inheritance()`` tells every name in ``refs`` apart by its scope.
+    ``_own_refs`` holds the names of scope ``'space'`` in a UserSpace,
+    and in an ItemSpace those of scope ``'formula'``,
+    with any of them that an argument of the same name hides::
+
+        >>> {name: r["scope"] for name, r in q[1]._get_inheritance()["refs"].items()}
+        {'__builtins__': 'builtins', 'k': 'base', 'fr': 'formula', 'i': 'argument', 'j': 'argument'}
 
         >>> m3.close()
 
@@ -1142,14 +1227,17 @@ is sorted as in that Space, which is its ``parent``.
 
   UserSpace._is_base
   UserSpace._is_sub
+  UserSpace._get_inheritance
   UserSpace._own_refs
   UserSpace._direct_bases
   ItemSpace._is_base
   ItemSpace._is_sub
+  ItemSpace._get_inheritance
   ItemSpace._own_refs
   ItemSpace._direct_bases
   DynamicSpace._is_base
   DynamicSpace._is_sub
+  DynamicSpace._get_inheritance
   DynamicSpace._own_refs
   DynamicSpace._direct_bases
 
