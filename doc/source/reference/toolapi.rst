@@ -1084,9 +1084,10 @@ is sorted as in that Space, which is its ``parent``.
       the UserSpace it was made from, also one that refers to
       the ItemSpace's own copy of its value,
       as the note under :ref:`reference-proxy-identity` describes;
-    * ``'argument'``: an argument of the ItemSpace, or of the ItemSpace
-      that a DynamicSpace is in. An argument hides a Reference of
-      the same name;
+    * ``'argument'``: an argument of the ItemSpace, or of an ItemSpace
+      that the ItemSpace or the DynamicSpace is in, such as
+      the argument of ``P[1]`` in ``P[1].Child[2]``.
+      An argument hides a Reference of the same name;
     * ``'formula'``: a Reference that the Space formula returned
       in ``'refs'``;
     * ``'global'``: a global Reference;

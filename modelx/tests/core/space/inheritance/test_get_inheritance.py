@@ -399,6 +399,31 @@ def test_base_chosen_by_formula(scopes_model):
     assert "i" not in refs and "PP" not in refs
 
 
+def test_nested_itemspace_arguments():
+    """An ItemSpace in a DynamicSpace also has the arguments of the
+    ItemSpace it is in.  ``P[1].C[2]`` has ``j``, its own, a parameter of
+    C's formula, and ``i``, that of ``P[1]``, a parameter of P's formula
+    and not of C's: both are reported 'argument', also in the DynamicSpace
+    ``P[1].C[2].D``, as by PR 1's recipe.  ``P[1]``'s ``i`` hides the
+    formula ref ``i`` of ``P[1].C[2]``: its ``f`` sees 1, not 100."""
+    m = mx.new_model("GetInhNested")
+    p = m.new_space("P", formula="lambda i: None")
+    c = p.new_space("C", formula="lambda j: {'refs': {'i': 100, 'x': 7}}")
+    c.new_cells("f", formula="lambda: 10 * i + j")
+    c.new_space("D")
+    item = p[1].C[2]
+    assert (item.parameters, item.argvalues, item.f()) == (("j",), (2,), 12)
+    arg_i, arg_j = ("i", "argument", None, None), ("j", "argument", None, None)
+    assert refs_table(p[1].C) == [B, arg_i]
+    assert refs_table(item) == [B, arg_i, ("x", "formula", None, None), arg_j]
+    assert refs_table(item.D) == [B, arg_i, arg_j]
+    for space in (p[1].C, item, item.D):
+        refs = {n: (v["scope"], v["state"], v["defined_in"])
+                for n, v in space._get_inheritance()["refs"].items()}
+        assert list(refs.items()) == list(refs_recipe(space).items()), space
+    finish(m)
+
+
 # --------------------------------------------------------------------------
 # inheritance/i08: an ItemSpace's idstr is not a node of the graph
 

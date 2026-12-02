@@ -237,10 +237,12 @@ class BaseSpace(BaseParent, NodeFactory):
               Reference whose value is replaced by the ItemSpace's own
               copy of it, such as ``P[1].rel`` for ``P.rel = P.Child``;
             * ``'argument'``: an argument of the ItemSpace, or of an
-              ItemSpace the DynamicSpace is in. Its names are the
-              parameters of the Space formula that made the ItemSpace,
-              which are those of the ItemSpace's parent, also when the
-              formula returns another Space as ``'base'``;
+              ItemSpace that the ItemSpace or the DynamicSpace is in,
+              such as the argument of ``P[1]`` in ``P[1].Child[2]``.
+              The names of an ItemSpace's arguments are the parameters
+              of the Space formula that made it, which are those of the
+              ItemSpace's parent, also when the formula returns another
+              Space as ``'base'``;
             * ``'formula'``: a ref that the Space formula returned in
               ``'refs'`` for the ItemSpace;
             * ``'global'``: a global Reference;
