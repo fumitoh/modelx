@@ -82,6 +82,27 @@ Enhancements
   fixed below: on a model without ItemSpaces, 37 nodes gave the same
   strings as with the code it replaces.
 
+* A :class:`~modelx.core.reference.ReferenceProxy` is a tool object of
+  its own (:ref:`toolapi-references`):
+
+  * Two proxies of the same Reference are equal and have the same hash,
+    however each was obtained, so a tool can keep proxies in a set or
+    use them as dict keys. A proxy is never equal to an object that is
+    not a proxy, and comparing it with one evaluates nothing.
+  * :meth:`~modelx.core.reference.ReferenceProxy._is_valid` tells
+    whether the Reference is still bound: it is :obj:`False` once the
+    Reference is deleted or bound again, once its Space is deleted, and,
+    for the References that an ItemSpace makes, once the ItemSpace is
+    deleted, also when an ItemSpace with the same arguments is made
+    again. The two kinds of proxies of the known limitation under
+    ``_is_valid()`` in :ref:`toolapi-identity`, which do not stand for
+    a Reference, still return :obj:`True`.
+  * ``_idstr``, ``_get_repr`` and ``_is_valid`` are defined on the
+    class, so ``getattr(type(proxy), name, None)`` finds them.
+    The proxy used to forward them, and the answers of ``_idstr`` and
+    ``_get_repr`` are the same as forwarding gave on 315 proxies of a
+    synthetic model and of lifelib's simplelife and BasicTerm_SE models.
+
 
 Backward Incompatible Changes
 ==============================
@@ -134,6 +155,42 @@ Backward Incompatible Changes
   ``((1,), (1, 1)) in g.items()`` used to be :obj:`True` and is now
   :obj:`False`, while ``((1, 1), (1, 1)) in g.items()`` is :obj:`True`
   as before.
+
+* Two :class:`~modelx.core.reference.ReferenceProxy` objects of the same
+  Reference are equal, and their hashes are equal. Before, a proxy was
+  equal only to itself: ``a == b`` was :obj:`False` for two proxies of
+  ``Base.rate``, and ``{a, b}`` had 2 elements, where it now has 1.
+  A Reference that an ItemSpace shares with its Space is one Reference,
+  so ``P[1]._get_object("k", as_proxy=True)`` now equals
+  ``P._get_object("k", as_proxy=True)``, and the proxy of a global
+  Reference is the same through the Model and through any Space.
+  ``proxy == obj`` is :obj:`False` for any ``obj`` that is not a
+  proxy. Before, Python then asked ``obj``: for a Cells with parameters
+  it raised :obj:`TypeError`, and for a Cells with no parameters it ran
+  the Cells' formula. With the Cells on the left, ``cells == proxy`` is
+  still the Cells' comparison.
+  None of spyder-modelx, spymx-kernels, modelx-bridge and modelx-mcp
+  compares proxies or keeps them in sets.
+
+* :meth:`ReferenceProxy._is_valid()
+  <modelx.core.reference.ReferenceProxy._is_valid>` is :obj:`False`
+  for a proxy whose Reference is no longer bound (see Enhancements).
+  Before, it was :obj:`True` for every proxy: after ``del space.x``
+  and after ``space.x = 2``, after the Space of the Reference was
+  deleted, and after the ItemSpace that made the Reference, such as an
+  argument, was deleted, by ``del``, by ``clear_items()``, or by an edit
+  such as binding a Reference of its Space or of a base of it, or any
+  global Reference, whether new or bound again.
+  ``repr()`` of such a proxy shows a null object, as for a deleted Cells:
+  ``<ReferenceProxy null object>`` or
+  ``<DynamicReferenceProxy null object>``, where it showed the
+  Reference, as in ``<ReferenceProxy Model1.Base.rate>``.
+  The other members of such a proxy still answer, and its ``value``
+  is the value the Reference had, except that ``_idtuple`` raises
+  :class:`~modelx.core.errors.DeletedObjectError`, as it did before,
+  while the Space or the ItemSpace that held the Reference is deleted.
+  The proxies of a closed Model's References stay valid, as the closed
+  Model does.
 
 
 Bug Fixes
