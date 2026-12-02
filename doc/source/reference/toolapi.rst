@@ -12,7 +12,7 @@ says which of them are frozen, and shows how a tool detects
 what the installed modelx provides.
 Users who write models do not need anything on this page.
 
-Most examples on this page use this model:
+Most examples on this page use this model::
 
     >>> import modelx as mx
 
@@ -261,21 +261,21 @@ Members
     instead of a tool member.
     The example below names a global Reference with an underscore,
     which this release accepts but a later release may refuse
-    (see the known limitation under :ref:`toolapi-underscore`):
+    (see the known limitation under :ref:`toolapi-underscore`)::
 
-    >>> m2 = mx.new_model("Model2")
+        >>> m2 = mx.new_model("Model2")
 
-    >>> s2 = m2.new_space("Space1")
+        >>> s2 = m2.new_space("Space1")
 
-    >>> m2._new_member = 1
+        >>> m2._new_member = 1
 
-    >>> hasattr(m2, "_new_member"), hasattr(s2, "_new_member")
-    (True, True)
+        >>> hasattr(m2, "_new_member"), hasattr(s2, "_new_member")
+        (True, True)
 
-    >>> getattr(type(m2), "_new_member", None) is None
-    True
+        >>> getattr(type(m2), "_new_member", None) is None
+        True
 
-    >>> m2.close()
+        >>> m2.close()
 
     A :class:`~modelx.core.reference.ReferenceProxy` answers some members
     by forwarding them (see :ref:`toolapi-wire`).
@@ -304,17 +304,17 @@ Top-level names
 
     When the :mod:`modelx` module has no attribute of a name,
     ``modelx.<name>`` returns the open Model of that name,
-    so :func:`getattr` on the module can return a Model:
+    so :func:`getattr` on the module can return a Model::
 
-    >>> fe = mx.new_model("FormulaError")
+        >>> fe = mx.new_model("FormulaError")
 
-    >>> getattr(mx, "FormulaError")
-    <Model FormulaError>
+        >>> getattr(mx, "FormulaError")
+        <Model FormulaError>
 
-    >>> vars(mx).get("FormulaError") is None
-    True
+        >>> vars(mx).get("FormulaError") is None
+        True
 
-    >>> fe.close()
+        >>> fe.close()
 
 Behaviour
     Compare ``modelx.VERSION``, a tuple of integers,
@@ -352,16 +352,16 @@ with other parameters.
     ``_idstr``, from whichever Space the proxy was obtained,
     and an argument of an ItemSpace has the ``_idstr`` of the ItemSpace
     followed by its name.
-    The ``'namedid'`` key of :ref:`attrdicts <toolapi-wire>` holds it.
+    The ``'namedid'`` key of :ref:`attrdicts <toolapi-wire>` holds it. ::
 
-    >>> [obj._idstr for obj in (m, base, foo, item, item.bar, item.Child)]
-    ['', 'Base', 'Base.foo', 'Proj.__Space1', 'Proj.__Space1.bar', 'Proj.__Space1.Child']
+        >>> [obj._idstr for obj in (m, base, foo, item, item.bar, item.Child)]
+        ['', 'Base', 'Base.foo', 'Proj.__Space1', 'Proj.__Space1.bar', 'Proj.__Space1.Child']
 
-    >>> base._get_object("scale", as_proxy=True)._idstr
-    'scale'
+        >>> base._get_object("scale", as_proxy=True)._idstr
+        'scale'
 
-    >>> item._get_object("i", as_proxy=True)._idstr
-    'Proj.__Space1.i'
+        >>> item._get_object("i", as_proxy=True)._idstr
+        'Proj.__Space1.i'
 
 ``_idtuple``
     A tuple that starts with the name of the Model,
@@ -388,22 +388,22 @@ with other parameters.
     and an ItemSpace of an ItemSpace shows the arguments of its parent
     item before its own.
     So ``_get_repr(fullname=True, add_params=False)`` is
-    the display name of every object, and no ``__SpaceN`` name is in it.
+    the display name of every object, and no ``__SpaceN`` name is in it. ::
 
-    >>> foo._get_repr(), foo._get_repr(fullname=True)
-    ('foo(x)', 'Model1.Base.foo(x)')
+        >>> foo._get_repr(), foo._get_repr(fullname=True)
+        ('foo(x)', 'Model1.Base.foo(x)')
 
-    >>> foo._get_repr(fullname=True, add_params=False)
-    'Model1.Base.foo'
+        >>> foo._get_repr(fullname=True, add_params=False)
+        'Model1.Base.foo'
 
-    >>> item._get_repr(), item.bar._get_repr(fullname=True)
-    ('Proj[1]', 'Model1.Proj[1].bar()')
+        >>> item._get_repr(), item.bar._get_repr(fullname=True)
+        ('Proj[1]', 'Model1.Proj[1].bar()')
 
-    >>> item._get_repr(fullname=True, add_params=False)
-    'Model1.Proj[1]'
+        >>> item._get_repr(fullname=True, add_params=False)
+        'Model1.Proj[1]'
 
-    >>> item[5]._get_repr(), item[5].bar._get_repr(fullname=True, add_params=False)
-    ('Proj[1][5]', 'Model1.Proj[1][5].bar')
+        >>> item[5]._get_repr(), item[5].bar._get_repr(fullname=True, add_params=False)
+        ('Proj[1][5]', 'Model1.Proj[1][5].bar')
 
     .. versionchanged:: 0.34.0
        Before, ``add_params=False`` gave the ``__SpaceN`` name of an
@@ -428,22 +428,22 @@ with other parameters.
     instead of its value.
     A name that is not found raises :obj:`NameError`.
     :func:`modelx.get_object` resolves the name of the Model,
-    then calls this method of the Model.
+    then calls this method of the Model. ::
 
-    >>> m._get_object("Base.foo")
-    <Cells Model1.Base.foo(x)>
+        >>> m._get_object("Base.foo")
+        <Cells Model1.Base.foo(x)>
 
-    >>> m._get_object("Base.rate"), m._get_object("Base.rate", as_proxy=True)
-    (0.05, <ReferenceProxy Model1.Base.rate>)
+        >>> m._get_object("Base.rate"), m._get_object("Base.rate", as_proxy=True)
+        (0.05, <ReferenceProxy Model1.Base.rate>)
 
-    >>> m._get_object("Proj.__Space1.bar")
-    <DynamicCells Model1.Proj[1].bar()>
+        >>> m._get_object("Proj.__Space1.bar")
+        <DynamicCells Model1.Proj[1].bar()>
 
-    >>> m._get_object("Base.foo.formula")
-    lambda x: 2 * x
+        >>> m._get_object("Base.foo.formula")
+        lambda x: 2 * x
 
-    >>> mx.get_object("Model1.Base.cells")
-    {foo}
+        >>> mx.get_object("Model1.Base.cells")
+        {foo}
 
     .. admonition:: Known limitation
 
@@ -556,25 +556,25 @@ with other parameters.
     a value whose :func:`repr` spans lines.
     That is the :func:`repr` of the node.
     A node with no value gives the same string either way.
-    A tool does not need to format the arguments itself.
+    A tool does not need to format the arguments itself. ::
 
-    >>> foo(3)
-    6
+        >>> foo(3)
+        6
 
-    >>> foo.node(3)._get_repr(), foo.node(3)._get_repr(add_value=True)
-    ('Model1.Base.foo(x=3)', 'Model1.Base.foo(x=3)=6')
+        >>> foo.node(3)._get_repr(), foo.node(3)._get_repr(add_value=True)
+        ('Model1.Base.foo(x=3)', 'Model1.Base.foo(x=3)=6')
 
-    >>> foo.node(4)._get_repr(fullname=False, add_value=True)
-    'foo(x=4)'
+        >>> foo.node(4)._get_repr(fullname=False, add_value=True)
+        'foo(x=4)'
 
-    >>> item.bar()
-    1
+        >>> item.bar()
+        1
 
-    >>> [node._get_repr() for node in item.bar.precedents()]
-    ['Model1.Proj[1].i']
+        >>> [node._get_repr() for node in item.bar.precedents()]
+        ['Model1.Proj[1].i']
 
-    >>> proj.node(1)._get_repr()
-    'Model1.Proj(i=1)'
+        >>> proj.node(1)._get_repr()
+        'Model1.Proj(i=1)'
 
     .. versionadded:: 0.34.0
 
@@ -693,7 +693,7 @@ It first checks that the class is one of modelx's own:
 that ``type(v).__module__`` is a str that starts with ``"modelx."``.
 Then it reads the name of the class, ``type(v).__name__``.
 There is no member for this,
-so the check reads nothing from the object itself:
+so the check reads nothing from the object itself::
 
     >>> KINDS = frozenset({
     ...     'Model', 'UserSpace', 'ItemSpace', 'DynamicSpace',
@@ -784,13 +784,13 @@ without a warning (see :ref:`toolapi-deprecation`).
   ``Model`` or ``Cells``, and only its module tells it from a modelx object.
   The check must not assume that ``__module__`` is a str either:
   the proxy classes of the wrapt package, for example,
-  make it a property.
+  make it a property. ::
 
-  >>> class Cells:
-  ...     pass
+      >>> class Cells:
+      ...     pass
 
-  >>> type(Cells()).__name__, kind(Cells())
-  ('Cells', None)
+      >>> type(Cells()).__name__, kind(Cells())
+      ('Cells', None)
 
 * :obj:`None` is also the answer for the views and the nodes,
   for the objects that a formula sees as ``_self``, ``_space`` and
@@ -832,13 +832,13 @@ Dynamic objects
     and the References that the ItemSpace makes,
     which are its arguments, the References that its Space formula
     returns in ``'refs'``, and its ``_self``, ``_space`` and ``_model``.
-    Its kind is one of four:
+    Its kind is one of four::
 
-    >>> DYNAMIC = frozenset({'ItemSpace', 'DynamicSpace', 'DynamicCells',
-    ...                      'DynamicReferenceProxy'})
+        >>> DYNAMIC = frozenset({'ItemSpace', 'DynamicSpace', 'DynamicCells',
+        ...                      'DynamicReferenceProxy'})
 
-    >>> [kind(obj) in DYNAMIC for obj in (proj, item, item.Child, foo, item.bar)]
-    [False, True, True, False, True]
+        >>> [kind(obj) in DYNAMIC for obj in (proj, item, item.Child, foo, item.bar)]
+        [False, True, True, False, True]
 
     Not dynamic are the Model, every UserSpace and its Cells,
     the global References, the References of a UserSpace,
@@ -917,11 +917,13 @@ What a kind can do
            ``Proj``. It ends at a DynamicSpace for an ItemSpace of
            a DynamicSpace, such as ``P[1].Child[2]``.
 
-    >>> proj.formula is not None, item.Child.formula is None
-    (True, True)
+    ::
 
-    >>> item[5].parent is item, item.parent is proj
-    (True, True)
+        >>> proj.formula is not None, item.Child.formula is None
+        (True, True)
+
+        >>> item[5].parent is item, item.parent is proj
+        (True, True)
 
     .. admonition:: Known limitation
 
@@ -987,16 +989,16 @@ not by a derived flag.
     gives the flag of that Reference.
     It is :obj:`None` for a proxy that does not stand for a Reference,
     so a tool that asks every proxy in a model gets an answer from each,
-    and no exception.
+    and no exception. ::
 
-    >>> sub._get_object("rate", as_proxy=True)._is_derived()
-    True
+        >>> sub._get_object("rate", as_proxy=True)._is_derived()
+        True
 
-    >>> base._get_object("rate", as_proxy=True)._is_derived()
-    False
+        >>> base._get_object("rate", as_proxy=True)._is_derived()
+        False
 
-    >>> item._get_object("i", as_proxy=True)._is_derived()
-    False
+        >>> item._get_object("i", as_proxy=True)._is_derived()
+        False
 
     .. versionadded:: 0.34.0
 
@@ -1043,6 +1045,29 @@ is sorted as in that Space, which is its ``parent``.
 >>> [(kind(c), c._is_derived()) for c in (foo, sub.foo, item.bar)]
 [('Cells', False), ('Cells', True), ('DynamicCells', True)]
 
+``ReferenceProxy._refmodes``
+    The tuple of the modes that a Reference can have,
+    ``('auto', 'absolute', 'relative')``, a class attribute.
+    :meth:`~modelx.core.space.UserSpace.set_ref` raises
+    :obj:`ValueError` for any other mode, and changes nothing then.
+    That check is not made while :func:`~modelx.read_model` reads
+    a model, so a model file that holds another mode still reads.
+    :ref:`reference-proxy-refmode` says which References have
+    which mode, and, as a known limitation, which have a ``refmode``
+    that is neither in ``_refmodes`` nor :obj:`None`;
+    :meth:`~modelx.core.space.UserSpace.set_ref` says what each mode
+    does. ::
+
+        >>> type(base._get_object("rate", as_proxy=True))._refmodes
+        ('auto', 'absolute', 'relative')
+
+        >>> base.set_ref("half", 0.5, "sideways")
+        Traceback (most recent call last):
+          ...
+        ValueError: refmode must be one of 'auto', 'absolute', 'relative', not 'sideways'
+
+    .. versionadded:: 0.34.0
+
 ``_is_base(other)``, ``_is_sub(other)`` (Spaces)
     ``x._is_sub(y)`` is ``y in x.bases``,
     and ``y._is_base(x)`` is the same test.
@@ -1068,23 +1093,23 @@ is sorted as in that Space, which is its ``parent``.
     or the global References.
     No Space formula is called to make a DynamicSpace,
     so the ``_own_refs`` of a DynamicSpace is always empty.
-    Read ``refs`` for the full set:
+    Read ``refs`` for the full set::
 
-    >>> m3 = mx.new_model("Model3")
+        >>> m3 = mx.new_model("Model3")
 
-    >>> q = m3.new_space("Q", formula=lambda i, j=2: {"refs": {"fr": i * j}})
+        >>> q = m3.new_space("Q", formula=lambda i, j=2: {"refs": {"fr": i * j}})
 
-    >>> q.k = 5
+        >>> q.k = 5
 
-    >>> q.new_space("C").cref = 9
+        >>> q.new_space("C").cref = 9
 
-    >>> dict(q[1]._own_refs), list(q[1].refs)
-    ({'fr': 2}, ['__builtins__', 'k', 'fr', 'i', 'j'])
+        >>> dict(q[1]._own_refs), list(q[1].refs)
+        ({'fr': 2}, ['__builtins__', 'k', 'fr', 'i', 'j'])
 
-    >>> dict(q[1].C._own_refs), list(q[1].C.refs)
-    ({}, ['__builtins__', 'cref', 'i', 'j'])
+        >>> dict(q[1].C._own_refs), list(q[1].C.refs)
+        ({}, ['__builtins__', 'cref', 'i', 'j'])
 
-    >>> m3.close()
+        >>> m3.close()
 
 ``_direct_bases`` (Spaces)
     The list of the Spaces that were given as the bases of the Space,
@@ -1131,6 +1156,7 @@ is sorted as in that Space, which is its ``parent``.
 
   ReferenceProxy._is_derived
   ReferenceProxy.is_derived
+  ReferenceProxy._refmodes
 
 .. currentmodule:: modelx.core.space
 
@@ -1372,13 +1398,15 @@ for tools that show a model in another process, such as spyder-modelx.
     * a method that does work, such as ``clear_all``,
       which Model, the Space classes and Cells define: it is called.
 
-    >>> foo._get_attrdict(["_is_derived", "_evalrepr"], recursive=False)["_evalrepr"]
-    'Model1.Base.foo'
+    ::
 
-    >>> rec = m._get_attrdict(["_is_derived", "_evalrepr"], recursive=False)
+        >>> foo._get_attrdict(["_is_derived", "_evalrepr"], recursive=False)["_evalrepr"]
+        'Model1.Base.foo'
 
-    >>> "_is_derived" in rec, rec["_evalrepr"]
-    (False, 'Model1')
+        >>> rec = m._get_attrdict(["_is_derived", "_evalrepr"], recursive=False)
+
+        >>> "_is_derived" in rec, rec["_evalrepr"]
+        (False, 'Model1')
 
     .. versionchanged:: 0.34.0
        Names are looked up on the class only.
@@ -1429,8 +1457,9 @@ for tools that show a model in another process, such as spyder-modelx.
 
 ReferenceProxy forwarding
     A :class:`~modelx.core.reference.ReferenceProxy` defines
-    ``value``, ``refmode``, ``_evalrepr``, ``_get_attrdict``,
-    ``_baseattrs``, ``_is_derived()`` and ``is_derived()`` itself.
+    ``value``, ``refmode``, ``_refmodes``, ``_evalrepr``,
+    ``_get_attrdict``, ``_baseattrs``, ``_is_derived()`` and
+    ``is_derived()`` itself.
     It also answers ``name``, ``fullname``, ``parent``, ``model``,
     ``doc``, ``allow_none``, ``_idtuple``, ``_idstr``, ``_get_repr``,
     ``_is_valid``, ``_name`` and ``_parent``, as
@@ -1439,12 +1468,12 @@ ReferenceProxy forwarding
     On this release it forwards them to that class
     (see the known limitation under :ref:`toolapi-detection`).
     ``doc`` is :obj:`None`.
-    What the proxy answers for any other name is undocumented.
+    What the proxy answers for any other name is undocumented. ::
 
-    >>> proxy = m._get_object("Base.rate", as_proxy=True)
+        >>> proxy = m._get_object("Base.rate", as_proxy=True)
 
-    >>> proxy.name, proxy.parent, proxy._idstr, proxy._get_repr(fullname=True)
-    ('rate', <UserSpace Model1.Base>, 'Base.rate', 'Model1.Base.rate')
+        >>> proxy.name, proxy.parent, proxy._idstr, proxy._get_repr(fullname=True)
+        ('rate', <UserSpace Model1.Base>, 'Base.rate', 'Model1.Base.rate')
 
     .. admonition:: Known limitation
 

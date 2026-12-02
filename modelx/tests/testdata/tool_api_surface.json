@@ -290,6 +290,9 @@
     "kind": "method",
     "signature": "(self)"
    },
+   "_refmodes": {
+    "kind": "attribute"
+   },
    "is_derived": {
     "kind": "method",
     "signature": "(self)"
@@ -582,6 +585,9 @@
    "_is_derived": {
     "kind": "method",
     "signature": "(self)"
+   },
+   "_refmodes": {
+    "kind": "attribute"
    },
    "is_derived": {
     "kind": "method",
