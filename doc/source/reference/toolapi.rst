@@ -1045,6 +1045,63 @@ is sorted as in that Space, which is its ``parent``.
 >>> [(kind(c), c._is_derived()) for c in (foo, sub.foo, item.bar)]
 [('Cells', False), ('Cells', True), ('DynamicCells', True)]
 
+``ReferenceProxy._refmodes``
+    The tuple of the modes that a Reference can have,
+    ``('auto', 'absolute', 'relative')``, a class attribute.
+    :attr:`~modelx.core.reference.ReferenceProxy.refmode` is one of them
+    for a Reference of a UserSpace and for its copies in sub Spaces,
+    and :obj:`None` for a Reference that has no mode,
+    such as a global Reference;
+    :ref:`reference-proxy-refmode` says which References have
+    which mode, and what each mode does.
+
+    :meth:`~modelx.core.space.UserSpace.set_ref` raises
+    :obj:`ValueError` for any other mode, and changes nothing then.
+    That check is not made while :func:`~modelx.read_model` reads
+    a model, so a model file that holds another mode still reads. ::
+
+        >>> type(base._get_object("rate", as_proxy=True))._refmodes
+        ('auto', 'absolute', 'relative')
+
+        >>> base._get_object("rate", as_proxy=True).refmode
+        'auto'
+
+        >>> base.set_ref("half", 0.5, "sideways")
+        Traceback (most recent call last):
+          ...
+        ValueError: refmode must be one of 'auto', 'absolute', 'relative', not 'sideways'
+
+    .. admonition:: Known limitation
+
+       Some References have a ``refmode`` that is not in ``_refmodes``
+       and not :obj:`None`:
+
+       * :obj:`False` for a Reference that ``new_pandas``,
+         ``new_module`` or ``new_excel_range`` creates in a UserSpace,
+         and for its copies in sub Spaces;
+       * after :func:`~modelx.read_model`, an int for a Reference of a
+         UserSpace whose value is the value of an IOSpec,
+         in a model saved in serializer version 7 or earlier,
+         the default format before modelx 0.32;
+       * after :func:`~modelx.read_model`, the str of a mode that
+         ``set_ref`` accepted before 0.34, such as ``'sideways'``,
+         or ``'None'`` and ``'42'`` for :obj:`None` and ``42``.
+
+       This is not part of the frozen contract and may change.
+
+    .. versionadded:: 0.34.0
+
+    .. versionchanged:: 0.34.0
+       ``set_ref`` raises :obj:`ValueError` for a mode not in
+       ``_refmodes``. Before, it stored any mode, and a Reference
+       to a Cells or a Space with such a mode made the creation of
+       a sub Space fail later with ``ValueError: must not happen``,
+       and, when the value was outside the Space, the creation of
+       any ItemSpace of the Space fail with
+       :class:`~modelx.core.errors.FormulaError`
+       from ``RuntimeError: must not happen``.
+       A model read with such a mode fails in the same ways.
+
 ``_is_base(other)``, ``_is_sub(other)`` (Spaces)
     ``x._is_sub(y)`` is ``y in x.bases``,
     and ``y._is_base(x)`` is the same test.
@@ -1133,6 +1190,7 @@ is sorted as in that Space, which is its ``parent``.
 
   ReferenceProxy._is_derived
   ReferenceProxy.is_derived
+  ReferenceProxy._refmodes
 
 .. currentmodule:: modelx.core.space
 
@@ -1433,8 +1491,9 @@ for tools that show a model in another process, such as spyder-modelx.
 
 ReferenceProxy forwarding
     A :class:`~modelx.core.reference.ReferenceProxy` defines
-    ``value``, ``refmode``, ``_evalrepr``, ``_get_attrdict``,
-    ``_baseattrs``, ``_is_derived()`` and ``is_derived()`` itself.
+    ``value``, ``refmode``, ``_refmodes``, ``_evalrepr``,
+    ``_get_attrdict``, ``_baseattrs``, ``_is_derived()`` and
+    ``is_derived()`` itself.
     It also answers ``name``, ``fullname``, ``parent``, ``model``,
     ``doc``, ``allow_none``, ``_idtuple``, ``_idstr``, ``_get_repr``,
     ``_is_valid``, ``_name`` and ``_parent``, as

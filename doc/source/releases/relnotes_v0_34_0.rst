@@ -82,6 +82,12 @@ Enhancements
   fixed below: on a model without ItemSpaces, 37 nodes gave the same
   strings as with the code it replaces.
 
+* :attr:`ReferenceProxy._refmodes
+  <modelx.core.reference.ReferenceProxy._refmodes>` is the tuple of
+  the modes that :meth:`UserSpace.set_ref
+  <modelx.core.space.UserSpace.set_ref>` takes,
+  ``('auto', 'absolute', 'relative')`` (:ref:`toolapi-inheritance`).
+
 
 Backward Incompatible Changes
 ==============================
@@ -134,6 +140,19 @@ Backward Incompatible Changes
   ``((1,), (1, 1)) in g.items()`` used to be :obj:`True` and is now
   :obj:`False`, while ``((1, 1), (1, 1)) in g.items()`` is :obj:`True`
   as before.
+
+* :meth:`UserSpace.set_ref <modelx.core.space.UserSpace.set_ref>`
+  raises :obj:`ValueError` for a ``refmode`` that is not
+  ``'auto'``, ``'absolute'`` or ``'relative'``, as its docstring says,
+  and changes nothing. Before, it stored any mode, such as
+  ``'sideways'``, :obj:`None` or ``42``, and for a Reference to a Cells
+  or a Space such a mode made the creation of a sub Space fail later
+  with ``ValueError: must not happen``, and, when the value was outside
+  the Space, the creation of any ItemSpace of the Space fail with
+  :class:`~modelx.core.errors.FormulaError` from
+  ``RuntimeError: must not happen``.
+  :func:`~modelx.read_model` does not check the mode, so a model saved
+  with such a mode still reads, and fails in the same ways.
 
 
 Bug Fixes

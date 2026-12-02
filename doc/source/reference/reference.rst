@@ -190,13 +190,24 @@ with:
 * :obj:`None` for a global Reference, which is set on a Model,
   and for an argument of an :class:`~modelx.core.space.ItemSpace`.
 
+The three modes are :attr:`ReferenceProxy._refmodes`,
+``('auto', 'absolute', 'relative')``.
+:meth:`UserSpace.set_ref <modelx.core.space.UserSpace.set_ref>`
+raises :obj:`ValueError` for any other mode, and changes nothing.
+
 .. admonition:: Known limitation
 
    :attr:`~ReferenceProxy.refmode` is :obj:`False` for a Reference that
    :meth:`~modelx.core.space.UserSpace.new_pandas`,
    :meth:`~modelx.core.space.UserSpace.new_module` or
    :meth:`~modelx.core.space.UserSpace.new_excel_range`
-   creates in a :class:`~modelx.core.space.UserSpace`.
+   creates in a :class:`~modelx.core.space.UserSpace`,
+   and for its copies in sub Spaces.
+   After :func:`~modelx.read_model`, it is what the model file holds:
+   an int for such a Reference in a model saved in serializer
+   version 7 or earlier, the default format before modelx 0.32,
+   and the str of a mode that ``set_ref`` accepted before modelx 0.34,
+   such as ``'sideways'``.
    This is not part of the frozen contract (see :ref:`toolapi-tiers`)
    and may change.
 
