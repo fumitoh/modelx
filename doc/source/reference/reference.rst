@@ -204,10 +204,12 @@ raises :obj:`ValueError` for any other mode, and changes nothing.
    creates in a :class:`~modelx.core.space.UserSpace`,
    and for its copies in sub Spaces.
    After :func:`~modelx.read_model`, it is what the model file holds:
-   an int for such a Reference in a model saved in serializer
+   an int for a Reference of a UserSpace whose value is the value of
+   an IOSpec, such as these, in a model saved in serializer
    version 7 or earlier, the default format before modelx 0.32,
    and the str of a mode that ``set_ref`` accepted before modelx 0.34,
-   such as ``'sideways'``.
+   such as ``'sideways'``, or ``'None'`` and ``'42'`` for :obj:`None`
+   and ``42``.
    This is not part of the frozen contract (see :ref:`toolapi-tiers`)
    and may change.
 

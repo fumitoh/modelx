@@ -1048,59 +1048,25 @@ is sorted as in that Space, which is its ``parent``.
 ``ReferenceProxy._refmodes``
     The tuple of the modes that a Reference can have,
     ``('auto', 'absolute', 'relative')``, a class attribute.
-    :attr:`~modelx.core.reference.ReferenceProxy.refmode` is one of them
-    for a Reference of a UserSpace and for its copies in sub Spaces,
-    and :obj:`None` for a Reference that has no mode,
-    such as a global Reference;
-    :ref:`reference-proxy-refmode` says which References have
-    which mode, and what each mode does.
-
     :meth:`~modelx.core.space.UserSpace.set_ref` raises
     :obj:`ValueError` for any other mode, and changes nothing then.
     That check is not made while :func:`~modelx.read_model` reads
-    a model, so a model file that holds another mode still reads. ::
+    a model, so a model file that holds another mode still reads.
+    :ref:`reference-proxy-refmode` says which References have
+    which mode, and, as a known limitation, which have a ``refmode``
+    that is neither in ``_refmodes`` nor :obj:`None`;
+    :meth:`~modelx.core.space.UserSpace.set_ref` says what each mode
+    does. ::
 
         >>> type(base._get_object("rate", as_proxy=True))._refmodes
         ('auto', 'absolute', 'relative')
-
-        >>> base._get_object("rate", as_proxy=True).refmode
-        'auto'
 
         >>> base.set_ref("half", 0.5, "sideways")
         Traceback (most recent call last):
           ...
         ValueError: refmode must be one of 'auto', 'absolute', 'relative', not 'sideways'
 
-    .. admonition:: Known limitation
-
-       Some References have a ``refmode`` that is not in ``_refmodes``
-       and not :obj:`None`:
-
-       * :obj:`False` for a Reference that ``new_pandas``,
-         ``new_module`` or ``new_excel_range`` creates in a UserSpace,
-         and for its copies in sub Spaces;
-       * after :func:`~modelx.read_model`, an int for a Reference of a
-         UserSpace whose value is the value of an IOSpec,
-         in a model saved in serializer version 7 or earlier,
-         the default format before modelx 0.32;
-       * after :func:`~modelx.read_model`, the str of a mode that
-         ``set_ref`` accepted before 0.34, such as ``'sideways'``,
-         or ``'None'`` and ``'42'`` for :obj:`None` and ``42``.
-
-       This is not part of the frozen contract and may change.
-
     .. versionadded:: 0.34.0
-
-    .. versionchanged:: 0.34.0
-       ``set_ref`` raises :obj:`ValueError` for a mode not in
-       ``_refmodes``. Before, it stored any mode, and a Reference
-       to a Cells or a Space with such a mode made the creation of
-       a sub Space fail later with ``ValueError: must not happen``,
-       and, when the value was outside the Space, the creation of
-       any ItemSpace of the Space fail with
-       :class:`~modelx.core.errors.FormulaError`
-       from ``RuntimeError: must not happen``.
-       A model read with such a mode fails in the same ways.
 
 ``_is_base(other)``, ``_is_sub(other)`` (Spaces)
     ``x._is_sub(y)`` is ``y in x.bases``,
