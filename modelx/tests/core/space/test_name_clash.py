@@ -9,10 +9,10 @@ a valid name do something other than what was asked:
   docstring, which says a clash with a Cells or a Space is refused.  The
   name of a child Space raised a ValueError with no message.  From 0.34
   both raise AttributeError, the type the docstring gives, and nothing
-  changes.  ``space.name = value`` still sets the Cells' input.  The check
-  does not run while a model is read: 0.33 saves a Reference whose name a
-  base's Cells also has, and reads the file back by setting the Cells'
-  input.
+  changes.  ``space.a = 3`` still sets the input of a Cells ``a`` with no
+  parameters.  The check does not run while a model is read: 0.33 saves a
+  Reference whose name a base's Cells also has, and reads the file back by
+  setting the Cells' input.
 * ``Model.new_space(name)`` with the name of a macro: on 0.33 the Space
   hid the macro (``m.mac`` was the Space), and so did renaming or copying
   a Space to that name, though ``new_macro`` refuses a Space's name.  Such

@@ -1588,8 +1588,9 @@ class UserSpace(BaseSpace, EditableParent):
             :obj:`AttributeError`, as documented. Before, the name of a
             Cells with no parameters set that Cells' input and made no
             Reference, and the name of a child Space raised
-            :obj:`ValueError`. Assigning to the attribute,
-            ``space.name = value``, still sets the Cells' input.
+            :obj:`ValueError`. Assigning to an attribute, as in
+            ``space.a = 3``, still sets the input of a Cells ``a`` with
+            no parameters.
 
             The check is not made while :func:`~modelx.read_model` reads
             a model, so a model that an earlier version saved with such
