@@ -37,7 +37,10 @@ Space, as before.  Three cases were broken before 0.34 and are fixed by
 * the prefix case, ``P.r = PX`` for a sibling whose name begins with
   ``P``: the slot held None, every formula of ``P[1]`` raised
   AttributeError, and so did the dicts of ``P[1]``, of its ``refs`` view
-  and of the Model (fix-reference-identity/g06);
+  and of the Model (fix-reference-identity/g06); and when the rest of
+  the name after ``P`` and one more character names a member of ``P``,
+  as ``Rates`` does for ``Base.rates = Base_Rates``, the item read its
+  own copy of that member, with no error;
 * a derived Reference whose value its Space re-pointed to a Space outside
   the item's tree: making the ItemSpace raised FormulaError from
   AttributeError, because ``wrap_impl`` called ``direct_bases`` on a
@@ -296,10 +299,9 @@ def test_cells_and_slot_of_one_name():
 
 
 def test_bindings_that_are_not_slots(slots_model):
-    """A Reference whose value is not in the tree, an absolute one, a
-    global, and one whose value is a sibling whose name begins with
-    ``P`` are the bindings of ``P`` and the Model, seen through the
-    item."""
+    """A Reference whose value is not in the tree, an absolute one, and
+    one whose value is a sibling whose name begins with ``P`` are the
+    bindings of ``P``, seen through the item."""
     m = slots_model
     item = m.P[1]
     for name, value in (("k", 2), ("out", m.Other), ("ab", m.P.Child),
@@ -376,7 +378,12 @@ def test_prefix_sibling(slots_model):
     name without a dot boundary, so it took ``PX`` as in the tree and the
     slot held None: ``P[1].hx()`` raised AttributeError, ``P[1].px`` was
     missing, and each of the dicts below raised AttributeError
-    (fix-reference-identity/g06, g06b)."""
+    (fix-reference-identity/g06, g06b).  The dot boundary is not the
+    only fix of this case: ``'PX'[len('P') + 1:]`` is ``''``, which
+    names no copy, so the binding that ``wrap_impl`` now returns when
+    the tree has no copy fixes it too, and this test passes with either
+    one alone.  test_prefix_sibling_with_a_member_path is the case that
+    only the dot boundary fixes."""
     m = slots_model
     item = m.P[1]
     assert item.hx() == 10
@@ -407,6 +414,40 @@ def test_prefix_sibling_relative():
         assert len(p.itemspaces) == 0
     del p.r
     assert p[1].h() == 1
+    m._impl._check_sanity()
+    m.close()
+
+
+def test_prefix_sibling_with_a_member_path():
+    """``Base.rates = Base_Rates``, where ``Base`` has a child ``Rates``:
+    the rest of ``'Base_Rates'`` after ``'Base'`` and one more character
+    is ``'Rates'``, the name of a member of ``Base``.  Only the dot
+    boundary of ``wrap_impl`` tells this sibling from a value in the
+    tree.  On 0.33.0 and fec516d the item read its own copy of that
+    member, with no error: ``Base[1].rates`` was ``Base[1].Rates``, and
+    ``Base[1].rate()``, which reads ``rates.q()``, was 0.01, where
+    ``Base.rate()`` is 0.02.  With ``relref``, ``Base[1]`` was made, with
+    the same 0.01, and is now refused as for any other sibling."""
+    m = mx.new_model("SlotsMemberPath")
+    base = m.new_space("Base", formula="lambda i: None")
+    base.new_space("Rates").new_cells("q", formula="lambda: 0.01")
+    other = m.new_space("Base_Rates")
+    other.new_cells("q", formula="lambda: 0.02")
+    base.rates = other
+    base.new_cells("rate", formula="lambda: rates.q()")
+    item = base[1]
+    assert item.rate() == base.rate() == 0.02
+    assert item.rates is other
+    r = proxy(item, "rates")
+    assert (kind(r), r._idstr) == ("ReferenceProxy", "Base.rates")
+    assert (r.parent, r.value) == (base, other)
+    base.relref(rates=other)    # a rebind deletes every ItemSpace of Base
+    assert len(base.itemspaces) == 0
+    with pytest.raises(FormulaError) as e:
+        base[1]
+    assert ("'Base_Rates' referred as 'Base.rates' is out of 'Base'"
+            in str(e.value))
+    assert len(base.itemspaces) == 0
     m._impl._check_sanity()
     m.close()
 
