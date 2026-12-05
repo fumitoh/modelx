@@ -406,10 +406,22 @@ Leaving out either one gave wrong values with no error (section 11.8).
   belongs to one thread's ItemSpace when the outer Space is capped.
 - **Caps multiply.** Outer cap 4 and nested cap 2 hold 8 nested ItemSpaces. Caps are therefore
   set per Space.
-- **Reuse nested objects even without a cap.** Otherwise every outer point creates and frees
-  its nested ItemSpaces again, 160 per point for `risk_margin(0)` of `TradLife_A_EX1`, each at
-  the allocation cost of section 11.7. For a nested Space, "no cap" should mean no limit within
-  one outer point, with the objects kept for the next.
+- **Reuse nested objects even without a cap.** A nested Space without a cap holds all the
+  nested ItemSpaces of the current outer point. When the outer ItemSpace moves to the next
+  point they are discarded (step 3), and there are two things that can happen to the objects:
+  - *They are dropped.* The next outer point then creates all of its nested ItemSpaces anew.
+  - *They are kept.* The next outer point takes them one by one, clearing and rebinding each,
+    and creates a new one only if it needs more than any point before it.
+
+  `TradLife_A_EX1` asks for 160 nested ItemSpaces per model point for `risk_margin(0)`: 16
+  values of `t0` times 10 projections. Over 12 model points, dropping created 1,921 objects
+  and left 30 MB waiting for the garbage collector; keeping created 161, all for the first
+  point, and grew by 1.8 MB, with the same results (section 11.8). So for a nested Space "no
+  cap" means no limit within one outer point, with the objects kept for the next.
+
+  In the pure-Python export, creating and dropping the 160 costs 1.6 ms of the 60.6 ms that a
+  point takes. In the compiled model an ItemSpace is far larger and costlier to create
+  (section 11.7), so it matters more there; that was not measured for this model.
 - **A nested cap that is too small recomputes silently** when the ordering check is off.
   `TradLife_A_EX1` asks for 10 nested ItemSpaces per valuation time and comes back to the base
   one for every risk. With a nested cap of 8 it returned identical results but calculated 176
@@ -448,6 +460,7 @@ class _TState:                  # what one thread holds for one capped Space
     pool: list                  # the ItemSpace objects, at most K
     cache: dict                 # key -> ItemSpace, for those that are held
     head: cython.Py_ssize_t     # position of the oldest created
+    used: cython.Py_ssize_t     # objects of the pool given out since everything was last discarded
     high: cython.longlong       # highest key asked for
 ```
 
@@ -468,7 +481,9 @@ def _mx_clear(self):
 The capped `__call__` of `Projection`. The prototype also had two "discard all" variants for
 the comparison in section 11.5; they are left out here. `Projection` has one integer parameter,
 so the ordering check is a single comparison; section 5.3 gives the form for several
-parameters.
+parameters. The first branch below, which reuses an object left free when everything was
+discarded, comes from the logic prototype for trees (section 5.10); the compiled prototype did
+not have it. Discarding everything sets `used` and `head` to 0 and clears `cache`.
 
 ```python
 def __call__(self, idx: cython.longlong):
@@ -487,9 +502,15 @@ def __call__(self, idx: cython.longlong):
     else:
         if self._mx_order and idx < st.high:
             raise DiscardedError("Projection[%d] is discarded" % idx)
-        if len(st.pool) < K:
+        if st.used < len(st.pool):                      # left free when everything was discarded
+            w = st.pool[st.used]
+            st.used += 1
+            w._mx_clear()
+            w.idx = idx
+        elif len(st.pool) < K:
             w = self._mx_new_item(idx)
             st.pool.append(w)
+            st.used += 1
         else:
             w = st.pool[st.head]                        # the oldest created
             st.head = (st.head + 1) % K
@@ -834,7 +855,11 @@ lifelib `TradLife_A_EX1` (`Projection[idx, scen_id].InnerProj[t0, risk, shock]`)
 | Outer cap 1, nested cap 8 | 1 | 8 | +0.0 MB |
 | Outer cap 1, nested cap 1 | 1 | 1 | +0.0 MB |
 | Outer cap 4, nested cap 2 | 4 | 8 | +0.0 MB |
-| Outer cap 1, nested without a cap, objects not reused | 1 | 160 | +31 MB |
+| Outer cap 1, nested without a cap, objects dropped at each outer point | 1 | 160 | +31 MB |
+| Outer cap 1, nested without a cap, objects kept and reused | 1 | 160 | +1.8 MB |
+
+In the last two rows, dropping created 1,921 nested ItemSpace objects over the 12 points, 160
+for each point; keeping created 161, all for the first point.
 
 `risk_life(0)`, 100 points: 100 outer and 1,000 nested ItemSpaces as exported (+64.5 MB); 1
 and 8 with outer cap 1 and nested cap 8 (+0.9 MB); identical results.
