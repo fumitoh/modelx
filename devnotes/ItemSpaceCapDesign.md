@@ -124,7 +124,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 12 | What reuse does to a tree | For child Spaces, steps 1 and 2 of section 5.9. For nested ItemSpaces, steps 3 and 4 of section 5.10, with the nested objects reused even without a cap. |
 | 13 | Where the generated code is switched on | Nowhere: there is no export option. The cap code is generated for every parameterized Space and the Spaces below it, and the cap is a run-time setting whose default, `None`, takes today's path (sections 7, 10.9). |
 | 14 | Which models | The exported model and its compiled version only. Live modelx models are not supported. |
-| 15 | Names of parameters | No parameter of a Space or of a Cells may start with an underscore. This keeps the names that the exporter generates apart from the model's own (section 7). It is the first task (section 12). |
+| 15 | Names of parameters | No parameter of a Space or of a Cells may start with an underscore. modelx itself refuses such a parameter where a formula is set. The exporter does not check it, as it does not check other names. This keeps the names that the exporter generates apart from the model's own (section 7). It is the first task (section 12), and it merges before the Tool API plan. |
 
 ## 5. Semantics
 
@@ -593,7 +593,8 @@ modelx:
 
 | Place | Change |
 | --- | --- |
-| `Exporter.__init__`, `export_model`, `Model.export` | No new parameter. The check of decision 15, before anything is written (Names, below). |
+| `modelx/core/space.py`, `modelx/core/cells.py` | The check of decision 15, where a formula of a Space or of a Cells is made (Names, below). Not part of the exporter. |
+| `Exporter.__init__`, `export_model`, `Model.export` | No new parameter and no new check. |
 | `SpaceTranslator` templates | For every parameterized Space class: the capped `__call__` in place of today's, and the tree reuse. For it and for the class of every Space below it: `_mx_clear` from the cache variables, the handle class, and `__slots__` entries for the new attributes, collected next to the statements that assign them. A Space that is neither parameterized nor below a parameterized Space is generated as today. |
 | `modelx/export/_mx_sys.py` | The per-thread record, the error classes, the discard-everything action. |
 | Tests | The default output changes for every model that has a parameterized Space, so the golden files of `test_default_output_matches_golden` in `modelx/tests/export/test_locked_spaces.py` are regenerated once. |
@@ -623,7 +624,9 @@ modelx-cython:
 | `cli.py` | No new option. The compiled model takes the cap at run time. |
 
 **Names.** Decision 15: no parameter of a Space or of a Cells may start with an underscore.
-The exporter refuses a model that has one.
+modelx itself refuses such a parameter where a formula is set. The exporter does not check
+it, as it does not check the names of Cells, References and Spaces, which modelx refuses when
+they are made.
 
 Why the rule is needed. What the exporter generates sits beside the model's own names. Its
 attributes and methods are on the Space object with the Cells, References, child Spaces and
@@ -640,24 +643,48 @@ has such a name in the exported model. A parameter could (section 10.10):
 
 With the rule, a generated name that starts with an underscore cannot be a name of the model.
 
-The check:
+The check, in modelx:
 
-- **Where.** In the exporter, before anything is written, beside the validation of
-  `locked_spaces`. It covers the parameters of every Space formula and of every Cells
-  formula of the model, whatever `use_slots` and `locked_spaces`.
-- **What it raises.** `ValueError`, naming the Space or the Cells and the parameter.
-- **What it makes unreachable.** Three pieces of the exporter that only an underscore
+- **What it tests.** Every name in the formula's `parameters`, of every kind: positional,
+  keyword-only, `*args` and `**kwargs`. The test is `is_valid_name`, the one that the names
+  of Cells, References and Spaces pass. For a parameter it fails only on a leading
+  underscore, because Python already refuses a keyword or a name that is not an identifier.
+  The pandas helpers apply it to the parameter names they take from an index today.
+- **Where.** A formula of a Space or of a Cells is made in four places, and every route
+  passes one of them (section 10.10):
+  - `ItemSpaceParent.set_formula` in `space.py`, the only place where a Space formula (a
+    `ParamFunc`) is made: `new_space(formula=)` on a Model and on a Space, the `formula` and
+    `parameters` setters, and `set_formula`.
+  - `CellsImpl.__init__` in `cells.py`: `new_cells`, `defcells`, the functions of a module,
+    and `copy`.
+  - `CellsImpl.on_set_property`: the `formula` setter and `set_formula` of a Cells.
+  - `CellsImpl.reload`: a Cells made from a module whose source has changed.
+- **Where not.** A Space or a Cells derived from a base, a copy of a Space, an ItemSpace and
+  its Cells reuse the formula object of their source, so nothing is checked when an
+  ItemSpace is created. A macro's formula is the same `Formula` class as a Cells formula,
+  and the rule does not cover macros, so the check cannot simply go where every `Formula`
+  gets its parameters (`Formula._set_signature`).
+- **What it raises.** `ValueError`, naming the parameter.
+- **Before anything is changed.** `ItemSpaceParent.set_formula` deletes the old formula
+  before it makes the new one. So a Space that had a formula is left without one when the
+  new formula is refused, and the same happens today when the new formula fails to parse
+  (section 10.10). The new formula has to be made and checked before the old one is deleted.
+- **Reading a model.** `read_model` makes formulas in the first two of those places. So a
+  model saved with such a parameter is refused when it is read: `ValueError`, and no model is
+  left behind. This is what lets the exporter go without a check, since no model in memory
+  can have such a parameter. The remedy is to rename the parameter in the model's files,
+  which are Python source.
+- **What it makes unreachable in the exporter.** Three pieces that only an underscore
   parameter reaches: the guard for a parameter named `_mx_lock`, the check of `__slots__`
   against the members inherited from `_mx_sys.BaseSpace`, and the mangling of a private
-  parameter name such as `__x`. Their tests change with them:
-  `test_parameter_named_after_the_lock_is_rejected`,
-  `test_parameter_clashing_with_inherited_member_is_rejected` and
-  `test_private_parameter_name_is_mangled`.
-- **Who is affected.** A model with such a parameter that exports today is refused, so the
-  release notes list it as a backward incompatible change. No lifelib model has one
-  (section 10.10).
-- **What it does not change.** The generated code of a model that is accepted, so no golden
-  file changes and modelx-cython is not touched.
+  parameter name such as `__x`.
+- **Who is affected.** A model with such a parameter can no longer be made or read, so the
+  release notes list the rule as a backward incompatible change. No lifelib model has one.
+  In modelx's test suite, only three tests of the exporter fail with the check. They set
+  such a parameter on purpose to reach the three pieces above, and go with them (section
+  10.10).
+- **What it does not change.** The exporter and the code it generates, so no golden file
+  changes and modelx-cython is not touched.
 
 What follows for the cap's generated code. Everything it adds starts with `_mx_`, as the
 exporter's own names do:
@@ -680,11 +707,11 @@ underscore and are in the same method as the user's parameters (section 10.10): 
 parameter named `self` gives a `SyntaxError` when the exported package is imported. One named
 `val` gives wrong values. What to do about the two is open (section 11).
 
-modelx itself. Decision 9 of `devnotes/ToolAPIDesign.md` plans the same rule for
-Space-formula parameters at the point where the formula is set: a warning in 0.34 and an
-error in 0.36. It is still open there, and the PR that carries it (PR 4 of that plan) is not
-written. It does not check a model while it is read, and it does not cover the parameters of
-a Cells. The exporter's check does not depend on it.
+The Tool API plan. Decision 9 of `devnotes/ToolAPIDesign.md` proposes a narrower form of
+this rule: for Space-formula parameters only, a warning in 0.34 and an error in 0.36, and no
+check while a model is read. This change merges into `main` before that plan and does not
+follow it. It is an error at once, it covers the parameters of a Cells, and it applies when a
+model is read. That document has to be brought in line when its PR 4 is written.
 
 ## 8. Companion changes
 
@@ -1030,9 +1057,8 @@ and its export.
 | **A Space parameter** | **Accepted**, in the formula or by `space.parameters = (...)`. Exported as an attribute of that name on every Space of the ItemSpace's tree. |
 | **A Cells parameter** | **Accepted.** A local variable of the generated methods. |
 
-None of the accepted names gave a warning. Decision 9 of `devnotes/ToolAPIDesign.md` plans a
-warning in 0.34 and an error in 0.36 for two of them: a Space-formula parameter and a
-Reference of the model whose name starts with an underscore (section 7).
+None of the accepted names gave a warning. Decision 15 refuses the last two. A Reference of
+the model stays as it is (section 11).
 
 No issue is filed for the conflict between parameter names and generated names in
 fumitoh/modelx, as of 2026-12-05. The nearest records are fumitoh/modelx#271, case 2 (a
@@ -1065,8 +1091,30 @@ Who has a parameter that starts with an underscore. A scan of the model files, n
 | lifelib 0.17.5, 97 model folders | 144 | 7,900 | 0 | 0 |
 | The sample models in `modelx/tests`, 20 model folders | 29 | 180 | 0 | 0 |
 
-Three tests in `modelx/tests/export` set such a parameter on purpose, through
-`space.parameters` (section 7).
+Where modelx makes a formula of a Space or of a Cells. Each route was run with an underscore
+parameter, and the functions it passed on the way to `Formula._set_signature`, where every
+formula gets its parameters, were recorded.
+
+| Route | Where the formula is made |
+| --- | --- |
+| `new_space(formula=)` on a Model and on a Space, `UserSpace.formula =`, `UserSpace.set_formula`, `UserSpace.parameters =` | `ItemSpaceParent.set_formula`, `space.py` |
+| `new_cells`, `defcells`, the functions of a module, `Cells.copy` | `CellsImpl.__init__`, `cells.py` |
+| `Cells.formula =`, `Cells.set_formula` | `CellsImpl.on_set_property`, `cells.py` |
+| `reload` of a Space made from a module whose source has changed | `CellsImpl.reload`, `cells.py` |
+| `read_model` | The first two |
+| A copy of a Space, a Space or a Cells derived from a base, the creation of an ItemSpace | Nowhere. The formula object is reused. |
+| `Cells.rename` | The formula is made again from the old one, with the same parameters |
+
+A prototype of the check of decision 15 at those four places, with macros left out. It was
+loaded from outside; modelx was not changed.
+
+| Tried | Result |
+| --- | --- |
+| Each route of the first four rows, and a keyword-only, `*args` or `**kwargs` name | `ValueError`. No Space or Cells is created, and a Cells keeps the formula it had. |
+| A Space that had a formula, given a new one that is refused | Left with no formula. Without the check, the same happens when the new formula fails to parse. |
+| A macro with such a parameter; a nested lambda and a loop variable inside a formula | Accepted. They are not parameters of a Space or of a Cells. |
+| `read_model` of a model saved with such parameters | `ValueError`. No model is left behind. |
+| The test suite of modelx, 1,873 tests run | The 2 tests that fail without the check fail (one needs QuantLib, which was not installed), and 5 more: `test_parameter_named_after_the_lock_is_rejected` (2 cases), `test_parameter_clashing_with_inherited_member_is_rejected` (2 cases) and `test_private_parameter_name_is_mangled`. All 5 are in `modelx/tests/export` and set such a parameter on purpose, through `space.parameters`. |
 
 Which generated names do not start with an underscore. In every generated method that takes
 the user's parameters (the cache methods, `__call__`, `_mx_assign_params`), the names that
@@ -1090,19 +1138,22 @@ Open:
 - Whether a parameter can be ordered descending, for Spaces that the formulas visit backwards.
 - Names: the run-time setting, the error classes, the discard-everything action. The
   prototype used `_mx_max_cache`, `_mx_order`, `_mx_checked`, `_mx_discard_all()`,
-  `DiscardedError` and `ReentrantError`. None is taken, and with decision 15 no name of a
-  model can be the same as the first four (sections 7 and 10.10). Whether a setting is an
-  attribute to assign or a method to call is part of this: a mistyped attribute is accepted
-  silently in a `use_slots=False` export, and a method raises in both.
+  `DiscardedError` and `ReentrantError`. None is taken, and with decision 15 nothing that a
+  model defines is exported under one of the first four (sections 7 and 10.10). Whether a
+  setting is an attribute to assign or a method to call is part of this: a mistyped
+  attribute is accepted silently in a `use_slots=False` export, and a method raises in both.
 - The two generated names that do not start with an underscore, `self` and `val`, which
-  decision 15 does not cover (section 7). Proposed: the check of decision 15 also refuses a
-  parameter named `self`, since the package exported from such a model cannot be imported
-  today. The local variable `val` gets the prefix. That changes every cache method of the
-  default output, so it fits best in the step that regenerates the golden files anyway (step
-  3 of section 12), unless the wrong values of section 10.10 are fixed earlier on their own.
-- Whether modelx itself refuses an underscore parameter where a formula is set, and from
-  which release. Decision 9 of `devnotes/ToolAPIDesign.md` plans it for Space-formula
-  parameters, with a warning first. Nothing is planned for the parameters of a Cells.
+  decision 15 does not cover (section 7). Proposed for `self`: the check in modelx refuses a
+  parameter of that name too, since the package exported from such a model cannot be
+  imported today and the exporter is to have no check of its own. Proposed for `val`: the
+  local variable gets the prefix. That changes every cache method of the default output, so
+  it fits best in the step that regenerates the golden files anyway (step 3 of section 12),
+  unless the wrong values of section 10.10 are fixed earlier on their own.
+- A Reference of the model whose name starts with an underscore. It is the one name of that
+  kind that modelx still accepts (section 10.10). It cannot be assigned over a generated
+  name, because the exporter leaves it out. But a formula that reads it gets `AttributeError`
+  in the exported model, or the generated attribute of that name. Whether modelx refuses it
+  as well.
 - What `use_slots=False` promises. Its documentation says it exports "as modelx v0.32.0 and
   earlier does". By decision 13 the cap code is in that output too, for a model with a
   parameterized Space.
@@ -1126,10 +1177,11 @@ Not tested:
 
 ## 12. Suggested order of work
 
-1. The rule on parameter names (decision 15): the exporter refuses a model in which a
-   parameter of a Space or of a Cells starts with an underscore. The check, its tests, the
-   three tests it changes, and the release note (section 7). It changes no generated code,
-   so it needs nothing in modelx-cython. The names that steps 3 to 5 generate rely on it.
+1. The rule on parameter names (decision 15), in modelx itself: a parameter of a Space or of
+   a Cells that starts with an underscore is refused where the formula is set. The check,
+   its tests, the tests it changes, the documentation and the release note (section 7). It
+   touches neither the exporter nor modelx-cython, and it merges before the Tool API plan.
+   The names that steps 3 to 5 generate rely on it.
 2. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
 3. The cap for a single Space in the exporter and in modelx-cython: clearing, the capped
    `__call__`, the per-thread record, the ordering check, the generated handle.
