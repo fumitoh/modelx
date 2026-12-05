@@ -107,8 +107,9 @@ compiled model's to 3e-14.
 
 ## 4. Decisions
 
-"Maintainer" means the maintainer chose it in the session. "Proposed" means it was recommended
-with the measurements in section 11 and not objected to, but not explicitly confirmed.
+"Maintainer" means the maintainer chose it or agreed to it in the session. "Proposed" means it
+was recommended with the measurements in section 11 and not objected to, but not explicitly
+confirmed.
 
 | # | Decision | Choice | Status |
 | --- | --- | --- | --- |
@@ -118,9 +119,9 @@ with the measurements in section 11 and not objected to, but not explicitly conf
 | 4 | Asking for a discarded ItemSpace | An error. | Maintainer |
 | 5 | When the cap can be chosen | At run time if possible. The prototype does it at run time at no measurable cost. | Maintainer's preference, feasible |
 | 6 | Nesting | Nested ItemSpaces, and ItemSpaces that contain nested ItemSpaces, support the cap. | Maintainer |
-| 7 | Which ItemSpace is discarded | The oldest created. Not all at once (sections 9, 11.5). | Proposed |
-| 8 | How "discarded" is known | The ordering check: keys ascend per thread, compared as tuples of the arguments (section 5.3). | Maintainer (agreed 2026-12-05); the handling of several parameters in 5.3 is proposed |
-| 9 | What `Space[args]` returns | A checked handle, generated per Space class (section 5.4). | Proposed |
+| 7 | Which ItemSpace is discarded | The oldest created. Not all at once (sections 9, 11.5). | Maintainer |
+| 8 | How "discarded" is known | The ordering check: keys ascend per thread, compared as tuples of the arguments (section 5.3). | Maintainer |
+| 9 | What `Space[args]` returns | A checked handle, generated per Space class (section 5.4). | Maintainer |
 | 10 | Which thread owns an ItemSpace | The calling thread. Not a table of key ranges (section 5.5). | Proposed |
 | 11 | Discarding everything | A separate action for the driving script, not the overflow rule (section 5.8). | Proposed |
 | 12 | What reuse does to a tree | The four steps of section 5.9; nested objects are reused even without a cap. | Proposed |
@@ -170,8 +171,18 @@ about order instead:
   asking for 5 raises as well. The message covers both: `InnerProj[0, 0, 0] is discarded or
   was skipped: this thread has moved on to [0, 6, 0]`.
 - The check is optional per Space, because some Spaces are not visited in ascending order.
-- It is kept per thread. It starts again when everything is discarded (section 5.8) and, for a
-  nested Space, when the enclosing ItemSpace is reused.
+- **The order is per thread, not across threads.** Each thread has its own highest key. Each
+  thread must ask in ascending order, but the keys of different threads may interleave in any
+  way. With cap 3, thread 1 asking for 1, 3, 5 and thread 2 asking for 2, 4, 6 raise nothing,
+  whatever the order between the two threads, and a thread asking again for one it holds gets
+  the handle it got before, with nothing calculated (section 11.6).
+- **A thread finds only the ItemSpaces it holds itself.** Thread 1 asking for 2, which thread 2
+  holds, gets the error: 2 is not held by thread 1 and is not above its highest key. A thread
+  that has not gone past a key yet creates its own ItemSpace for it and calculates it again.
+  The driving script therefore gives each key to one thread, and the message of the error
+  speaks of "this thread".
+- The check starts again when everything is discarded (section 5.8) and, for a nested Space,
+  when the enclosing ItemSpace is reused.
 - To look at one point after a run, set the cap of that Space back to `None`, or discard
   everything.
 
@@ -711,6 +722,17 @@ Cap 3; points 1, 2 and 3 held, then 4 asked for.
 | Ask for 3 again | returned | error | error |
 | A reference to 3 kept from before | works | error | works until its memory is reused |
 
+The check is per thread. Cap 3, two threads, the oldest discarded; the order across the
+threads was 2, 1, 3, 5, 4, 6. The same on CPython 3.13 and on free-threaded 3.14.
+
+| Step | Outcome |
+| --- | --- |
+| Thread 2 asks for 2; thread 1 for 1, 3, 5; thread 2 for 4, 6 | no error; thread 1 holds 1, 3, 5 and thread 2 holds 2, 4, 6 |
+| Thread 1 asks for 1 again, thread 2 for 2 again | each gets the handle it got before; nothing is calculated |
+| Thread 1 asks for 2, thread 2 asks for 1 | error in both |
+| Thread 1 asks for 7, then for 1 again | 7 is created and 1 discarded; asking for 1 raises |
+| A third thread, which has asked for nothing yet, asks for 1 | a new ItemSpace of its own, calculated again |
+
 ### 11.7 Making and dropping one ItemSpace
 
 Each variant in its own process.
@@ -782,8 +804,7 @@ below 10 recomputes. The ordering check with several parameters (section 5.3), o
 
 Open:
 
-- Decisions 7 and 9 to 14 of section 4 need the maintainer's confirmation, and so does the
-  handling of several parameters in section 5.3 (items 3 and 4 in particular).
+- Decisions 10 to 14 of section 4 need the maintainer's confirmation.
 - Whether a parameter can be ordered descending, for Spaces that the formulas visit backwards.
 - Names: the export option, the run-time setting, the error classes, the discard-everything
   action. The prototype used `_mx_max_cache`, `_mx_order`, `_mx_checked`, `_mx_discard_all()`,
