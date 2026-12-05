@@ -118,7 +118,7 @@ with the measurements in section 11 and not objected to, but not explicitly conf
 | 5 | When the cap can be chosen | At run time if possible. The prototype does it at run time at no measurable cost. | Maintainer's preference, feasible |
 | 6 | Nesting | Nested ItemSpaces, and ItemSpaces that contain nested ItemSpaces, support the cap. | Maintainer |
 | 7 | Which ItemSpace is discarded | The oldest created. Not all at once (sections 9, 11.5). | Proposed |
-| 8 | How "discarded" is known | The ordering check: keys ascend per thread (section 5.3). | Proposed |
+| 8 | How "discarded" is known | The ordering check: keys ascend per thread, compared as tuples of the arguments (section 5.3). | Maintainer (agreed 2026-12-05); the handling of several parameters in 5.3 is proposed |
 | 9 | What `Space[args]` returns | A checked handle, generated per Space class (section 5.4). | Proposed |
 | 10 | Which thread owns an ItemSpace | The calling thread. Not a table of key ranges (section 5.5). | Proposed |
 | 11 | Discarding everything | A separate action for the driving script, not the overflow rule (section 5.8). | Proposed |
@@ -135,8 +135,8 @@ with the measurements in section 11 and not objected to, but not explicitly conf
 2. If the cap is `None`, take today's path.
 3. Look the key up among the ItemSpaces the calling thread holds. If found, return its handle.
 4. Otherwise:
-   1. If the ordering check is on and the key is below the highest key this thread has asked
-      for, raise the "discarded" error.
+   1. If the ordering check is on and the key is not above the highest key this thread has
+      asked for, raise the "discarded" error (section 5.3 says how keys are compared).
    2. If the thread holds fewer than `K`, create an ItemSpace as today and hold it.
    3. Otherwise take the oldest created one. If it is in use (section 5.4), raise. Discard it,
       clear it and rebind it to the new arguments.
@@ -156,21 +156,75 @@ The `K` ItemSpaces a thread created most recently. Everything older is discarded
 ### 5.3 Asking again for a discarded ItemSpace
 
 The error needs a way to know that a key was held before. Remembering every key costs 562 MB
-per 10 million keys, which defeats the purpose. The proposal is a rule about order instead:
+per 10 million keys, which defeats the purpose. The rule, which the maintainer agreed to, is
+about order instead:
 
 > Each thread asks for the ItemSpaces of a capped Space in ascending key order. A key that is
-> not held and is below the highest key the thread has asked for raises.
+> not held and is not above the highest key the thread has asked for raises.
 
 - With the check on, the error is `Projection[1] is discarded`, in every discarding approach
   that was tried.
 - With the check off, the point is calculated again from scratch and the right value is
   returned. This is correct but can be very slow (section 5.6).
 - The check cannot tell "discarded" from "never asked for": after asking for 1, 2 and 10,
-  asking for 5 raises as well. The message should cover both cases.
-- The check must be optional per Space, because keys must be comparable and some Spaces are
-  not visited in ascending order.
+  asking for 5 raises as well. The message covers both: `InnerProj[0, 0, 0] is discarded or
+  was skipped: this thread has moved on to [0, 6, 0]`.
+- The check is optional per Space, because some Spaces are not visited in ascending order.
+- It is kept per thread. It starts again when everything is discarded (section 5.8) and, for a
+  nested Space, when the enclosing ItemSpace is reused.
 - To look at one point after a run, set the cap of that Space back to `None`, or discard
-  everything (section 5.8), which restarts the check.
+  everything.
+
+**How keys are ordered when a Space has several parameters.**
+
+1. **The key** is the tuple of all arguments in the order of the parameters of the Space
+   formula, with the defaults applied, as the exporter builds `_mx_key` today.
+   `InnerProj[t]` and `InnerProj[t, 0, 0]` are the same key `(t, 0, 0)`. With one parameter
+   the key is the argument itself.
+2. **By default keys are compared as Python compares tuples**: by the first parameter, then by
+   the second where the first are equal, and so on. Each argument is compared with its own
+   `<`. Ascending order is therefore the order of nested loops with the first parameter as the
+   outermost loop.
+3. **The run can name the ordered parameters, most significant first**, per Space. Which
+   parameter is the outer loop belongs to the run, not to the model: `Projection[idx, scen_id]`
+   driven with the scenarios as the outer loop needs the order `("scen_id", "idx")`.
+4. **A parameter left out of that list is not ordered.** ItemSpaces that agree on the ordered
+   parameters may then be asked for in any order. To keep the error exact among them, the
+   thread remembers the keys it has created for the current values of the ordered parameters,
+   and forgets them when those values move on. The memory is one such group of keys. Leaving
+   every parameter out would mean remembering every key, which is the 562 MB per 10 million
+   keys above.
+5. **The arguments of an ordered parameter must be comparable with each other.** If comparing
+   them raises `TypeError`, the check reports which Space and arguments, and that parameter
+   has to be left out of the order.
+6. **The order is that of the argument values**, not the order in which a table lists them.
+   Model points identified by an unsorted ID are asked for by position, as `BasicTerm_SC`
+   does with `idx`, or with the check off.
+7. **Only ascending.** A parameter that the formulas visit backwards needs the check off for
+   that Space, or to be left out of the order.
+
+Checked on the logic prototype (section 11.8):
+
+- lifelib's `TradLife_A_EX1` first asks for its ItemSpaces in ascending tuple order, so the
+  default works for it: `Projection[idx, scen_id]` as `(0, 1), (1, 1), (2, 1)`, and
+  `InnerProj[t0, risk, shock]` as `(0, 0, 0), (0, 1, 0), ... (0, 7, 0), (1, 0, 0)`.
+- For `Inner[t0, shock]` driven with `shock` as the outer loop, the default order raises at
+  `Inner[0, 1]`; the orders `("shock", "t0")` and `("shock",)` run.
+
+The check in general form, as prototyped (`pos` holds the positions of the ordered parameters,
+`partial` says that some parameter is not ordered):
+
+```python
+part = tuple(args[p] for p in pos)                  # the ordered arguments of the key asked for
+if st.high is not None:
+    if part < st.high or (part == st.high and (not partial or key in st.group)):
+        raise DiscardedError(...)                   # not held, and not above what was asked for
+if st.high is None or part > st.high:
+    st.high = part
+    st.group = set()                                # the keys remembered for the previous values go
+if partial:
+    st.group.add(key)
+```
 
 ### 5.4 The handle
 
@@ -294,11 +348,12 @@ Further points:
   the allocation cost of section 11.7. For a nested Space, "no cap" should mean no limit within
   one outer point, with the objects kept for the next.
 - **A nested cap that is too small recomputes silently** when the ordering check is off.
-  `TradLife_A_EX1` returned identical results with a nested cap of 1, but reran the base
-  projection for every risk. The natural cap there is 8, the number of scenarios per valuation
-  time.
-- **The ordering check of a nested Space** restarts when its outer ItemSpace is reused. Keys
-  there are tuples with defaults: `InnerProj[t]` and `InnerProj[t, 0, 0]` are the same key.
+  `TradLife_A_EX1` asks for 10 nested ItemSpaces per valuation time and comes back to the base
+  one for every risk. With a nested cap of 8 it returned identical results but calculated 176
+  nested ItemSpaces per point instead of 160, and 256 with a cap of 1. With the ordering check
+  on, both raise at once. The cap it needs is 10.
+- **The ordering check of a nested Space** restarts when its outer ItemSpace is reused. Its
+  keys are tuples of several arguments; section 5.3 says how they are ordered.
 - **The handle covers the whole tree.** A reference kept to a child Space, to a nested
   ItemSpace, to a child Space of a nested ItemSpace, or to the nested parameterized Space
   itself returned wrong values after the outer ItemSpace was reused (for example 0.03 for
@@ -349,7 +404,9 @@ def _mx_clear(self):
 ```
 
 The capped `__call__` of `Projection`. The prototype also had two "discard all" variants for
-the comparison in section 11.5; they are left out here.
+the comparison in section 11.5; they are left out here. `Projection` has one integer parameter,
+so the ordering check is a single comparison; section 5.3 gives the form for several
+parameters.
 
 ```python
 def __call__(self, idx: cython.longlong):
@@ -718,6 +775,32 @@ lifelib `TradLife_A_EX1` (`Projection[idx, scen_id].InnerProj[t0, risk, shock]`)
 `risk_life(0)`, 100 points: 100 outer and 1,000 nested ItemSpaces as exported (+64.5 MB); 1
 and 8 with outer cap 1 and nested cap 8 (+0.9 MB); identical results.
 
+These runs had no ordering check. `InnerProj` asks for 10 ItemSpaces per `t0`, so a nested cap
+below 10 recomputes. The ordering check with several parameters (section 5.3), on
+`risk_margin(0)` with outer cap 1 and 4 points:
+
+| Nested cap | Order of `InnerProj[t0, risk, shock]` | Outcome | Nested ItemSpaces calculated per point |
+| ---: | --- | --- | ---: |
+| none | no check | reference | 160 |
+| 10 | all parameters, as declared | ran, identical results | 160 |
+| 8 | all parameters, as declared | error at `InnerProj[0, 0, 0]`, after `[0, 6, 0]` | |
+| 1 | all parameters, as declared | error at `InnerProj[0, 0, 0]`, after `[0, 1, 0]` | |
+| 10 | `t0` only | ran, identical results | 160 |
+| 8 | `t0` only | error at `InnerProj[0, 0, 0]` | |
+| 8 | no check | ran, identical results | 176 |
+| 1 | no check | ran, identical results | 256 |
+
+`Inner[t0, shock]` of the test model with cap 2:
+
+| Driven with | Order | Outcome |
+| --- | --- | --- |
+| `t0` as the outer loop | as declared, `(t0, shock)` | ran |
+| `shock` as the outer loop | as declared | error at `Inner[0, 1]`, after `[3, 0]` |
+| `shock` as the outer loop | `("shock", "t0")` | ran |
+| `shock` as the outer loop | `("shock",)` | ran |
+| `t0` backwards | as declared | error |
+| arguments of mixed types | as declared | `TypeError` naming the Space and the arguments |
+
 ### 11.9 Model point input
 
 A table of 2,000,000 rows and 20 columns (14 integer, 3 float, 3 string):
@@ -743,7 +826,9 @@ One `int64` column of 100,000,000 model points:
 
 Open:
 
-- Decisions 7 to 15 of section 4 need the maintainer's confirmation.
+- Decisions 7 and 9 to 15 of section 4 need the maintainer's confirmation, and so does the
+  handling of several parameters in section 5.3 (items 3 and 4 in particular).
+- Whether a parameter can be ordered descending, for Spaces that the formulas visit backwards.
 - Names: the export option, the run-time setting, the error classes, the discard-everything
   action. The prototype used `_mx_max_cache`, `_mx_order`, `_mx_checked`, `_mx_discard_all()`,
   `DiscardedError` and `ReentrantError`.
@@ -761,7 +846,8 @@ Not tested:
 - A formula that raises in the middle of a point. The ItemSpace is left partly filled and the
   next rebind clears it, by reasoning only.
 - More than 4 threads; nested Spaces under threads.
-- Multi-parameter keys with the ordering check.
+- The ordering check with several parameters in compiled form (only the logic was run, in pure
+  Python).
 - Breaking the self-references in `del` for a Space with child Spaces.
 - Live modelx.
 
