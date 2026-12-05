@@ -15,8 +15,9 @@ Live modelx models are not supported.
 **Interpreters:** CPython 3.13.18 with Cython 3.3.2, numpy 2.5.3 and pandas 3.0.5; CPython
 3.14.10 free-threaded for the thread tests. Linux, 4 virtual CPUs.
 **Origin:** fumitoh/modelx#276. Related: fumitoh/modelx#290 (the `collect` proposal, section 9),
-fumitoh/modelx#297 (section 5.10), fumitoh/modelx#298 (the `val` fault, section 10.10) and
-fumitoh/modelx#299 (the name `self`, section 7).
+fumitoh/modelx#297 (section 5.10), fumitoh/modelx#298 (the `val` fault, section 10.10),
+fumitoh/modelx#299 (the name `self`, section 7) and fumitoh/modelx#300 (a formula that binds
+`_self`, section 7).
 **Companion note:** `devnotes/ModelPointInputDesign.md`, on loading the model point table.
 
 Section 4 lists the decisions, all of which the maintainer made or agreed to. Section 11 lists
@@ -127,6 +128,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 14 | Which models | The exported model and its compiled version only. Live modelx models are not supported. |
 | 15 | Names of parameters | No parameter of a Space or of a Cells may start with an underscore. modelx itself refuses such a parameter where a formula is set. The exporter does not check it, as it does not check other names. This keeps the names that the exporter generates apart from the model's own (section 7). It is the first task (section 12), and it merges before the Tool API plan. |
 | 16 | The instance parameter of a generated Space method | `_self` instead of `self`, so that the name `self` in a formula cannot meet it (section 7, fumitoh/modelx#299). |
+| 17 | A formula that binds `_self` | modelx refuses it where the formula is set. An edge case, so its priority is low (section 7, fumitoh/modelx#300). |
 
 ## 5. Semantics
 
@@ -720,7 +722,10 @@ methods.
   - In the exporter the name is in the templates of `SpaceTranslator`, the strings that
     build `self.<name>`, and two places of the formula transformer, which also has to leave
     a `_self` written in a formula as it is. In modelx-cython it is one constant, `MX_SELF`.
-  - A formula that binds `_self` itself is not covered (section 11).
+  - A formula that binds `_self` itself, by a local variable or by a nested function's
+    parameter, hides the instance as `self` does today. Decision 17: modelx refuses such a
+    formula where the formula is set, beside the check of decision 15
+    (fumitoh/modelx#300). It is an edge case, so its priority is low.
 - **`val`.** A parameter of that name gives wrong values (fumitoh/modelx#298). What to do is
   open (section 11).
 
@@ -1158,6 +1163,19 @@ compared with today's export. fumitoh/modelx#299 has the full table.
 No formula of lifelib 0.17.5 (12,218 in 97 model folders) or of the sample models in
 `modelx/tests` (237) uses `self` or `_self` in any way.
 
+A formula that binds `_self` (decision 17). fumitoh/modelx#300 has the list of forms.
+
+| Tried | Result |
+| --- | --- |
+| 18 ways of binding `_self` in a formula, exported today | All return modelx's value |
+| The same 18, exported with the prototype of decision 16 | 17 fail: 15 with `AttributeError`, `del _self` with `UnboundLocalError`, and `global _self` with a `SyntaxError` when the package is imported. `(_self := ...)` as the argument of a Cells call still works. |
+| A formula that rebinds `_self` to another Space with a Cells of the same name, with the prototype of decision 16 | 300 where modelx returns 30, with no error |
+| `_space` or `_model` bound as a local variable | Right values today and with the prototype of decision 16 |
+| A detector on the source of the formula, with `symtable` and with `ast`, on the 18 forms and on 7 uses that are not bindings | Both right on all 25, on Python 3.13 and 3.14 |
+| The detectors over the 12,218 formulas of lifelib | `symtable` 0.42 s in total, 35 microseconds per formula. `ast` 0.94 s, 77 microseconds per formula. |
+| A prototype of the check, loaded from outside | Refuses a new Cells, a new formula for a Cells, a Space formula and `read_model` of a saved model. Accepts a formula that reads `_self` and a macro that binds it. |
+| The test suite of modelx with that prototype | The same result as without it: 1,871 pass, and the same 2 fail |
+
 A mistyped setting, `Space._mx_max_cahce = 1000`: `AttributeError` in the default export,
 accepted silently with `use_slots=False`.
 
@@ -1181,12 +1199,6 @@ Open:
   it gets the prefix. That changes every cache method of the default output, so it fits best
   with decision 16, which changes the text of every generated method anyway (step 2 of
   section 12), unless the wrong values are fixed earlier on their own.
-- A formula that binds `_self` itself, by a local variable or by a nested function's
-  parameter. With decision 16 it hides the instance, as `self` does today, and two such
-  formulas that export correctly today fail (section 10.10). Decision 15 does not reach it,
-  because it is not a parameter of a Cells or of a Space. Three ways: leave it and document
-  it, since `_self` is modelx's own name; modelx refuses a formula that binds `_self`; or the
-  transformer uses another name for the instance in such a method.
 - A Reference of the model whose name starts with an underscore. It is the one name of that
   kind that modelx still accepts (section 10.10). It cannot be assigned over a generated
   name, because the exporter leaves it out. But a formula that reads it gets `AttributeError`
@@ -1229,3 +1241,7 @@ Not tested:
    `__call__`, the per-thread record, the ordering check, the generated handle.
 5. Child Spaces: steps 1 and 2 of 5.9, and the handle over the child Spaces.
 6. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps, and the handle over them.
+
+Low priority, at any time: modelx refuses a formula that binds `_self` (decision 17,
+fumitoh/modelx#300). It is an edge case, and it protects nothing in the exported model
+before step 2 is in.
