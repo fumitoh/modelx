@@ -443,10 +443,18 @@ Leaving out either one gave wrong values with no error (section 11.8).
 - **References returned by a Space formula** (as lifelib's `nestedlife.InnerProj` does) are
   not exported today: the exported model raises `AttributeError`. If the exporter supports
   them later, they depend on the arguments and must be set again on reuse.
-- **fumitoh/modelx#297.** A Reference from a nested parameterized Space to its enclosing Space
-  is bound to the static Space in modelx and to the enclosing ItemSpace in the exported model
-  (2 against 32 in the minimal case). It is independent of the cap. lifelib's
-  `TradLife_A_EX1` avoids it by reaching the outer projection with `_space._parent._parent`.
+- **References from a nested Space to its enclosing Space** (fumitoh/modelx#297). In the
+  exported model, a Reference from a nested parameterized Space to its enclosing Space, or to a
+  child Space or a Cells of it, is bound to the enclosing ItemSpace. That is the intended
+  behaviour, and the exported model needs no change. modelx itself binds such a Reference to
+  the static Space; that is the bug of #297, to be fixed in modelx.
+  - The cap needs nothing for these References. They point into the outer ItemSpace that the
+    nested ItemSpace belongs to, and nested objects stay with their outer ItemSpace. With
+    reuse, five combinations of caps gave the same results as the unmodified export (section
+    11.8).
+  - Until modelx is fixed, a model with such a Reference gives different results in modelx and
+    in its export, so its export cannot be checked against modelx. lifelib's `TradLife_A_EX1`
+    does not use one: it reaches the outer projection with `_space._parent._parent`.
 
 ## 6. Generated code, as prototyped
 
@@ -879,6 +887,12 @@ With an outer cap of 3 and no nested cap, objects kept and reused:
 
 After point 1, `Projection[0]` and its 160 nested ItemSpaces were still held, and asking for
 them again created nothing.
+
+References from the nested Space to its enclosing Space (fumitoh/modelx#297): a test model
+whose `Inner` reaches `Proj`, its child Space and one of its Cells through References. In the
+exported model the three References of a nested ItemSpace point into its own outer ItemSpace.
+With outer caps of 1 and 3 and nested caps of 1, 8 and none, all 60 values equalled those of
+the unmodified export. modelx gave the same value for every `i`, which is the bug.
 
 `risk_life(0)`, 100 points: 100 outer and 1,000 nested ItemSpaces as exported (+64.5 MB); 1
 and 8 with outer cap 1 and nested cap 8 (+0.9 MB); identical results.
