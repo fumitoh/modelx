@@ -124,6 +124,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 12 | What reuse does to a tree | For child Spaces, steps 1 and 2 of section 5.9. For nested ItemSpaces, steps 3 and 4 of section 5.10, with the nested objects reused even without a cap. |
 | 13 | Where the generated code is switched on | Nowhere: there is no export option. The cap code is generated for every parameterized Space and the Spaces below it, and the cap is a run-time setting whose default, `None`, takes today's path (sections 7, 10.9). |
 | 14 | Which models | The exported model and its compiled version only. Live modelx models are not supported. |
+| 15 | Names of parameters | No parameter of a Space or of a Cells may start with an underscore. This keeps the names that the exporter generates apart from the model's own (section 7). It is the first task (section 12). |
 
 ## 5. Semantics
 
@@ -592,7 +593,7 @@ modelx:
 
 | Place | Change |
 | --- | --- |
-| `Exporter.__init__`, `export_model`, `Model.export` | No new parameter. |
+| `Exporter.__init__`, `export_model`, `Model.export` | No new parameter. The check of decision 15, before anything is written (Names, below). |
 | `SpaceTranslator` templates | For every parameterized Space class: the capped `__call__` in place of today's, and the tree reuse. For it and for the class of every Space below it: `_mx_clear` from the cache variables, the handle class, and `__slots__` entries for the new attributes, collected next to the statements that assign them. A Space that is neither parameterized nor below a parameterized Space is generated as today. |
 | `modelx/export/_mx_sys.py` | The per-thread record, the error classes, the discard-everything action. |
 | Tests | The default output changes for every model that has a parameterized Space, so the golden files of `test_default_output_matches_golden` in `modelx/tests/export/test_locked_spaces.py` are regenerated once. |
@@ -621,38 +622,69 @@ modelx-cython:
 | `transformer.py` | Regenerate `_mx_clear` from the compiled cache layout (`memset` for flag arrays, nothing for uncached Cells); type the handle methods so that they call the compiled Cells directly; keep the capped `__call__`. |
 | `cli.py` | No new option. The compiled model takes the cap at run time. |
 
-**Names.** What the cap adds sits on the Space object beside the model's own Cells,
-References, child Spaces and parameters. So every name it adds starts with `_mx_`, as the
-exporter's own names do today:
+**Names.** Decision 15: no parameter of a Space or of a Cells may start with an underscore.
+The exporter refuses a model that has one.
+
+Why the rule is needed. What the exporter generates sits beside the model's own names. Its
+attributes and methods are on the Space object with the Cells, References, child Spaces and
+parameters, and its local variables are in the same methods as the parameters. Generated
+names start with an underscore to stay apart. A Cells, a Reference, a Space or a macro never
+has such a name in the exported model. A parameter could (section 10.10):
+
+- **A Space parameter** is assigned as an attribute on every Space of the ItemSpace's tree.
+  One named like a setting of the cap would be assigned over the setting of each nested
+  parameterized Space, and one named like a local variable breaks `__call__`. Of 17 names of
+  today's generated class tried as a parameter, 8 broke the exported model after a
+  successful export.
+- **A Cells parameter** is a local variable in the generated methods of that Cells.
+
+With the rule, a generated name that starts with an underscore cannot be a name of the model.
+
+The check:
+
+- **Where.** In the exporter, before anything is written, beside the validation of
+  `locked_spaces`. It covers the parameters of every Space formula and of every Cells
+  formula of the model, whatever `use_slots` and `locked_spaces`.
+- **What it raises.** `ValueError`, naming the Space or the Cells and the parameter.
+- **What it makes unreachable.** Three pieces of the exporter that only an underscore
+  parameter reaches: the guard for a parameter named `_mx_lock`, the check of `__slots__`
+  against the members inherited from `_mx_sys.BaseSpace`, and the mangling of a private
+  parameter name such as `__x`. Their tests change with them:
+  `test_parameter_named_after_the_lock_is_rejected`,
+  `test_parameter_clashing_with_inherited_member_is_rejected` and
+  `test_private_parameter_name_is_mangled`.
+- **Who is affected.** A model with such a parameter that exports today is refused, so the
+  release notes list it as a backward incompatible change. No lifelib model has one
+  (section 10.10).
+- **What it does not change.** The generated code of a model that is accepted, so no golden
+  file changes and modelx-cython is not touched.
+
+What follows for the cap's generated code. Everything it adds starts with `_mx_`, as the
+exporter's own names do:
 
 - **The attributes and methods added to a Space class.**
-- **The fields of the handle class.** The handle passes on what it does not define to the
-  ItemSpace, and that includes a parameter whose name starts with an underscore.
+- **The fields of the handle class.**
 - **The local variables of generated methods whose arguments are the user's parameters.** The
   capped `__call__` takes the Space's parameters, and each forwarding method of the handle
   takes the parameters of its Cells. Today's `__call__` already prefixes its locals
   (`_mx_key`, `_mx_base`, `_mx_root`). Written as in section 6, a Space parameter named `K`
   or a Cells parameter named `w` would be overwritten by the local variable of that name.
 
-What the prefix rules out, and what it does not (section 10.10):
+No name of the prototype is taken. None occurs in the exporter or in modelx-cython, and
+modelx-cython treats every method whose name starts with `_mx_` as a system method, not as a
+Cells.
 
-- **A Cells, a Reference, a Space or a macro** never has such a name in the exported model.
-- **No name of the prototype is taken.** None occurs in the exporter or in modelx-cython.
-  modelx-cython treats every method whose name starts with `_mx_` as a system method, not as
-  a Cells.
-- **A parameter can have such a name.** A Space parameter is assigned as an attribute on
-  every Space of the ItemSpace's tree. One named like a setting would be assigned over the
-  setting of each nested parameterized Space; one named like the generation number or the
-  in-use flag, over that of the ItemSpace itself; one named like a local variable breaks
-  `__call__`. The exporter refuses this today for one name, `_mx_lock`, and only when the
-  Space is locked. It has to refuse it for the cap's names too. How is open (section 11).
-- **modelx plans a check that covers part of this.** Decision 9 of
-  `devnotes/ToolAPIDesign.md` makes a Space-formula parameter whose name starts with an
-  underscore warn in 0.34 and an error in 0.36. It is still open there, and the PR that
-  carries it (PR 4 of that plan) is not written. It leaves three cases to the exporter: a
-  model saved with such a name, which still reads because the check does not run in
-  `read_model`; the releases in which the name only warns; and the parameters of a Cells,
-  which it does not cover.
+What the rule does not cover. Two names of today's generated code do not start with an
+underscore and are in the same method as the user's parameters (section 10.10): the argument
+`self` of every generated method, and the local variable `val` of the cache methods. A
+parameter named `self` gives a `SyntaxError` when the exported package is imported. One named
+`val` gives wrong values. What to do about the two is open (section 11).
+
+modelx itself. Decision 9 of `devnotes/ToolAPIDesign.md` plans the same rule for
+Space-formula parameters at the point where the formula is set: a warning in 0.34 and an
+error in 0.36. It is still open there, and the PR that carries it (PR 4 of that plan) is not
+written. It does not check a model while it is read, and it does not cover the parameters of
+a Cells. The exporter's check does not depend on it.
 
 ## 8. Companion changes
 
@@ -1026,6 +1058,23 @@ returned them.
 Of the 17 names tried that today's generated class uses, the default export refuses 5, and 8
 break after a successful export. So the prefix is not reserved against parameters today.
 
+Who has a parameter that starts with an underscore. A scan of the model files, not a run:
+
+| Models | Space-formula parameters | Parameters of other top-level functions, nearly all Cells | Starting with an underscore | Named `self` or `val` |
+| --- | ---: | ---: | ---: | ---: |
+| lifelib 0.17.5, 97 model folders | 144 | 7,900 | 0 | 0 |
+| The sample models in `modelx/tests`, 20 model folders | 29 | 180 | 0 | 0 |
+
+Three tests in `modelx/tests/export` set such a parameter on purpose, through
+`space.parameters` (section 7).
+
+Which generated names do not start with an underscore. In every generated method that takes
+the user's parameters (the cache methods, `__call__`, `_mx_assign_params`), the names that
+the method binds itself were listed. The only ones without an underscore are `self` and
+`val`. That holds for the default export, the export with `locked_spaces`, the export with
+`use_slots=False`, and the source that mx2cy compiles for `BasicTerm_SC`, in whose 47 formula
+methods mx2cy binds no name of its own either.
+
 A mistyped setting, `Space._mx_max_cahce = 1000`: `AttributeError` in the default export,
 accepted silently with `use_slots=False`.
 
@@ -1041,22 +1090,19 @@ Open:
 - Whether a parameter can be ordered descending, for Spaces that the formulas visit backwards.
 - Names: the run-time setting, the error classes, the discard-everything action. The
   prototype used `_mx_max_cache`, `_mx_order`, `_mx_checked`, `_mx_discard_all()`,
-  `DiscardedError` and `ReentrantError`. None is taken, and the prefix keeps the first four
-  clear of every Cells, Reference and Space (sections 7 and 10.10). Whether a setting is an
+  `DiscardedError` and `ReentrantError`. None is taken, and with decision 15 no name of a
+  model can be the same as the first four (sections 7 and 10.10). Whether a setting is an
   attribute to assign or a method to call is part of this: a mistyped attribute is accepted
   silently in a `use_slots=False` export, and a method raises in both.
-- How the exporter refuses a parameter that collides with the cap's names (section 7).
-  Decision 9 of `devnotes/ToolAPIDesign.md` would stop new Space parameters of that kind in
-  modelx itself, from 0.36. Proposed for what it leaves to the exporter: no parameter of a
-  Space or of a Cells may start with `_mx_`, whatever `use_slots`. One rule covers
-  attributes, methods and local variables, needs no list kept in step with the templates,
-  and closes the cases of section 10.10. The alternative is a list of exact names, as for
-  `_mx_lock`. Two tests pin today's narrower behaviour and would change:
-  `test_parameter_named_after_the_lock_is_rejected` (a parameter named `_mx_lock` exports
-  when the Space is not locked) and
-  `test_parameter_clashing_with_inherited_member_is_rejected` (a parameter named `_mx_walk`
-  exports with `use_slots=False`). Both set the parameter through `space.parameters`, one of
-  the places where decision 9 puts its check.
+- The two generated names that do not start with an underscore, `self` and `val`, which
+  decision 15 does not cover (section 7). Proposed: the check of decision 15 also refuses a
+  parameter named `self`, since the package exported from such a model cannot be imported
+  today. The local variable `val` gets the prefix. That changes every cache method of the
+  default output, so it fits best in the step that regenerates the golden files anyway (step
+  3 of section 12), unless the wrong values of section 10.10 are fixed earlier on their own.
+- Whether modelx itself refuses an underscore parameter where a formula is set, and from
+  which release. Decision 9 of `devnotes/ToolAPIDesign.md` plans it for Space-formula
+  parameters, with a warning first. Nothing is planned for the parameters of a Cells.
 - What `use_slots=False` promises. Its documentation says it exports "as modelx v0.32.0 and
   earlier does". By decision 13 the cap code is in that output too, for a model with a
   parameterized Space.
@@ -1080,9 +1126,12 @@ Not tested:
 
 ## 12. Suggested order of work
 
-1. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
-2. The cap for a single Space in the exporter and in modelx-cython: clearing, the capped
-   `__call__`, the per-thread record, the ordering check, the generated handle, and the check
-   on parameter names (section 7).
-3. Child Spaces: steps 1 and 2 of 5.9, and the handle over the child Spaces.
-4. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps, and the handle over them.
+1. The rule on parameter names (decision 15): the exporter refuses a model in which a
+   parameter of a Space or of a Cells starts with an underscore. The check, its tests, the
+   three tests it changes, and the release note (section 7). It changes no generated code,
+   so it needs nothing in modelx-cython. The names that steps 3 to 5 generate rely on it.
+2. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
+3. The cap for a single Space in the exporter and in modelx-cython: clearing, the capped
+   `__call__`, the per-thread record, the ordering check, the generated handle.
+4. Child Spaces: steps 1 and 2 of 5.9, and the handle over the child Spaces.
+5. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps, and the handle over them.
