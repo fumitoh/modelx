@@ -13,6 +13,7 @@ the repository, so section 6 reproduces the code that matters.
 3.14.10 free-threaded for the thread tests. Linux, 4 virtual CPUs.
 **Origin:** fumitoh/modelx#276. Related: fumitoh/modelx#290 (the `collect` proposal, section 9)
 and fumitoh/modelx#297 (section 5.9).
+**Companion note:** `devnotes/ModelPointInputDesign.md`, on loading the model point table.
 
 Section 4 lists the decisions and says which the maintainer made and which are proposals that
 the measurements support but that are not confirmed yet. Section 12 lists what is open and
@@ -31,6 +32,9 @@ that causes two memory problems:
 They matter most for the exported model and its compiled version, which are the ones meant for
 production runs.
 
+This note is about the second problem. The first is a separate matter and has its own note,
+`devnotes/ModelPointInputDesign.md`.
+
 What a kept model point costs today, on lifelib `BasicTerm_SC` (39 Cells in `Projection`, up to
 241 monthly steps, 10,000 model points):
 
@@ -45,16 +49,12 @@ What a kept model point costs today, on lifelib `BasicTerm_SC` (39 Cells in `Pro
 - The compiled figure is 17 Cells of `t` × 241 × (8-byte value + 4-byte flag); the object is
   49,728 bytes. One million points kept this way need about 49 GB.
 
-Two properties of the generated code shape the design:
-
-- **Deleting relies on the garbage collector.** `del Projection[i]` frees nothing until the
-  cyclic collector runs: with `gc.disable()` the memory grew exactly as if nothing had been
-  deleted (+1,941 MB exported, +474 MB compiled, for 10,000 points). Every exported Space
-  refers to itself (`self._space = self` in `SpaceTranslator.class_template`), and an ItemSpace
-  is appended to its own `_mx_roots` (`itemspace_methods`).
-- **Inputs are loaded whole, at import.** The exported package parses every bundled file when
-  it is imported (`BaseModel._mx_load_io` in `modelx/export/_mx_sys.py`), and only as a
-  complete Excel or CSV file through pandas (`MiniPandasData._read_pandas`).
+One property of the generated code shapes the design: **deleting relies on the garbage
+collector.** `del Projection[i]` frees nothing until the cyclic collector runs: with
+`gc.disable()` the memory grew exactly as if nothing had been deleted (+1,941 MB exported,
++474 MB compiled, for 10,000 points). Every exported Space refers to itself
+(`self._space = self` in `SpaceTranslator.class_template`), and an ItemSpace is appended to its
+own `_mx_roots` (`itemspace_methods`).
 
 ## 2. Vocabulary
 
@@ -100,9 +100,10 @@ def total_cf():                       # in a Space that refers to Projection
 ```
 
 End to end on the compiled prototype of `BasicTerm_SC`, with cap 1, the checked handle, the
-ordering check, this aggregate, and the model point columns memory-mapped: 1,000,000 model
-points in 92.3 s on one thread, one ItemSpace held, process at 143 MB, no growth of the
-process's own memory during the run. The total equals the unmodified compiled model's to 3e-14.
+ordering check, this aggregate, and the model point columns memory-mapped as the companion
+note describes: 1,000,000 model points in 92.3 s on one thread, one ItemSpace held, process at
+143 MB, no growth of the process's own memory during the run. The total equals the unmodified
+compiled model's to 3e-14.
 
 ## 4. Decisions
 
@@ -125,7 +126,6 @@ with the measurements in section 11 and not objected to, but not explicitly conf
 | 12 | What reuse does to a tree | The four steps of section 5.9; nested objects are reused even without a cap. | Proposed |
 | 13 | Where the generated code is switched on | An export option naming the Spaces that can be capped; the cap itself is set at run time (section 7). | Proposed, to confirm |
 | 14 | Backends | Exported and compiled models first. Live modelx later (section 10). | Proposed |
-| 15 | Model point input | A typed columnar input, memory-mapped or read in chunks (section 8.3). | Proposed |
 
 ## 5. Semantics
 
@@ -529,7 +529,8 @@ the operating system, and each new ItemSpace has to fetch all of its 52 KB again
 faults per ItemSpace). If `__delitem__` first breaks the ItemSpace's references to itself
 (`_space`, its own entry in `_mx_roots`), it is freed at once and its memory is reused
 straight away: 2.9 µs and no page faults. For a Space with child Spaces the same has to be
-done down the tree; not tested.
+done down the tree; not tested. The page faults were measured on Linux with glibc, which
+returns freed memory to the operating system; other platforms were not measured.
 
 ### 8.2 Smaller caches per ItemSpace in modelx-cython
 
@@ -543,31 +544,6 @@ done down the tree; not tested.
   49,728 to 37,488 bytes at the same speed.
 
 With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces and larger caps.
-
-### 8.3 Model points as a typed columnar input
-
-The model never needs the model point table as a table. It asks for a column as an array and
-reads elements from it; `BasicTerm_SC.Data` already has this shape. The proposal is an IOSpec
-where `table["age_at_entry"]` returns a typed array, with two ways to supply it:
-
-- **Memory-mapped** (`.npy` or uncompressed Arrow). Nothing is loaded until read, and the
-  compiled code works unchanged, because it already reads such a column as a block of `int64`.
-- **Read in chunks** (Parquet or CSV). The run loads a chunk, runs it and clears. Vectorized
-  models such as `BasicTerm_M` need this, because every array there is as long as the table.
-
-Conditions for the memory-mapped way:
-
-- Only single-element reads stay out of memory. A type conversion or an operation on the whole
-  column creates a real array of the full length, so the file must store each column in the
-  type the model asks for, and derived attributes must be calculated per point.
-- The parts already read stay in memory as file cache until the operating system wants the
-  memory back, unless the run releases them (`madvise`); see section 11.9.
-- Strings are stored as integer codes. That also lets mx2cy type them; `sex()` is a Python
-  object in the compiled model today.
-
-It also needs the exported model not to parse the bundled files at import, and a way to bind
-the input for a run. In the prototype a stand-in object was assigned over
-`Data.model_point_table` before the first calculation.
 
 ## 9. Rejected
 
@@ -643,7 +619,8 @@ The same on a later, slower machine, with the generated handle. Best of 9.
 ### 11.2 End to end
 
 Cap 1, handle, ordering check, `total_cf()`, memory-mapped `.npy` columns holding 1,000,000
-model points (the 10,000 lifelib points repeated).
+model points (the 10,000 lifelib points repeated). The input is the subject of the companion
+note; the file cache in the table below is the part of the columns that was read.
 
 | | |
 | --- | --- |
@@ -801,32 +778,11 @@ below 10 recomputes. The ordering check with several parameters (section 5.3), o
 | `t0` backwards | as declared | error |
 | arguments of mixed types | as declared | `TypeError` naming the Space and the arguments |
 
-### 11.9 Model point input
-
-A table of 2,000,000 rows and 20 columns (14 integer, 3 float, 3 string):
-
-| How the table reaches the model | Memory of the process's own | Ready in |
-| --- | ---: | ---: |
-| `read_csv` into a DataFrame (today) | 620 MB | 2.7 s |
-| `read_parquet` into a DataFrame | 777 MB | 0.2 s |
-| Parquet read in chunks of 100,000 rows, 5 columns | 64 MB, whatever the length | |
-| Arrow file, memory-mapped | 0 MB, plus 68 MB of file cache | 0.02 s |
-
-One `int64` column of 100,000,000 model points:
-
-| | Memory used by the process |
-| --- | ---: |
-| In memory, as today | 763 MB |
-| Mapped, after opening | 0.1 MB |
-| Mapped, after reading the last 100,000 elements one at a time | 3 MB |
-| Mapped, after reading all in order | 763 MB of file cache, none of its own |
-| Mapped, the same with each part released once processed | 0.1 MB |
-
 ## 12. Open decisions and what was not tested
 
 Open:
 
-- Decisions 7 and 9 to 15 of section 4 need the maintainer's confirmation, and so does the
+- Decisions 7 and 9 to 14 of section 4 need the maintainer's confirmation, and so does the
   handling of several parameters in section 5.3 (items 3 and 4 in particular).
 - Whether a parameter can be ordered descending, for Spaces that the formulas visit backwards.
 - Names: the export option, the run-time setting, the error classes, the discard-everything
@@ -857,5 +813,4 @@ Not tested:
 2. The cap for a single Space in the exporter and in modelx-cython: clearing, the capped
    `__call__`, the per-thread record, the ordering check, the generated handle.
 3. Trees: the four steps of 5.9, nested Spaces, the handle over the tree.
-4. The typed columnar input (8.3).
-5. Live modelx.
+4. Live modelx.
