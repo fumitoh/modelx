@@ -12,7 +12,7 @@ the repository, so section 6 reproduces the code that matters.
 **Interpreters:** CPython 3.13.18 with Cython 3.3.2, numpy 2.5.3 and pandas 3.0.5; CPython
 3.14.10 free-threaded for the thread tests. Linux, 4 virtual CPUs.
 **Origin:** fumitoh/modelx#276. Related: fumitoh/modelx#290 (the `collect` proposal, section 9)
-and fumitoh/modelx#297 (section 5.9).
+and fumitoh/modelx#297 (section 5.10).
 **Companion note:** `devnotes/ModelPointInputDesign.md`, on loading the model point table.
 
 Section 4 lists the decisions and says which the maintainer made and which are proposals that
@@ -69,7 +69,7 @@ own `_mx_roots` (`itemspace_methods`).
 | handle | The small object that `Space[args]` returns for a capped Space. It stands for one ItemSpace bound to one set of arguments. |
 | ordering check | The rule that turns "asked for a discarded ItemSpace" into an error (section 5.3). |
 | outer / nested ItemSpace | `Projection[i]` and `Projection[i].InnerProj[t0]`. |
-| child Space | A Space without parameters below an ItemSpace, such as `Projection[i].Assumptions`. |
+| child Space | A Space below an ItemSpace that is created with it, such as `Projection[i].Assumptions`. A parameterized child Space, such as `Projection[i].InnerProj`, is one too. |
 
 ## 3. The design in brief
 
@@ -124,7 +124,7 @@ confirmed.
 | 9 | What `Space[args]` returns | A checked handle, generated per Space class (section 5.4). | Maintainer |
 | 10 | Whose set an ItemSpace goes into | The set of the thread that makes the `Space[args]` call. modelx keeps no table that assigns keys to threads (section 5.5). | Maintainer |
 | 11 | Discarding everything | A separate action for the driving script, not the overflow rule (section 5.8). | Maintainer |
-| 12 | What reuse does to a tree | The four steps of section 5.9; nested objects are reused even without a cap. | Proposed |
+| 12 | What reuse does to a tree | For child Spaces, steps 1 and 2 of section 5.9. For nested ItemSpaces, steps 3 and 4 of section 5.10, with the nested objects reused even without a cap. | Proposed |
 | 13 | Where the generated code is switched on | An export option naming the Spaces that can be capped; the cap itself is set at run time (section 7). | Proposed, to confirm |
 | 14 | Backends | Exported and compiled models first. Live modelx later (section 10). | Proposed |
 
@@ -266,7 +266,8 @@ So `Space[args]` returns a handle that remembers which arguments it was issued f
   µs per call from outside; the generated one costs 0.02 µs (section 11.3).
 - **What it changes for users.** `Projection[i]` is a handle, not the Space object, so
   `type()` and `isinstance` checks on it give a different answer.
-- **Trees.** The handle has to cover child Spaces and nested ItemSpaces too (section 5.9).
+- **Trees.** The handle has to cover child Spaces (section 5.9) and nested ItemSpaces
+  (section 5.10) too.
 
 ### 5.5 Threads
 
@@ -326,7 +327,7 @@ def total_cf_chunked():               # adds the chunks in order, on one thread
 ### 5.7 Choosing the cap
 
 - **Memory** is cap × threads × size of one ItemSpace tree. For a nested Space the caps
-  multiply (section 5.9).
+  multiply (section 5.10).
 - **Speed falls as the cap grows**: 69 µs per point at cap 1 and 10, 77 µs at 100, 82 µs at
   1,000 (section 11.5). The likely reason is that the ItemSpace being worked on is no longer
   in the CPU's fast cache.
@@ -337,25 +338,69 @@ def total_cf_chunked():               # adds the chunks in order, on one thread
 A separate action that discards all ItemSpaces the calling thread holds for a Space and
 restarts the ordering check. The driving script calls it where it knows a chunk is finished.
 It is cheap, because the ItemSpaces are cleared when they are reused, not at once. It is also
-what reuse does to nested ItemSpaces (section 5.9).
+what reuse does to nested ItemSpaces (section 5.10).
 
 It is deliberately not the rule for what happens when the cap is reached; see section 9.
 
-### 5.9 Nested ItemSpaces
+### 5.9 An ItemSpace with child Spaces
 
-Reusing an ItemSpace that has Spaces below it must do four more things. Leaving out any one of
-them gave 199 wrong values out of 200 in the test model, with no error:
+Two kinds of Space can sit below an ItemSpace. This section is about the first, section 5.10
+about the second.
 
-1. **Clear the child Spaces too.** They hold values of the old point.
-2. **Assign the new arguments on the child Spaces too.** The exporter stores a copy of every
-   enclosing argument on each Space of the tree (`inherited_param_names`).
-3. **Discard the nested ItemSpaces** of every parameterized Space in the tree. They were
-   calculated for the old point.
-4. **Copy the enclosing arguments again when a nested ItemSpace is reused.** Its copy of the
-   outer argument is stale.
+```text
+Projection[i]                 an ItemSpace
+├── Assumptions               a child Space: it has no parameters            this section
+└── InnerProj                 a parameterized child Space                    this section
+    └── InnerProj[t0]         a nested ItemSpace                             section 5.10
+```
 
-Further points:
+A child Space is part of its ItemSpace. It is created with it and its Cells are calculated from
+the ItemSpace's arguments. One without parameters has no ItemSpaces, no cap and no ordering
+check of its own.
 
+When the ItemSpace is reused for new arguments, two things have to be done for each child
+Space, at every depth below it:
+
+1. **Clear the child Space.** Its Cells hold values of the old arguments.
+2. **Assign the new arguments on the child Space.** The exporter stores a copy of every
+   enclosing argument on each Space of the tree (`inherited_param_names`), and the formulas of
+   the child Space read that copy.
+
+Leaving out either one gave wrong values with no error (section 11.8).
+
+- **A parameterized child Space is also a child Space.** `Projection[i].InnerProj` has Cells of
+  its own, which a formula can call without creating an ItemSpace, and its own copies of the
+  arguments. Steps 1 and 2 apply to it. Section 5.10 is about the ItemSpaces created from it.
+- **The handle has to cover the child Spaces.** A reference kept to a child Space returned
+  0.03 for 0.02 after its ItemSpace was reused. `handle.Assumptions` therefore has to be a
+  handle as well, invalid once the ItemSpace has been reused.
+- **Size and time.** The cap counts ItemSpaces, and each one has the size of its whole tree.
+  Clearing takes time in proportion to the tree. Generated code should clear the child Spaces
+  by direct calls, which the exporter can emit because it knows the static tree, and could skip
+  a child Space in which nothing was calculated.
+
+### 5.10 An ItemSpace with nested ItemSpaces
+
+A nested ItemSpace is an ItemSpace of a parameterized child Space, such as
+`Projection[i].InnerProj[t0]`. It is created on demand, and it has arguments of its own besides
+those of the ItemSpaces that enclose it. Its parameterized Space can be given a cap of its own.
+
+Two things are needed, at two different moments:
+
+3. **When the outer ItemSpace is reused, discard its nested ItemSpaces.** They were calculated
+   for the old arguments of the outer ItemSpace. This is the discarding of everything of
+   section 5.8, applied to every parameterized Space in the tree of the outer ItemSpace. The
+   objects are kept and reused.
+4. **When a nested ItemSpace is reused, copy the enclosing ItemSpaces' arguments onto it
+   again.** This comes on top of clearing it and assigning its own arguments, which every
+   reuse does. Its copies of the outer arguments may be those of an earlier outer point.
+
+Leaving out either one gave wrong values with no error (section 11.8).
+
+- **A nested ItemSpace can have child Spaces of its own.** Section 5.9 then applies to it:
+  steps 1 and 2 for its child Spaces when it is reused, and step 4 for them as well.
+- **Deeper nesting follows the same rules.** A nested ItemSpace that contains a parameterized
+  Space is the outer ItemSpace for it. Only two levels were tested.
 - **Where nested ItemSpaces are held.** On the parameterized child Space object inside each
   outer ItemSpace. Only a top-level Space needs a per-thread store; a nested one already
   belongs to one thread's ItemSpace when the outer Space is capped.
@@ -372,11 +417,10 @@ Further points:
   on, both raise at once. The cap it needs is 10.
 - **The ordering check of a nested Space** restarts when its outer ItemSpace is reused. Its
   keys are tuples of several arguments; section 5.3 says how they are ordered.
-- **The handle covers the whole tree.** A reference kept to a child Space, to a nested
-  ItemSpace, to a child Space of a nested ItemSpace, or to the nested parameterized Space
-  itself returned wrong values after the outer ItemSpace was reused (for example 0.03 for
-  0.02, and 311.69 for 305.89). Such a handle is invalid once any enclosing ItemSpace has been
-  reused, which is one comparison per level of nesting.
+- **The handle has to cover the nested ItemSpaces.** A reference kept to a nested ItemSpace, to
+  a child Space of one, or to the parameterized child Space itself returned wrong values after
+  the outer ItemSpace was reused (for example 311.69 for 305.89). Such a handle is invalid once
+  any enclosing ItemSpace has been reused, which is one comparison per level of nesting.
 - **In use, up the tree.** A call into a nested ItemSpace has to mark its enclosing ItemSpaces
   as in use as well. Not tested.
 - **References returned by a Space formula** (as lifelib's `nestedlife.InnerProj` does) are
@@ -493,9 +537,9 @@ class _GHandle:
             w._mx_busy = False
 ```
 
-Reuse of a tree. This was prototyped as general Python on the pure-Python export, walking the
-tree at run time. Generated code should do the same with direct calls, since the exporter
-knows the static tree:
+Reuse of a tree, with the steps of sections 5.9 and 5.10. This was prototyped as general
+Python on the pure-Python export, walking the tree at run time. Generated code should do the
+same with direct calls, since the exporter knows the static tree:
 
 ```python
 def reuse(root, pspace, args):          # root: the ItemSpace, pspace: its parameterized Space
@@ -759,7 +803,7 @@ the third row differs from it only by that variation. With `MALLOC_TRIM_THRESHOL
 so that freed memory is not returned to the operating system, today's code took 4.4 µs with no
 page faults, which confirms the cause.
 
-### 11.8 Nested ItemSpaces
+### 11.8 Child Spaces and nested ItemSpaces
 
 Logic only: the pure-Python export, patched at run time with general code. It checks
 correctness, not speed.
@@ -767,7 +811,19 @@ correctness, not speed.
 Test model (`Proj[i]` with a child Space and a nested `Inner[t0, shock]` that has a child Space
 of its own), 200 points: seven combinations of outer and nested cap gave no wrong value. As
 exported it held 200 outer and 1,600 nested ItemSpaces; with outer cap 1 and nested cap 8 it
-held 1 and 8.
+held 1 and 8. Leaving out any one of the four steps of sections 5.9 and 5.10 gave 199 wrong
+values out of 200.
+
+Which steps each kind of tree needs: four small models, 60 points each, outer cap 1 and nested
+cap 8, with one step left out at a time. The figures are wrong values out of 60. With all four
+steps every model gave no wrong value.
+
+| Tree below `Proj[i]` | Without step 1 | Without step 2 | Without step 3 | Without step 4 |
+| --- | ---: | ---: | ---: | ---: |
+| A child Space only | 51 | 51 | 0 | 0 |
+| A nested parameterized Space only | 0 | 0 | 59 | 59 |
+| A nested ItemSpace that has a child Space | 59 | 59 | 59 | 59 |
+| Nested, and the Cells of the parameterized child Space itself are called | 59 | 59 | 59 | 59 |
 
 lifelib `TradLife_A_EX1` (`Projection[idx, scen_id].InnerProj[t0, risk, shock]`),
 `risk_margin(0)`, 12 points. Every result was identical to the unmodified export.
@@ -825,8 +881,8 @@ Open:
 
 Not tested:
 
-- The compiled form of nested reuse; the handle for child Spaces and nested ItemSpaces; marking
-  enclosing ItemSpaces as in use.
+- The compiled form of the reuse of a tree; the handle for child Spaces and nested ItemSpaces;
+  marking enclosing ItemSpaces as in use; more than two levels of nesting.
 - The capped `__call__` and the handle in the pure-Python export (only the compiled form was
   built for a single Space, and only the logic for trees).
 - A formula that raises in the middle of a point. The ItemSpace is left partly filled and the
@@ -842,5 +898,6 @@ Not tested:
 1. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
 2. The cap for a single Space in the exporter and in modelx-cython: clearing, the capped
    `__call__`, the per-thread record, the ordering check, the generated handle.
-3. Trees: the four steps of 5.9, nested Spaces, the handle over the tree.
-4. Live modelx.
+3. Child Spaces: steps 1 and 2 of 5.9, and the handle over the child Spaces.
+4. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps, and the handle over them.
+5. Live modelx.
