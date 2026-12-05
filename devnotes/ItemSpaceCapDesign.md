@@ -7,6 +7,9 @@ figure was measured in the session, most of them on prototypes made by patching 
 mx2cy-generated code. The prototype scripts lived in the session's scratchpad and are not in
 the repository, so section 6 reproduces the code that matters.
 
+**Scope:** the model exported by `Model.export` and its version compiled by modelx-cython.
+Live modelx models are not supported.
+
 **Repos at the time:** modelx `fec516d` (`main`, 0.33.0 in development), modelx-cython
 `d22426f` (`main`), lifelib 0.17.5.
 **Interpreters:** CPython 3.13.18 with Cython 3.3.2, numpy 2.5.3 and pandas 3.0.5; CPython
@@ -15,9 +18,8 @@ the repository, so section 6 reproduces the code that matters.
 and fumitoh/modelx#297 (section 5.10).
 **Companion note:** `devnotes/ModelPointInputDesign.md`, on loading the model point table.
 
-Section 4 lists the decisions and says which the maintainer made and which are proposals that
-the measurements support but that are not confirmed yet. Section 12 lists what is open and
-what was not tested.
+Section 4 lists the decisions, all of which the maintainer made or agreed to. Section 11 lists
+what is still open and what was not tested.
 
 ---
 
@@ -30,7 +32,7 @@ that causes two memory problems:
 2. One projection ItemSpace is created per model point, and all of its values are kept.
 
 They matter most for the exported model and its compiled version, which are the ones meant for
-production runs.
+production runs, and this design is for those two only.
 
 This note is about the second problem. The first is a separate matter and has its own note,
 `devnotes/ModelPointInputDesign.md`.
@@ -38,16 +40,13 @@ This note is about the second problem. The first is a separate matter and has it
 What a kept model point costs today, on lifelib `BasicTerm_SC` (39 Cells in `Projection`, up to
 241 monthly steps, 10,000 model points):
 
-| Backend | Kept per model point | Time per point |
+| Model | Kept per model point | Time per point |
 | --- | ---: | ---: |
-| live modelx | 3.5 MB | 42 ms |
 | exported package | 199 KB | 1.06 ms |
 | compiled (mx2cy) | 49 KB | 0.11 ms |
 
-- In live modelx about three quarters of the memory is the networkx dependency graph (3,203
-  nodes and 7,525 edges per model point).
-- The compiled figure is 17 Cells of `t` × 241 × (8-byte value + 4-byte flag); the object is
-  49,728 bytes. One million points kept this way need about 49 GB.
+The compiled figure is 17 Cells of `t` × 241 × (8-byte value + 4-byte flag); the object is
+49,728 bytes. One million points kept this way need about 49 GB.
 
 One property of the generated code shapes the design: **deleting relies on the garbage
 collector.** `del Projection[i]` frees nothing until the cyclic collector runs: with
@@ -107,26 +106,24 @@ compiled model's to 3e-14.
 
 ## 4. Decisions
 
-"Maintainer" means the maintainer chose it or agreed to it in the session. "Proposed" means it
-was recommended with the measurements in section 11 and not objected to, but not explicitly
-confirmed.
+The maintainer chose or agreed to every one of these in the session.
 
-| # | Decision | Choice | Status |
-| --- | --- | --- | --- |
-| 1 | How memory is bounded | A setting of the run, not a new operation in formulas. No `collect` (section 9). | Maintainer |
-| 2 | The setting | A cap per parameterized Space: `None`, `1` or `K` (section 3). | Maintainer |
-| 3 | Scope of the cap | Per thread: with N threads, N sets of ItemSpaces. | Maintainer |
-| 4 | Asking for a discarded ItemSpace | An error. | Maintainer |
-| 5 | When the cap can be chosen | At run time if possible. The prototype does it at run time at no measurable cost. | Maintainer's preference, feasible |
-| 6 | Nesting | Nested ItemSpaces, and ItemSpaces that contain nested ItemSpaces, support the cap. | Maintainer |
-| 7 | Which ItemSpace is discarded | The oldest created. Not all at once (sections 9, 11.5). | Maintainer |
-| 8 | How "discarded" is known | The ordering check: keys ascend per thread, compared as tuples of the arguments (section 5.3). | Maintainer |
-| 9 | What `Space[args]` returns | A checked handle, generated per Space class (section 5.4). | Maintainer |
-| 10 | Whose set an ItemSpace goes into | The set of the thread that makes the `Space[args]` call. modelx keeps no table that assigns keys to threads (section 5.5). | Maintainer |
-| 11 | Discarding everything | A separate action for the driving script, not the overflow rule (section 5.8). | Maintainer |
-| 12 | What reuse does to a tree | For child Spaces, steps 1 and 2 of section 5.9. For nested ItemSpaces, steps 3 and 4 of section 5.10, with the nested objects reused even without a cap. | Maintainer |
-| 13 | Where the generated code is switched on | Nowhere: there is no export option. The cap code is generated for every parameterized Space and the Spaces below it, and the cap is a run-time setting whose default, `None`, takes today's path (sections 7, 11.9). | Maintainer |
-| 14 | Backends | Exported and compiled models first. Live modelx later (section 10). | Proposed |
+| # | Decision | Choice |
+| --- | --- | --- |
+| 1 | How memory is bounded | A setting of the run, not a new operation in formulas. No `collect` (section 9). |
+| 2 | The setting | A cap per parameterized Space: `None`, `1` or `K` (section 3). |
+| 3 | Scope of the cap | Per thread: with N threads, N sets of ItemSpaces. |
+| 4 | Asking for a discarded ItemSpace | An error. |
+| 5 | When the cap can be chosen | At run time if possible. The prototype does it at run time at no measurable cost. |
+| 6 | Nesting | Nested ItemSpaces, and ItemSpaces that contain nested ItemSpaces, support the cap. |
+| 7 | Which ItemSpace is discarded | The oldest created. Not all at once (sections 9, 10.5). |
+| 8 | How "discarded" is known | The ordering check: keys ascend per thread, compared as tuples of the arguments (section 5.3). |
+| 9 | What `Space[args]` returns | A checked handle, generated per Space class (section 5.4). |
+| 10 | Whose set an ItemSpace goes into | The set of the thread that makes the `Space[args]` call. modelx keeps no table that assigns keys to threads (section 5.5). |
+| 11 | Discarding everything | A separate action for the driving script, not the overflow rule (section 5.8). |
+| 12 | What reuse does to a tree | For child Spaces, steps 1 and 2 of section 5.9. For nested ItemSpaces, steps 3 and 4 of section 5.10, with the nested objects reused even without a cap. |
+| 13 | Where the generated code is switched on | Nowhere: there is no export option. The cap code is generated for every parameterized Space and the Spaces below it, and the cap is a run-time setting whose default, `None`, takes today's path (sections 7, 10.9). |
+| 14 | Which models | The exported model and its compiled version only. Live modelx models are not supported. |
 
 ## 5. Semantics
 
@@ -175,7 +172,7 @@ about order instead:
   thread must ask in ascending order, but the keys of different threads may interleave in any
   way. With cap 3, thread 1 asking for 1, 3, 5 and thread 2 asking for 2, 4, 6 raise nothing,
   whatever the order between the two threads, and a thread asking again for one it holds gets
-  the handle it got before, with nothing calculated (section 11.6).
+  the handle it got before, with nothing calculated (section 10.6).
 - **A thread finds only the ItemSpaces it holds itself.** Thread 1 asking for 2, which thread 2
   holds, gets the error: 2 is not held by thread 1 and is not above its highest key. A thread
   that has not gone past a key yet creates its own ItemSpace for it and calculates it again.
@@ -214,7 +211,7 @@ about order instead:
 7. **Only ascending.** A parameter that the formulas visit backwards needs the check off for
    that Space, or to be left out of the order.
 
-Checked on the logic prototype (section 11.8):
+Checked on the logic prototype (section 10.8):
 
 - lifelib's `TradLife_A_EX1` first asks for its ItemSpaces in ascending tuple order, so the
   default works for it: `Projection[idx, scen_id]` as `(0, 1), (1, 1), (2, 1)`, and
@@ -263,7 +260,7 @@ So `Space[args]` returns a handle that remembers which arguments it was issued f
   fast as today.
 - **Generated, not generic.** The handle class has one checked forwarding method per Cells,
   generated with the Space class. A generic handle that looks each Cells up by name costs 0.38
-  µs per call from outside; the generated one costs 0.02 µs (section 11.3).
+  µs per call from outside; the generated one costs 0.02 µs (section 10.3).
 - **What it changes for users.** `Projection[i]` is a handle, not the Space object, so
   `type()` and `isinstance` checks on it give a different answer.
 - **Trees.** The handle has to cover child Spaces (section 5.9) and nested ItemSpaces
@@ -329,7 +326,7 @@ def total_cf_chunked():               # adds the chunks in order, on one thread
 - **Memory** is cap × threads × size of one ItemSpace tree. For a nested Space the caps
   multiply (section 5.10).
 - **Speed falls as the cap grows**: 69 µs per point at cap 1 and 10, 77 µs at 100, 82 µs at
-  1,000 (section 11.5). The likely reason is that the ItemSpace being worked on is no longer
+  1,000 (section 10.5). The likely reason is that the ItemSpace being worked on is no longer
   in the CPU's fast cache.
 - So the default for a stream run is cap 1, raised only as far as the formulas need.
 
@@ -366,7 +363,7 @@ Space, at every depth below it:
    enclosing argument on each Space of the tree (`inherited_param_names`), and the formulas of
    the child Space read that copy.
 
-Leaving out either one gave wrong values with no error (section 11.8).
+Leaving out either one gave wrong values with no error (section 10.8).
 
 - **A parameterized child Space is also a child Space.** `Projection[i].InnerProj` has Cells of
   its own, which a formula can call without creating an ItemSpace, and its own copies of the
@@ -395,7 +392,7 @@ Two things are needed, at two different moments:
    again.** This comes on top of clearing it and assigning its own arguments, which every
    reuse does. Its copies of the outer arguments may be those of an earlier outer point.
 
-Leaving out either one gave wrong values with no error (section 11.8).
+Leaving out either one gave wrong values with no error (section 10.8).
 
 - **A nested ItemSpace can have child Spaces of its own.** Section 5.9 then applies to it:
   steps 1 and 2 for its child Spaces when it is reused, and step 4 for them as well.
@@ -408,7 +405,7 @@ Leaving out either one gave wrong values with no error (section 11.8).
   ItemSpace is reused, and never pass from one outer ItemSpace to another. With an outer cap of
   3, the first three model points each get a new outer ItemSpace with nested ItemSpaces of its
   own, and those of the earlier points stay held; reuse starts with the fourth point (section
-  11.8).
+  10.8).
 - **Caps multiply.** Outer cap 4 and nested cap 2 hold 8 nested ItemSpaces. Caps are therefore
   set per Space.
 - **Reuse nested objects even without a cap.** A nested Space without a cap holds all the
@@ -421,12 +418,12 @@ Leaving out either one gave wrong values with no error (section 11.8).
   `TradLife_A_EX1` asks for 160 nested ItemSpaces per model point for `risk_margin(0)`: 16
   values of `t0` times 10 projections. Over 12 model points, dropping created 1,921 objects
   and left 30 MB waiting for the garbage collector; keeping created 161, all for the first
-  point, and grew by 1.8 MB, with the same results (section 11.8). So for a nested Space "no
+  point, and grew by 1.8 MB, with the same results (section 10.8). So for a nested Space "no
   cap" means no limit within one outer point, with the objects kept for the next.
 
   In the pure-Python export, creating and dropping the 160 costs 1.6 ms of the 60.6 ms that a
   point takes. In the compiled model an ItemSpace is far larger and costlier to create
-  (section 11.7), so it matters more there; that was not measured for this model.
+  (section 10.7), so it matters more there; that was not measured for this model.
 - **A nested cap that is too small recomputes silently** when the ordering check is off.
   `TradLife_A_EX1` asks for 10 nested ItemSpaces per valuation time and comes back to the base
   one for every risk. With a nested cap of 8 it returned identical results but calculated 176
@@ -451,7 +448,7 @@ Leaving out either one gave wrong values with no error (section 11.8).
   - The cap needs nothing for these References. They point into the outer ItemSpace that the
     nested ItemSpace belongs to, and nested objects stay with their outer ItemSpace. With
     reuse, five combinations of caps gave the same results as the unmodified export (section
-    11.8).
+    10.8).
   - Until modelx is fixed, a model with such a Reference gives different results in modelx and
     in its export, so its export cannot be checked against modelx. lifelib's `TradLife_A_EX1`
     does not use one: it reaches the outer projection with `_space._parent._parent`.
@@ -492,7 +489,7 @@ def _mx_clear(self):
 ```
 
 The capped `__call__` of `Projection`. The prototype also had two "discard all" variants for
-the comparison in section 11.5; they are left out here. `Projection` has one integer parameter,
+the comparison in section 10.5; they are left out here. `Projection` has one integer parameter,
 so the ordering check is a single comparison; section 5.3 gives the form for several
 parameters. The first branch below, which reuses an object left free when everything was
 discarded, comes from the logic prototype for trees (section 5.10); the compiled prototype did
@@ -600,7 +597,7 @@ modelx:
 | `export_model` docstring, release notes | The rules of section 5, in particular 5.4 and 5.6. |
 
 Decision 13. With every cap at `None`, a model that carries the cap code returns the same
-objects and values as today's and runs at the same speed (section 11.9). So no export option
+objects and values as today's and runs at the same speed (section 10.9). So no export option
 is needed to switch the code on, and the cap is purely a setting of the run. What generating
 the code always costs lies outside the run:
 
@@ -677,7 +674,7 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   for a key in another thread's range would use that thread's ItemSpaces at the same time as
   it does. Not prototyped.
 - **An export option naming the Spaces that can be capped**, with the code generated only for
-  them. Not needed: with every cap at `None` the model runs as today's (section 11.9). It
+  them. Not needed: with every cap at `None` the model runs as today's (section 10.9). It
   would only have saved build time and binary size for exports that never set a cap, and
   kept their source as it is today.
 - **A generic handle** that looks Cells up by name: 0.38 µs per call against 0.02 µs.
@@ -689,26 +686,14 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   nothing, because a reused object is zeroed in full again (1,184 ns against 1,191 ns on a
   class without a base). Reuse makes both irrelevant.
 
-## 10. Live modelx
-
-Not covered by this design.
-
-- Discarding an ItemSpace while the formula that used it is still running raises a
-  `FormulaError` (`KeyError: ()`) today, because clearing cascades through the dependency
-  graph to the running formula. Live modelx needs a way to discard an ItemSpace without
-  invalidating its consumer, and to attach the consumer to whatever the ItemSpace read from
-  outside itself.
-- Most of the 3.5 MB per model point is the dependency graph, so the gain there would come
-  from not recording the graph inside a reused ItemSpace.
-
-## 11. Measurements
+## 10. Measurements
 
 All on lifelib `BasicTerm_SC` with its 10,000 model points unless stated, compiled with mx2cy,
 one thread. The session's machine was replaced several times, so compare figures within a
 table, not across tables. Run-to-run variation was a few percent; "best of n" and "median of
 n" are over repeated runs.
 
-### 11.1 Individual objects against cap 1
+### 10.1 Individual objects against cap 1
 
 Aggregates written as ordinary Cells. Best of 5.
 
@@ -727,7 +712,7 @@ The same on a later, slower machine, with the generated handle. Best of 9.
 | `total_pv()` | 135 µs | 84 µs | 83 µs |
 | `total_cf()` | 188 µs | 119 µs | 117 µs |
 
-### 11.2 End to end
+### 10.2 End to end
 
 Cap 1, handle, ordering check, `total_cf()`, memory-mapped `.npy` columns holding 1,000,000
 model points (the 10,000 lifelib points repeated). The input is the subject of the companion
@@ -740,7 +725,7 @@ note; the file cache in the table below is the part of the columns that was read
 | Process memory | 143 MB; growth during the run +0.0 MB of its own, +22.9 MB of file cache |
 | Total | equal to the unmodified compiled model's to 3e-14 |
 
-### 11.3 The handle
+### 10.3 The handle
 
 Nanoseconds per operation, and the extra over no handle.
 
@@ -752,13 +737,13 @@ Nanoseconds per operation, and the extra over no handle.
 | `p.net_cf(t)` | 41 | +410 | +27 |
 
 - In an aggregate with one call per point the generated handle costs about 0.1 µs per point.
-  End to end the difference was not measurable (11.1).
+  End to end the difference was not measurable (10.1).
 - A script making 120 calls per point from Python pays about 3 µs per point with the generated
   handle and about 49 µs with the generic one.
 - The handle object is 56 bytes; the ItemSpace is 52,680 bytes.
 - All four misuse cases of section 5.4 raise with either handle.
 
-### 11.4 Threads, cap 1
+### 10.4 Threads, cap 1
 
 Free-threaded CPython 3.14, one ItemSpace per thread, `chunk_cf(k)` computed by the threads
 and `total_cf_chunked()` afterwards. Points per second, median of 12 runs.
@@ -772,7 +757,7 @@ and `total_cf_chunked()` afterwards. Points per second, median of 12 runs.
 The columns differ by less than the run-to-run variation (single runs ranged from about 4,000
 to 7,300 on one thread). Totals were identical in all 108 runs. Memory grew by at most 2.4 MB.
 
-### 11.5 The cap and the discarding approach
+### 10.5 The cap and the discarding approach
 
 One pass, each point asked for once. Microseconds per point, best of 21 rounds, one CPU.
 
@@ -810,7 +795,7 @@ With 4 threads on free-threaded 3.14, discarding the oldest, median of 9 runs:
 | 100 | 16,499 | 26 MB |
 | 1,000 | 14,936 | 245 MB |
 
-### 11.6 Asking again
+### 10.6 Asking again
 
 Cap 3; points 1, 2 and 3 held, then 4 asked for.
 
@@ -833,7 +818,7 @@ threads was 2, 1, 3, 5, 4, 6. The same on CPython 3.13 and on free-threaded 3.14
 | Thread 1 asks for 7, then for 1 again | 7 is created and 1 discarded; asking for 1 raises |
 | A third thread, which has asked for nothing yet, asks for 1 | a new ItemSpace of its own, calculated again |
 
-### 11.7 Making and dropping one ItemSpace
+### 10.7 Making and dropping one ItemSpace
 
 Each variant in its own process.
 
@@ -850,7 +835,7 @@ the third row differs from it only by that variation. With `MALLOC_TRIM_THRESHOL
 so that freed memory is not returned to the operating system, today's code took 4.4 µs with no
 page faults, which confirms the cause.
 
-### 11.8 Child Spaces and nested ItemSpaces
+### 10.8 Child Spaces and nested ItemSpaces
 
 Logic only: the pure-Python export, patched at run time with general code. It checks
 correctness, not speed.
@@ -936,7 +921,7 @@ below 10 recomputes. The ordering check with several parameters (section 5.3), o
 | `t0` backwards | as declared | error |
 | arguments of mixed types | as declared | `TypeError` naming the Space and the arguments |
 
-### 11.9 With the cap code and no cap set
+### 10.9 With the cap code and no cap set
 
 The mx2cy output of the model as it is today against the same model with the cap code and the
 generated handle, every cap left at `None`. Best and median of 15 rounds, one CPU.
@@ -963,13 +948,13 @@ What it costs to build:
 
 The pure-Python export was not measured.
 
-## 12. Open decisions and what was not tested
+## 11. Open questions and what was not tested
 
 Open:
 
-- Decision 14 of section 4 needs the maintainer's confirmation.
 - Whether a parameter can be ordered descending, for Spaces that the formulas visit backwards.
-- Names: the run-time setting, the error classes, the discard-everything action. The prototype used `_mx_max_cache`, `_mx_order`, `_mx_checked`, `_mx_discard_all()`,
+- Names: the run-time setting, the error classes, the discard-everything action. The
+  prototype used `_mx_max_cache`, `_mx_order`, `_mx_checked`, `_mx_discard_all()`,
   `DiscardedError` and `ReentrantError`.
 - Whether the ordering check is on by default for a capped Space. The maintainer asked for the
   error, which suggests yes, with a per-Space switch.
@@ -988,13 +973,11 @@ Not tested:
 - The ordering check with several parameters in compiled form (only the logic was run, in pure
   Python).
 - Breaking the self-references in `del` for a Space with child Spaces.
-- Live modelx.
 
-## 13. Suggested order of work
+## 12. Suggested order of work
 
 1. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
 2. The cap for a single Space in the exporter and in modelx-cython: clearing, the capped
    `__call__`, the per-thread record, the ordering check, the generated handle.
 3. Child Spaces: steps 1 and 2 of 5.9, and the handle over the child Spaces.
 4. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps, and the handle over them.
-5. Live modelx.
