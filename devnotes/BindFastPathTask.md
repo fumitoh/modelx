@@ -399,8 +399,8 @@ There is a benchmark harness at `C:\Users\fumito\OneDrive\pyproj\modelx-bench`
 ### 7.3 CI
 
 `.github/workflows/python-package.yml` runs `pytest modelx/tests/` across
-**Python 3.9/3.10/3.11/3.12/3.13/3.14 × ubuntu/macos/windows**, with networkx pinned per row
-(3.9→2.6, 3.10→2.7, 3.11→2.8, 3.12→3.2, 3.13→3.4, 3.14→3.5). `setup.py` declares
+**Python 3.10/3.11/3.12/3.13/3.14 × ubuntu/macos/windows**, with networkx pinned per row
+(3.10→2.7, 3.11→2.8, 3.12→3.2, 3.13→3.4, 3.14→3.5). `setup.py` declares
 `python_requires='>=3.7'` and classifiers back to 3.7, so the patch must not use syntax newer than
 3.7. `Parameter.POSITIONAL_ONLY` exists across all of these; `BoundArguments.arguments` is an
 `OrderedDict` on older versions and a `dict` on newer, but `tuple(...values())` is order-correct
