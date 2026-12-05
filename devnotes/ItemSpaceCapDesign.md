@@ -456,8 +456,10 @@ Leaving out either one gave wrong values with no error (section 10.8).
 ## 6. Generated code, as prototyped
 
 The prototype patched the mx2cy output of `BasicTerm_SC` (Cython pure Python mode). Names are
-placeholders. The pure-Python export would carry the same logic with attribute assignments in
-place of `memset`.
+placeholders. Local variables and the fields of the handle are written short here (`w`, `K`,
+`st`, `h`, `_w`) so that the sketches can be read; generated code has to give them the `_mx_`
+prefix (section 7, Names). The pure-Python export would carry the same logic with attribute
+assignments in place of `memset`.
 
 Per-thread record and the errors, in `_mx_sys`:
 
@@ -615,9 +617,35 @@ modelx-cython:
 | Place | Change |
 | --- | --- |
 | `_mx_sys.pxd` | The new fields and the record class. This file is the hand-written mirror of `_mx_sys.py` and the tightest coupling between the two repositories (`devnotes/DependentPackages.md`). |
-| `parser.py`, `builder.py` | Take in the new members of the generated classes. No class has to be recognised as cappable, since every parameterized Space class is. |
+| `parser.py`, `builder.py` | Take in the new members of the generated classes. No class has to be recognised as cappable, since every parameterized Space class is. A setting that the driving script assigns is a C field of the compiled class, so it is declared `public`, as the prototype did. |
 | `transformer.py` | Regenerate `_mx_clear` from the compiled cache layout (`memset` for flag arrays, nothing for uncached Cells); type the handle methods so that they call the compiled Cells directly; keep the capped `__call__`. |
 | `cli.py` | No new option. The compiled model takes the cap at run time. |
+
+**Names.** What the cap adds sits on the Space object beside the model's own Cells,
+References, child Spaces and parameters. So every name it adds starts with `_mx_`, as the
+exporter's own names do today:
+
+- **The attributes and methods added to a Space class.**
+- **The fields of the handle class.** The handle passes on what it does not define to the
+  ItemSpace, and that includes a parameter whose name starts with an underscore.
+- **The local variables of generated methods whose arguments are the user's parameters.** The
+  capped `__call__` takes the Space's parameters, and each forwarding method of the handle
+  takes the parameters of its Cells. Today's `__call__` already prefixes its locals
+  (`_mx_key`, `_mx_base`, `_mx_root`). Written as in section 6, a Space parameter named `K`
+  or a Cells parameter named `w` would be overwritten by the local variable of that name.
+
+What the prefix rules out, and what it does not (section 10.10):
+
+- **A Cells, a Reference, a Space or a macro** never has such a name in the exported model.
+- **No name of the prototype is taken.** None occurs in the exporter or in modelx-cython.
+  modelx-cython treats every method whose name starts with `_mx_` as a system method, not as
+  a Cells.
+- **A parameter can have such a name.** A Space parameter is assigned as an attribute on
+  every Space of the ItemSpace's tree. One named like a setting would be assigned over the
+  setting of each nested parameterized Space; one named like the generation number or the
+  in-use flag, over that of the ItemSpace itself; one named like a local variable breaks
+  `__call__`. The exporter refuses this today for one name, `_mx_lock`, and only when the
+  Space is locked. It has to refuse it for the cap's names too. How is open (section 11).
 
 ## 8. Companion changes
 
@@ -948,6 +976,47 @@ What it costs to build:
 
 The pure-Python export was not measured.
 
+### 10.10 Names
+
+Which of a model's own names can start with `_mx_`. Tried with `_mx_order` on modelx `main`
+and its export.
+
+| Name of | Result |
+| --- | --- |
+| A Cells | Never. `new_cells("_mx_order", ...)` and `defcells` on a function of that name succeed, but the Cells is named after the formula or `Cells1`. `rename` raises `ValueError`. |
+| A Reference in a Space | Refused, `ValueError`. |
+| A Reference of the model | Accepted: modelx does not check this name. The exporter leaves out every Reference whose name starts with an underscore, so it never becomes an attribute. A formula that reads it gets `AttributeError` in the exported model today, or the generated attribute of that name if there is one. |
+| A Space, by `new_space` or `rename` | Refused, `ValueError`. |
+| A macro | Refused, `ValueError`. |
+| **A Space parameter** | **Accepted**, in the formula or by `space.parameters = (...)`. Exported as an attribute of that name on every Space of the ItemSpace's tree. |
+| **A Cells parameter** | **Accepted.** A local variable of the generated methods. |
+
+What today's export does when a Space parameter has a name that the generated class uses too.
+The model: a parameterized Space with a child Space and a nested parameterized Space, each
+with one Cells that reads the parameter. "Right values" means only that these three Cells
+returned them.
+
+| Parameter named | Default export | `use_slots=False` |
+| --- | --- | --- |
+| `_mx_itemspaces`, `_mx_roots`, `_mx_spaces` (attributes) | Exports. Raises at run time. | The same |
+| `_mx_base`, `_mx_root`, `_mx_s`, `_mx_b` (local variables of `__call__`) | Exports. The parameter holds a Space object, not the argument. | The same |
+| `_mx_space` (argument of `_mx_assign_params`) | Exports. `SyntaxError` at import. | The same |
+| `_mx_walk`, `_mx_copy_params`, `_mx_assign_params` (methods) | Refused at export by the `__slots__` check | Exports. Raises at run time. |
+| `_mx_copy_refs`, `_mx_assign_refs` (methods) | Refused at export by the `__slots__` check | Exports. Right values. |
+| `_mx_cells`, `_mx_is_cells_set`, `_mx_key`, and `_mx_lock` in a Space that is not locked | Exports. Right values. | The same |
+| `_mx_order`, `_mx_max_cache` (not used today) | Exports. Right values. | The same |
+
+Of the 17 names tried that today's generated class uses, the default export refuses 5, and 8
+break after a successful export. So the prefix is not reserved against parameters today.
+
+A mistyped setting, `Space._mx_max_cahce = 1000`: `AttributeError` in the default export,
+accepted silently with `use_slots=False`.
+
+Found on the way, in today's exporter and outside this design: the generated cache methods
+use a local variable named `val`. A Cells with a parameter of that name stores each value
+under the wrong key. For `lambda val: 2 * val` asked for 1, 2, 4, modelx returns 2, 4, 8 and
+both the exported and the compiled model return 2, 2, 8.
+
 ## 11. Open questions and what was not tested
 
 Open:
@@ -955,7 +1024,22 @@ Open:
 - Whether a parameter can be ordered descending, for Spaces that the formulas visit backwards.
 - Names: the run-time setting, the error classes, the discard-everything action. The
   prototype used `_mx_max_cache`, `_mx_order`, `_mx_checked`, `_mx_discard_all()`,
-  `DiscardedError` and `ReentrantError`.
+  `DiscardedError` and `ReentrantError`. None is taken, and the prefix keeps the first four
+  clear of every Cells, Reference and Space (sections 7 and 10.10). Whether a setting is an
+  attribute to assign or a method to call is part of this: a mistyped attribute is accepted
+  silently in a `use_slots=False` export, and a method raises in both.
+- How the exporter refuses a parameter that collides with the cap's names (section 7).
+  Proposed: no parameter of a Space or of a Cells may start with `_mx_`, whatever
+  `use_slots`. One rule covers attributes, methods and local variables, needs no list kept in
+  step with the templates, and closes the cases of section 10.10. The alternative is a list
+  of exact names, as for `_mx_lock`. Two tests pin today's narrower behaviour and would
+  change: `test_parameter_named_after_the_lock_is_rejected` (a parameter named `_mx_lock`
+  exports when the Space is not locked) and
+  `test_parameter_clashing_with_inherited_member_is_rejected` (a parameter named `_mx_walk`
+  exports with `use_slots=False`).
+- What `use_slots=False` promises. Its documentation says it exports "as modelx v0.32.0 and
+  earlier does". By decision 13 the cap code is in that output too, for a model with a
+  parameterized Space.
 - Whether the ordering check is on by default for a capped Space. The maintainer asked for the
   error, which suggests yes, with a per-Space switch.
 - Whether "least recently used" is ever needed in place of "oldest created".
@@ -978,6 +1062,7 @@ Not tested:
 
 1. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
 2. The cap for a single Space in the exporter and in modelx-cython: clearing, the capped
-   `__call__`, the per-thread record, the ordering check, the generated handle.
+   `__call__`, the per-thread record, the ordering check, the generated handle, and the check
+   on parameter names (section 7).
 3. Child Spaces: steps 1 and 2 of 5.9, and the handle over the child Spaces.
 4. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps, and the handle over them.
