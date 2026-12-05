@@ -404,6 +404,11 @@ Leaving out either one gave wrong values with no error (section 11.8).
 - **Where nested ItemSpaces are held.** On the parameterized child Space object inside each
   outer ItemSpace. Only a top-level Space needs a per-thread store; a nested one already
   belongs to one thread's ItemSpace when the outer Space is capped.
+- **Nested objects stay with their outer ItemSpace.** They are reused only when that outer
+  ItemSpace is reused, and never pass from one outer ItemSpace to another. With an outer cap of
+  3, the first three model points each get a new outer ItemSpace with nested ItemSpaces of its
+  own, and those of the earlier points stay held; reuse starts with the fourth point (section
+  11.8).
 - **Caps multiply.** Outer cap 4 and nested cap 2 hold 8 nested ItemSpaces. Caps are therefore
   set per Space.
 - **Reuse nested objects even without a cap.** A nested Space without a cap holds all the
@@ -860,6 +865,20 @@ lifelib `TradLife_A_EX1` (`Projection[idx, scen_id].InnerProj[t0, risk, shock]`)
 
 In the last two rows, dropping created 1,921 nested ItemSpace objects over the 12 points, 160
 for each point; keeping created 161, all for the first point.
+
+With an outer cap of 3 and no nested cap, objects kept and reused:
+
+| Model point | Outer ItemSpace | Nested objects created | Outer ItemSpaces held | Nested objects in memory |
+| ---: | --- | ---: | --- | ---: |
+| 0 | new | 160 | 0 | 160 |
+| 1 | new | 160 | 0, 1 | 320 |
+| 2 | new | 160 | 0, 1, 2 | 480 |
+| 3 | the one made for point 0, reused | 0 | 1, 2, 3 | 480 |
+| 4 | the one made for point 1, reused | 0 | 2, 3, 4 | 480 |
+| 5 | the one made for point 2, reused | 0 | 3, 4, 5 | 480 |
+
+After point 1, `Projection[0]` and its 160 nested ItemSpaces were still held, and asking for
+them again created nothing.
 
 `risk_life(0)`, 100 points: 100 outer and 1,000 nested ItemSpaces as exported (+64.5 MB); 1
 and 8 with outer cap 1 and nested cap 8 (+0.9 MB); identical results.
