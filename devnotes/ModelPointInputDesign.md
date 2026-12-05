@@ -6,7 +6,7 @@ Design record of a session with the maintainer, 2026-11-29 to 2026-12-05. Self-c
 modelx or in modelx-cython. It was tried only by assigning a stand-in object over a Reference
 of a compiled model (section 4).
 
-**Repos at the time:** modelx `fec516d` (`main`, 0.33.0 in development), modelx-cython
+**Repos at the time:** modelx `fec516d` (`main`, 0.34.0 in development), modelx-cython
 `d22426f` (`main`), lifelib 0.17.5.
 **Interpreter:** CPython 3.13.18 with Cython 3.3.2, numpy 2.5.3, pandas 3.0.5 and pyarrow
 26.0.1. Linux only.

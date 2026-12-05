@@ -10,12 +10,12 @@ the repository, so section 6 reproduces the code that matters.
 **Scope:** the model exported by `Model.export` and its version compiled by modelx-cython.
 Live modelx models are not supported.
 
-**Repos at the time:** modelx `fec516d` (`main`, 0.33.0 in development), modelx-cython
+**Repos at the time:** modelx `fec516d` (`main`, 0.34.0 in development), modelx-cython
 `d22426f` (`main`), lifelib 0.17.5.
 **Interpreters:** CPython 3.13.18 with Cython 3.3.2, numpy 2.5.3 and pandas 3.0.5; CPython
 3.14.10 free-threaded for the thread tests. Linux, 4 virtual CPUs.
-**Origin:** fumitoh/modelx#276. Related: fumitoh/modelx#290 (the `collect` proposal, section 9)
-and fumitoh/modelx#297 (section 5.10).
+**Origin:** fumitoh/modelx#276. Related: fumitoh/modelx#290 (the `collect` proposal, section 9),
+fumitoh/modelx#297 (section 5.10) and fumitoh/modelx#298 (the `val` fault, section 10.10).
 **Companion note:** `devnotes/ModelPointInputDesign.md`, on loading the model point table.
 
 Section 4 lists the decisions, all of which the maintainer made or agreed to. Section 11 lists
@@ -1060,11 +1060,12 @@ and its export.
 None of the accepted names gave a warning. Decision 15 refuses the last two. A Reference of
 the model stays as it is (section 11).
 
-No issue is filed for the conflict between parameter names and generated names in
-fumitoh/modelx, as of 2026-12-05. The nearest records are fumitoh/modelx#271, case 2 (a
+No issue was filed for the conflict between parameter names and generated names in
+fumitoh/modelx before the session. The nearest records were fumitoh/modelx#271, case 2 (a
 nested `def` whose own parameter is named `self`), and the 0.33.0 release note on a Space
 parameter named after a member of `_mx_sys.BaseSpace`. The issues of modelx-cython could not
-be read from the session.
+be read from the session. The `val` fault at the end of this section is now
+fumitoh/modelx#298.
 
 What today's export does when a Space parameter has a name that the generated class uses too.
 The model: a parameterized Space with a child Space and a nested parameterized Space, each
@@ -1129,7 +1130,7 @@ accepted silently with `use_slots=False`.
 Found on the way, in today's exporter and outside this design: the generated cache methods
 use a local variable named `val`. A Cells with a parameter of that name stores each value
 under the wrong key. For `lambda val: 2 * val` asked for 1, 2, 4, modelx returns 2, 4, 8 and
-both the exported and the compiled model return 2, 2, 8.
+both the exported and the compiled model return 2, 2, 8. Filed as fumitoh/modelx#298.
 
 ## 11. Open questions and what was not tested
 
@@ -1148,7 +1149,8 @@ Open:
   imported today and the exporter is to have no check of its own. Proposed for `val`: the
   local variable gets the prefix. That changes every cache method of the default output, so
   it fits best in the step that regenerates the golden files anyway (step 3 of section 12),
-  unless the wrong values of section 10.10 are fixed earlier on their own.
+  unless the wrong values of section 10.10 are fixed earlier on their own
+  (fumitoh/modelx#298).
 - A Reference of the model whose name starts with an underscore. It is the one name of that
   kind that modelx still accepts (section 10.10). It cannot be assigned over a generated
   name, because the exporter leaves it out. But a formula that reads it gets `AttributeError`
