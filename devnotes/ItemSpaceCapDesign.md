@@ -124,8 +124,8 @@ confirmed.
 | 9 | What `Space[args]` returns | A checked handle, generated per Space class (section 5.4). | Maintainer |
 | 10 | Whose set an ItemSpace goes into | The set of the thread that makes the `Space[args]` call. modelx keeps no table that assigns keys to threads (section 5.5). | Maintainer |
 | 11 | Discarding everything | A separate action for the driving script, not the overflow rule (section 5.8). | Maintainer |
-| 12 | What reuse does to a tree | For child Spaces, steps 1 and 2 of section 5.9. For nested ItemSpaces, steps 3 and 4 of section 5.10, with the nested objects reused even without a cap. | Proposed |
-| 13 | Where the generated code is switched on | Nowhere: there is no export option. The cap code is generated for every parameterized Space and the Spaces below it, and the cap is a run-time setting whose default, `None`, takes today's path (sections 7, 11.9). | Proposed, after the maintainer's question; replaces an export option |
+| 12 | What reuse does to a tree | For child Spaces, steps 1 and 2 of section 5.9. For nested ItemSpaces, steps 3 and 4 of section 5.10, with the nested objects reused even without a cap. | Maintainer |
+| 13 | Where the generated code is switched on | Nowhere: there is no export option. The cap code is generated for every parameterized Space and the Spaces below it, and the cap is a run-time setting whose default, `None`, takes today's path (sections 7, 11.9). | Maintainer |
 | 14 | Backends | Exported and compiled models first. Live modelx later (section 10). | Proposed |
 
 ## 5. Semantics
@@ -967,7 +967,7 @@ The pure-Python export was not measured.
 
 Open:
 
-- Decisions 12 to 14 of section 4 need the maintainer's confirmation.
+- Decision 14 of section 4 needs the maintainer's confirmation.
 - Whether a parameter can be ordered descending, for Spaces that the formulas visit backwards.
 - Names: the run-time setting, the error classes, the discard-everything action. The prototype used `_mx_max_cache`, `_mx_order`, `_mx_checked`, `_mx_discard_all()`,
   `DiscardedError` and `ReentrantError`.
