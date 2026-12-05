@@ -125,7 +125,7 @@ confirmed.
 | 10 | Whose set an ItemSpace goes into | The set of the thread that makes the `Space[args]` call. modelx keeps no table that assigns keys to threads (section 5.5). | Maintainer |
 | 11 | Discarding everything | A separate action for the driving script, not the overflow rule (section 5.8). | Maintainer |
 | 12 | What reuse does to a tree | For child Spaces, steps 1 and 2 of section 5.9. For nested ItemSpaces, steps 3 and 4 of section 5.10, with the nested objects reused even without a cap. | Proposed |
-| 13 | Where the generated code is switched on | An export option naming the Spaces that can be capped; the cap itself is set at run time (section 7). | Proposed, to confirm |
+| 13 | Where the generated code is switched on | Nowhere: there is no export option. The cap code is generated for every parameterized Space and the Spaces below it, and the cap is a run-time setting whose default, `None`, takes today's path (sections 7, 11.9). | Proposed, after the maintainer's question; replaces an export option |
 | 14 | Backends | Exported and compiled models first. Live modelx later (section 10). | Proposed |
 
 ## 5. Semantics
@@ -593,23 +593,32 @@ modelx:
 
 | Place | Change |
 | --- | --- |
-| `Exporter.__init__`, `export_model`, `Model.export` | A parameter naming the Spaces that can be capped, handled as the `locked_spaces` argument is handled today. For that argument, `resolve_locked_spaces` in `modelx/export/exporter.py` takes the Spaces or dotted names that were passed, checks each one, adds the Spaces below it, and returns their full names, before the export writes anything. Naming a Space covers the Spaces below it here too, since their classes need the clearing code and the nested parameterized Spaces need the reuse code. |
-| `SpaceTranslator` templates | `_mx_clear` from the cache variables; the capped `__call__` beside `itemspace_methods`; the handle class; the tree reuse; `__slots__` entries for the new attributes, collected next to the statements that assign them. |
+| `Exporter.__init__`, `export_model`, `Model.export` | No new parameter. |
+| `SpaceTranslator` templates | For every parameterized Space class: the capped `__call__` in place of today's, and the tree reuse. For it and for the class of every Space below it: `_mx_clear` from the cache variables, the handle class, and `__slots__` entries for the new attributes, collected next to the statements that assign them. A Space that is neither parameterized nor below a parameterized Space is generated as today. |
 | `modelx/export/_mx_sys.py` | The per-thread record, the error classes, the discard-everything action. |
-| Tests | Default output must stay byte-identical when the option is absent: `test_default_output_matches_golden` in `modelx/tests/export/test_locked_spaces.py`. |
+| Tests | The default output changes for every model that has a parameterized Space, so the golden files of `test_default_output_matches_golden` in `modelx/tests/export/test_locked_spaces.py` are regenerated once. |
 | `export_model` docstring, release notes | The rules of section 5, in particular 5.4 and 5.6. |
 
-Decision 13 follows from two facts. The handle and clearing code is large (the handle alone is
-one method per Cells), so generating it for every Space of every export would bloat them. And
-the default export has a golden byte-identity test. The cost is that a Space must be named at
-export to be cappable at run time.
+Decision 13. With every cap at `None`, a model that carries the cap code returns the same
+objects and values as today's and runs at the same speed (section 11.9). So no export option
+is needed to switch the code on, and the cap is purely a setting of the run. What generating
+the code always costs lies outside the run:
+
+- **Build time and size.** For `BasicTerm_SC`, where nearly all Cells are in the one
+  parameterized Space, the mx2cy build took 21% longer and the binary was 35% larger.
+- **The exported source changes** for every model with a parameterized Space. The golden files
+  are regenerated once, and modelx-cython has to be updated in step, since an older version
+  cannot compile the new export. The same happened when `__slots__` became the default.
+
+An earlier version of this note proposed an export option naming the Spaces that can be
+capped, to avoid those costs for exports that never set a cap. It is dropped (section 9).
 
 modelx-cython:
 
 | Place | Change |
 | --- | --- |
 | `_mx_sys.pxd` | The new fields and the record class. This file is the hand-written mirror of `_mx_sys.py` and the tightest coupling between the two repositories (`devnotes/DependentPackages.md`). |
-| `parser.py`, `builder.py` | Recognise a cappable class by a marker in `__init__`, as a locked class is recognised by its lock assignment. |
+| `parser.py`, `builder.py` | Take in the new members of the generated classes. No class has to be recognised as cappable, since every parameterized Space class is. |
 | `transformer.py` | Regenerate `_mx_clear` from the compiled cache layout (`memset` for flag arrays, nothing for uncached Cells); type the handle methods so that they call the compiled Cells directly; keep the capped `__call__`. |
 | `cli.py` | No new option. The compiled model takes the cap at run time. |
 
@@ -667,6 +676,10 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   ItemSpaces by the key instead of by the calling thread (section 5.5). A thread that asked
   for a key in another thread's range would use that thread's ItemSpaces at the same time as
   it does. Not prototyped.
+- **An export option naming the Spaces that can be capped**, with the code generated only for
+  them. Not needed: with every cap at `None` the model runs as today's (section 11.9). It
+  would only have saved build time and binary size for exports that never set a cap, and
+  kept their source as it is today.
 - **A generic handle** that looks Cells up by name: 0.38 µs per call against 0.02 µs.
 - **Cython's fast instantiation techniques** for allocating ItemSpaces. A direct `__new__`
   call skips `__init__` and saves about 0.3 µs of 28. `@cython.freelist` cannot be applied to a
@@ -923,14 +936,40 @@ below 10 recomputes. The ordering check with several parameters (section 5.3), o
 | `t0` backwards | as declared | error |
 | arguments of mixed types | as declared | `TypeError` naming the Space and the arguments |
 
+### 11.9 With the cap code and no cap set
+
+The mx2cy output of the model as it is today against the same model with the cap code and the
+generated handle, every cap left at `None`. Best and median of 15 rounds, one CPU.
+
+| | Today | Cap code, cap `None` |
+| --- | ---: | ---: |
+| Per point: create, `pv_net_cf()`, `del` | 71.7 / 90.4 µs | 78.7 / 90.1 µs |
+| `Projection[i]` for one already held | 60.8 / 69.1 ns | 61.7 / 71.3 ns |
+| `p.pv_net_cf()`, value cached | 29.7 / 30.5 ns | 29.7 / 30.9 ns |
+| Type of `Projection[i]` | the Space class | the Space class |
+| Size of an ItemSpace | 52,632 bytes | 52,688 bytes |
+
+The values were equal. The differences in time are within the run-to-run variation.
+
+What it costs to build:
+
+| | Today | With the cap code |
+| --- | ---: | ---: |
+| mx2cy build | 25.0 s | 30.2 s |
+| Generated C | 2,752 KB | 3,692 KB |
+| Binary | 3,400 KB | 4,584 KB |
+| Source of the classes module | 1,597 lines | 2,260 lines |
+| Import of the compiled package | 377 ms | 363 ms |
+
+The pure-Python export was not measured.
+
 ## 12. Open decisions and what was not tested
 
 Open:
 
 - Decisions 12 to 14 of section 4 need the maintainer's confirmation.
 - Whether a parameter can be ordered descending, for Spaces that the formulas visit backwards.
-- Names: the export option, the run-time setting, the error classes, the discard-everything
-  action. The prototype used `_mx_max_cache`, `_mx_order`, `_mx_checked`, `_mx_discard_all()`,
+- Names: the run-time setting, the error classes, the discard-everything action. The prototype used `_mx_max_cache`, `_mx_order`, `_mx_checked`, `_mx_discard_all()`,
   `DiscardedError` and `ReentrantError`.
 - Whether the ordering check is on by default for a capped Space. The maintainer asked for the
   error, which suggests yes, with a per-Space switch.
