@@ -122,7 +122,7 @@ confirmed.
 | 7 | Which ItemSpace is discarded | The oldest created. Not all at once (sections 9, 11.5). | Maintainer |
 | 8 | How "discarded" is known | The ordering check: keys ascend per thread, compared as tuples of the arguments (section 5.3). | Maintainer |
 | 9 | What `Space[args]` returns | A checked handle, generated per Space class (section 5.4). | Maintainer |
-| 10 | Which thread owns an ItemSpace | The calling thread. Not a table of key ranges (section 5.5). | Proposed |
+| 10 | Whose set an ItemSpace goes into | The set of the thread that makes the `Space[args]` call. modelx keeps no table that assigns keys to threads (section 5.5). | Proposed |
 | 11 | Discarding everything | A separate action for the driving script, not the overflow rule (section 5.8). | Proposed |
 | 12 | What reuse does to a tree | The four steps of section 5.9; nested objects are reused even without a cap. | Proposed |
 | 13 | Where the generated code is switched on | An export option naming the Spaces that can be capped; the cap itself is set at run time (section 7). | Proposed, to confirm |
@@ -270,9 +270,16 @@ So `Space[args]` returns a handle that remembers which arguments it was issued f
 
 ### 5.5 Threads
 
-- **An ItemSpace belongs to the thread that asked for it.** Each thread has its own set, up to
-  the cap. Two threads can then never share one by mistake, and the number of threads does not
-  have to be configured, though it can serve as a limit.
+- **`Space[args]` uses the set of the thread that makes the call.** Each thread has its own
+  set of ItemSpaces, up to the cap. `Space[args]` looks the key up in the calling thread's set
+  and, if it is not there, creates or reuses an ItemSpace in that set. Nothing is configured:
+  the driving script allocates model points to threads simply by which thread asks for them.
+  Two threads can then never use the same ItemSpace by mistake. The number of threads can
+  still be given as a limit.
+- **The alternative was a table of key ranges**, set up beforehand, with `Space[args]`
+  choosing the set by the key and not by the calling thread. The table would have to match
+  what the script does, and a thread that asked for a key in another thread's range would
+  work on that thread's ItemSpaces at the same time as it does. It was not prototyped.
 - **A formula runs on one thread.** N sets of ItemSpaces only help when the driving script
   starts N threads. Each thread's partial total then needs somewhere to live. Ordinary Cells
   can hold it:
@@ -578,8 +585,10 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   reference to the same ItemSpace still works.
 - **Remembering every discarded key.** 562 MB per 10 million keys. A bitmap would do for dense
   integer keys (12 MB per 100 million) but not for tuples.
-- **Allocating ItemSpaces to threads by key range.** A thread that touched a key in another
-  thread's range would share an ItemSpace with it silently.
+- **A table that assigns key ranges to threads**, with `Space[args]` choosing the set of
+  ItemSpaces by the key instead of by the calling thread (section 5.5). A thread that asked
+  for a key in another thread's range would use that thread's ItemSpaces at the same time as
+  it does. Not prototyped.
 - **A generic handle** that looks Cells up by name: 0.38 µs per call against 0.02 µs.
 - **Cython's fast instantiation techniques** for allocating ItemSpaces. A direct `__new__`
   call skips `__init__` and saves about 0.3 µs of 28. `@cython.freelist` cannot be applied to a
