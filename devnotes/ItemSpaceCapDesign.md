@@ -123,7 +123,7 @@ confirmed.
 | 8 | How "discarded" is known | The ordering check: keys ascend per thread, compared as tuples of the arguments (section 5.3). | Maintainer |
 | 9 | What `Space[args]` returns | A checked handle, generated per Space class (section 5.4). | Maintainer |
 | 10 | Whose set an ItemSpace goes into | The set of the thread that makes the `Space[args]` call. modelx keeps no table that assigns keys to threads (section 5.5). | Maintainer |
-| 11 | Discarding everything | A separate action for the driving script, not the overflow rule (section 5.8). | Proposed |
+| 11 | Discarding everything | A separate action for the driving script, not the overflow rule (section 5.8). | Maintainer |
 | 12 | What reuse does to a tree | The four steps of section 5.9; nested objects are reused even without a cap. | Proposed |
 | 13 | Where the generated code is switched on | An export option naming the Spaces that can be capped; the cap itself is set at run time (section 7). | Proposed, to confirm |
 | 14 | Backends | Exported and compiled models first. Live modelx later (section 10). | Proposed |
@@ -813,7 +813,7 @@ below 10 recomputes. The ordering check with several parameters (section 5.3), o
 
 Open:
 
-- Decisions 11 to 14 of section 4 need the maintainer's confirmation.
+- Decisions 12 to 14 of section 4 need the maintainer's confirmation.
 - Whether a parameter can be ordered descending, for Spaces that the formulas visit backwards.
 - Names: the export option, the run-time setting, the error classes, the discard-everything
   action. The prototype used `_mx_max_cache`, `_mx_order`, `_mx_checked`, `_mx_discard_all()`,
