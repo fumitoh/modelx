@@ -129,6 +129,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 15 | Names of parameters | No parameter of a Space or of a Cells may start with an underscore. modelx itself refuses such a parameter where a formula is set. The exporter does not check it, as it does not check other names. This keeps the names that the exporter generates apart from the model's own (section 7). It is the first task (section 12), and it merges before the Tool API plan. |
 | 16 | The instance parameter of a generated Space method | `_self` instead of `self`, so that the name `self` in a formula cannot meet it (section 7, fumitoh/modelx#299). |
 | 17 | A formula that binds `_self` | modelx refuses it where the formula is set. An edge case, so its priority is low (section 7, fumitoh/modelx#300). |
+| 18 | `del Space[args]` on a capped Space | It discards that ItemSpace now, in the set of the calling thread. Its object is kept and is the first to be reused (section 5.11). |
 
 ## 5. Semantics
 
@@ -140,7 +141,8 @@ The maintainer chose or agreed to every one of these in the session.
 4. Otherwise:
    1. If the ordering check is on and the key is not above the highest key this thread has
       asked for, raise the "discarded" error (section 5.3 says how keys are compared).
-   2. If the thread holds fewer than `K`, create an ItemSpace as today and hold it.
+   2. If the thread holds fewer than `K`, hold a new one: in an object that holds no
+      ItemSpace if the thread has one (sections 5.8 and 5.11), else in one created as today.
    3. Otherwise take the oldest created one. If it is in use (section 5.4), raise. Discard it,
       clear it and rebind it to the new arguments.
 5. Return the handle.
@@ -154,7 +156,8 @@ dropping a value costs time and never changes a result.
 
 ### 5.2 What stays available
 
-The `K` ItemSpaces a thread created most recently. Everything older is discarded.
+The `K` ItemSpaces a thread created most recently and has not deleted (section 5.11).
+Everything older is discarded.
 
 ### 5.3 Asking again for a discarded ItemSpace
 
@@ -458,6 +461,45 @@ Leaving out either one gave wrong values with no error (section 10.8).
     in its export, so its export cannot be checked against modelx. lifelib's `TradLife_A_EX1`
     does not use one: it reaches the outer projection with `_space._parent._parent`.
 
+### 5.11 `del Space[args]`
+
+Decision 18. On a capped Space, `del Space[args]` discards that ItemSpace now, in the set of
+the calling thread.
+
+- **Held by the thread.** Its values are cleared at once, the handles issued for it go stale,
+  and its place is free. The object is kept and is the first to be reused. So "ask, use,
+  `del`" runs on one object whatever the cap.
+- **Not held by the thread.** `KeyError`, as today, whether it was never created, was
+  discarded, or is held by another thread.
+- **In use.** The error of section 5.4, and nothing is deleted.
+- **Asking for it again** is asking for a discarded ItemSpace (section 5.3): an error with
+  the ordering check on, a new calculation with it off.
+- **The others keep their order.** The next to go is still the oldest created.
+- **Threads.** It touches only the set of the calling thread.
+- **With child Spaces or nested ItemSpaces.** The tree is cleared and the nested ItemSpaces
+  are discarded at once (step 1 of section 5.9 and step 3 of section 5.10). Not prototyped.
+- **Cap `None`.** As today: the ItemSpace is taken out of the dictionary of the Space and
+  its object is dropped. Asking again creates and calculates it again.
+
+With a cap of 3, on the prototype (section 10.11):
+
+| Step | Held | Objects |
+| --- | --- | --- |
+| Create 1, 2, 3 | 1, 2, 3 | 3 |
+| `del Projection[2]` | 1, 3 | 3, one of them free |
+| Ask for 4 | 1, 3, 4 | 3. `Projection[4]` is the object that was `Projection[2]`. |
+| Ask for 5 | 3, 4, 5 | 3. The oldest created, 1, went. |
+| Ask for 6 | 4, 5, 6 | 3 |
+
+`Projection[1]` and `Projection[3]` are untouched by the `del`: the same objects, nothing
+calculated again, and a handle taken for 1 before it still works. A handle taken for 2 before
+it raises `Projection[2] is discarded`, although its object now serves 4.
+
+Why `del` has to mean this. It was added to the exported model to free the memory of an
+ItemSpace, and lifelib's run scripts use it after each point (section 10.11). The cap is a
+setting of the run, so those scripts have to keep working when a cap is set. Section 9 has the
+alternatives.
+
 ## 6. Generated code, as prototyped
 
 The prototype patched the mx2cy output of `BasicTerm_SC` (Cython pure Python mode). Names are
@@ -467,7 +509,8 @@ prefix (section 7, Names). The sketches also write the instance as `self`, as to
 does; by decision 16 generated code names it `_self`. The pure-Python export would carry the
 same logic with attribute assignments in place of `memset`.
 
-Per-thread record and the errors, in `_mx_sys`:
+Per-thread record and the errors, in `_mx_sys`. The ItemSpaces a thread holds are kept in
+creation order as a list linked through them: each has `_mx_older` and `_mx_newer`.
 
 ```python
 class DiscardedError(LookupError): pass
@@ -475,11 +518,25 @@ class ReentrantError(RuntimeError): pass
 
 @cython.cclass
 class _TState:                  # what one thread holds for one capped Space
-    pool: list                  # the ItemSpace objects, at most K
     cache: dict                 # key -> ItemSpace, for those that are held
-    head: cython.Py_ssize_t     # position of the oldest created
-    used: cython.Py_ssize_t     # objects of the pool given out since everything was last discarded
+    first: object               # the oldest created among those held
+    last: object                # the newest
+    free: list                  # objects that hold no ItemSpace: used before one is created
     high: cython.longlong       # highest key asked for
+
+def unlink(st, w):              # take w out of the creation order
+    o, n = w._mx_older, w._mx_newer
+    if o is None: st.first = n
+    else:         o._mx_newer = n
+    if n is None: st.last = o
+    else:         n._mx_older = o
+    w._mx_older = w._mx_newer = None
+
+def link_last(st, w):           # w is the newest
+    w._mx_older, w._mx_newer = st.last, None
+    if st.last is None: st.first = w
+    else:               st.last._mx_newer = w
+    st.last = w
 ```
 
 Clearing, generated per Space class from its cache variables:
@@ -496,12 +553,13 @@ def _mx_clear(self):
     self._v_cashflows = None                            # cached Python objects are dropped
 ```
 
-The capped `__call__` of `Projection`. The prototype also had two "discard all" variants for
-the comparison in section 10.5; they are left out here. `Projection` has one integer parameter,
-so the ordering check is a single comparison; section 5.3 gives the form for several
-parameters. The first branch below, which reuses an object left free when everything was
-discarded, comes from the logic prototype for trees (section 5.10); the compiled prototype did
-not have it. Discarding everything sets `used` and `head` to 0 and clears `cache`.
+The capped `__call__` of `Projection`, `del` and discarding everything, as in the prototype
+of section 10.11. `Projection` has one integer parameter, so the ordering check is a single
+comparison; section 5.3 gives the form for several parameters. The measurements of sections
+10.1 to 10.9 were made with an earlier form, in which the record kept the objects in a ring.
+That form cannot take an ItemSpace out of the middle of the order, which `del` needs, and it
+is no faster (section 10.11). It also had two "discard all" variants for the comparison in
+section 10.5.
 
 ```python
 def __call__(self, idx: cython.longlong):
@@ -518,26 +576,24 @@ def __call__(self, idx: cython.longlong):
     if found is not None:
         w = found
     else:
-        if self._mx_order and idx < st.high:
+        if self._mx_order and idx <= st.high:           # not held, and not above the highest
             raise DiscardedError("Projection[%d] is discarded" % idx)
-        if st.used < len(st.pool):                      # left free when everything was discarded
-            w = st.pool[st.used]
-            st.used += 1
-            w._mx_clear()
-            w.idx = idx
-        elif len(st.pool) < K:
-            w = self._mx_new_item(idx)
-            st.pool.append(w)
-            st.used += 1
-        else:
-            w = st.pool[st.head]                        # the oldest created
-            st.head = (st.head + 1) % K
+        if len(st.cache) >= K:                          # the cap is reached: the oldest goes
+            w = st.first
             if w._mx_busy:
                 raise ReentrantError(
                     "Projection[%d] would be discarded while it is being calculated" % w.idx)
-            st.cache.pop(w.idx, None)                   # discard
+            unlink(st, w)
+            del st.cache[w.idx]                         # discard
             w._mx_clear()                               # clear
             w.idx = idx                                 # rebind
+        elif st.free:                                   # an object that holds no ItemSpace
+            w = st.free.pop()
+            w._mx_clear()
+            w.idx = idx
+        else:
+            w = self._mx_new_item(idx)
+        link_last(st, w)
         st.cache[idx] = w
         if idx > st.high:
             st.high = idx
@@ -545,7 +601,38 @@ def __call__(self, idx: cython.longlong):
     if h is None:
         h = w._mx_handle = _GHandle(w, w._mx_gen, idx)
     return h
+
+def __delitem__(self, item):
+    if self._mx_max_cache <= 0:                         # no cap: today's code
+        del self._mx_itemspaces[item]
+        return
+    st: _TState = self._mx_state()
+    found = st.cache.get(item)
+    if found is None:
+        raise KeyError(item)                            # not held by this thread
+    w: _c_Projection = found
+    if w._mx_busy:
+        raise ReentrantError(
+            "Projection[%d] cannot be deleted while it is being calculated" % w.idx)
+    del st.cache[item]
+    unlink(st, w)
+    w._mx_clear()                                       # its values go now, its handles are stale
+    st.free.append(w)                                   # the first to be reused
+
+def _mx_discard_all(self):
+    st: _TState = self._mx_state()
+    for w in st.cache.values():                         # cleared when they are reused, not now
+        w._mx_older = w._mx_newer = None
+        st.free.append(w)
+    st.cache.clear()
+    st.first = st.last = None
+    st.high = -1                                        # the ordering check starts again
 ```
+
+Two points of order in `__call__` matter. The cap is tested before the free objects are
+looked at; otherwise the free objects take a thread above a cap that was lowered during the
+run. And the ordering check raises for a key equal to the highest one, which is what a key is
+after its own `del`.
 
 The handle, with one generated method per Cells (40 methods, about 480 lines, for
 `Projection`):
@@ -600,7 +687,7 @@ modelx:
 | --- | --- |
 | `modelx/core/space.py`, `modelx/core/cells.py` | The check of decision 15, where a formula of a Space or of a Cells is made (Names, below). Not part of the exporter. |
 | `Exporter.__init__`, `export_model`, `Model.export` | No new parameter and no new check. |
-| `SpaceTranslator` templates | For every parameterized Space class: the capped `__call__` in place of today's, and the tree reuse. For it and for the class of every Space below it: `_mx_clear` from the cache variables, the handle class, and `__slots__` entries for the new attributes, collected next to the statements that assign them. A Space that is neither parameterized nor below a parameterized Space is generated as today. |
+| `SpaceTranslator` templates | For every parameterized Space class: the capped `__call__` and `__delitem__` in place of today's, the discard-everything action, and the tree reuse. For it and for the class of every Space below it: `_mx_clear` from the cache variables, the handle class, and `__slots__` entries for the new attributes, collected next to the statements that assign them. A Space that is neither parameterized nor below a parameterized Space is generated as today. |
 | `modelx/export/_mx_sys.py` | The per-thread record, the error classes, the discard-everything action. |
 | Tests | The default output changes for every model that has a parameterized Space, so the golden files of `test_default_output_matches_golden` in `modelx/tests/export/test_locked_spaces.py` are regenerated once. |
 | `export_model` docstring, release notes | The rules of section 5, in particular 5.4 and 5.6. |
@@ -793,6 +880,10 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   them. Not needed: with every cap at `None` the model runs as today's (section 10.9). It
   would only have saved build time and binary size for exports that never set a cap, and
   kept their source as it is today.
+- **Refusing `del Space[args]` on a capped Space.** The scripts that delete each ItemSpace
+  after use, as lifelib's run scripts do, would stop working as soon as a cap is set.
+- **A `del` that does nothing on a capped Space.** The values and the handles would stay
+  alive, so a script that deletes in order to calculate again would get the old values.
 - **A generic handle** that looks Cells up by name: 0.38 µs per call against 0.02 µs.
 - **Cython's fast instantiation techniques** for allocating ItemSpaces. A direct `__new__`
   call skips `__init__` and saves about 0.3 µs of 28. `@cython.freelist` cannot be applied to a
@@ -1197,11 +1288,11 @@ How `del` is used today:
 - With cap `None` on the compiled prototype: `del` of an ItemSpace that is not there raises
   `KeyError`, and asking again after a `del` creates and calculates it again.
 
-What the prototype of section 6 does with it. It still has today's method,
+What the earlier prototype, with the ring, does with it. It still has today's method,
 `del self._mx_itemspaces[item]`. A capped Space keeps nothing there, so `del Projection[1]`
 raises `KeyError` for an ItemSpace that the thread holds.
 
-A prototype of the proposal of section 11, on the compiled `BasicTerm_SC`. The record of a
+A prototype of decision 18 (section 5.11), on the compiled `BasicTerm_SC`. The record of a
 thread keeps the ItemSpaces it holds in creation order, as a list linked through them, and the
 objects that hold no ItemSpace in a free list.
 
@@ -1226,23 +1317,23 @@ best times here, so only differences of more than about 10 µs mean anything.
 | Cap 1, `del` after each point | 56.8 | 85.0 |
 | Cap 1000, no `del` | 72.9 | 96.9 |
 | Cap 1000, `del` after each point | 59.9 | 88.1 |
-| Cap 1, no `del`, with the ring of section 6 in place of the linked list | 58.6 | 85.8 |
+| Cap 1, no `del`, with the earlier ring in place of the linked list | 58.6 | 85.8 |
 | Cap 1000, no `del`, with the ring | 82.4 | 102.2 |
 
 So `del` under a cap costs nothing that can be measured, the linked list is no slower than the
 ring, and with `del` after each point a cap of 1000 runs like a cap of 1, because the freed
 object is reused at once.
 
-What the prototype showed about the sketch of section 6:
+What the prototype showed about the earlier sketch of section 6, which is corrected there now:
 
 - **The ring is not enough.** A `del` takes an ItemSpace out of the middle of the creation
   order. With the ring, the object that is reused for a newer ItemSpace keeps its old place
   and is discarded too early: a simulation of the ring with a free list, for the first row
   of the table above, ends with `[3, 5, 6]` held in place of `[4, 5, 6]`. The order needs
   removal from the middle, which the linked list gives.
-- **The ordering check needs "not above", not "below".** The sketch tests `idx < st.high`.
-  After `del` of the highest key, that key is not held and equals the highest, and the sketch
-  would create it again. Section 5.1 already says "not above".
+- **The ordering check needs "not above", not "below".** The earlier sketch tested
+  `idx < st.high`. After `del` of the highest key, that key is not held and equals the
+  highest, and that test would let it be created again. Section 5.1 already said "not above".
 - **The cap has to be tested first.** The first build took a free object before it compared
   the number held with the cap. After the cap was lowered from 3 to 2 during a run, a thread
   then held 3. With the test "held is not below the cap, so the oldest goes" first, it holds
@@ -1274,27 +1365,11 @@ Open:
 - Whether the ordering check is on by default for a capped Space. The maintainer asked for the
   error, which suggests yes, with a per-Space switch.
 - Whether "least recently used" is ever needed in place of "oldest created".
-- What `del Space[args]` means for a capped Space. Proposed: it discards that ItemSpace now,
-  in the set of the calling thread (section 10.11).
-  - **Held by the thread.** Its values are cleared at once, the handles issued for it go
-    stale, and its place is free. The object is kept and is the first to be reused, so "ask,
-    use, `del`" runs on one object whatever the cap.
-  - **Not held by the thread.** `KeyError`, as today, whether it was never created, was
-    discarded, or is held by another thread.
-  - **In use.** The error of section 5.4.
-  - **Asking for it again** is asking for a discarded ItemSpace (section 5.3): an error with
-    the ordering check on, a new calculation with it off.
-  - **The others keep their order.** The next to go is still the oldest created.
-  - **With child Spaces or nested ItemSpaces.** The tree is cleared and the nested
-    ItemSpaces are discarded at once (step 1 of section 5.9 and step 3 of section 5.10). Not
-    prototyped.
-  - **Cap `None`.** As today.
-
-  The alternatives are worse. Refusing `del` breaks the scripts that use it as soon as a cap
-  is set. Doing nothing leaves the values and the handles alive, so a script that deletes in
-  order to calculate again gets the old values.
 - What changing the cap does while ItemSpaces are held, in particular lowering it (section
   10.11).
+- `del` of a nested ItemSpace whose Space has no cap. Today its object is dropped. Decision
+  12 keeps the objects of such a Space for the next outer point, so the object could be kept
+  here too.
 
 Not tested:
 
@@ -1308,6 +1383,8 @@ Not tested:
 - The ordering check with several parameters in compiled form (only the logic was run, in pure
   Python).
 - Breaking the self-references in `del` for a Space with child Spaces.
+- `del` on a capped Space (decision 18) for an ItemSpace with child Spaces or nested
+  ItemSpaces, in the pure-Python export, and while other threads are running.
 
 ## 12. Suggested order of work
 
@@ -1322,7 +1399,8 @@ Not tested:
    in step. The cap code of steps 4 to 6 is then written with `_self` from the start.
 3. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
 4. The cap for a single Space in the exporter and in modelx-cython: clearing, the capped
-   `__call__`, the per-thread record, the ordering check, the generated handle.
+   `__call__` and `__delitem__`, the per-thread record, the ordering check, the generated
+   handle.
 5. Child Spaces: steps 1 and 2 of 5.9, and the handle over the child Spaces.
 6. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps, and the handle over them.
 
