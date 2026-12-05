@@ -646,6 +646,13 @@ What the prefix rules out, and what it does not (section 10.10):
   in-use flag, over that of the ItemSpace itself; one named like a local variable breaks
   `__call__`. The exporter refuses this today for one name, `_mx_lock`, and only when the
   Space is locked. It has to refuse it for the cap's names too. How is open (section 11).
+- **modelx plans a check that covers part of this.** Decision 9 of
+  `devnotes/ToolAPIDesign.md` makes a Space-formula parameter whose name starts with an
+  underscore warn in 0.34 and an error in 0.36. It is still open there, and the PR that
+  carries it (PR 4 of that plan) is not written. It leaves three cases to the exporter: a
+  model saved with such a name, which still reads because the check does not run in
+  `read_model`; the releases in which the name only warns; and the parameters of a Cells,
+  which it does not cover.
 
 ## 8. Companion changes
 
@@ -991,6 +998,16 @@ and its export.
 | **A Space parameter** | **Accepted**, in the formula or by `space.parameters = (...)`. Exported as an attribute of that name on every Space of the ItemSpace's tree. |
 | **A Cells parameter** | **Accepted.** A local variable of the generated methods. |
 
+None of the accepted names gave a warning. Decision 9 of `devnotes/ToolAPIDesign.md` plans a
+warning in 0.34 and an error in 0.36 for two of them: a Space-formula parameter and a
+Reference of the model whose name starts with an underscore (section 7).
+
+No issue is filed for the conflict between parameter names and generated names in
+fumitoh/modelx, as of 2026-12-05. The nearest records are fumitoh/modelx#271, case 2 (a
+nested `def` whose own parameter is named `self`), and the 0.33.0 release note on a Space
+parameter named after a member of `_mx_sys.BaseSpace`. The issues of modelx-cython could not
+be read from the session.
+
 What today's export does when a Space parameter has a name that the generated class uses too.
 The model: a parameterized Space with a child Space and a nested parameterized Space, each
 with one Cells that reads the parameter. "Right values" means only that these three Cells
@@ -1029,14 +1046,17 @@ Open:
   attribute to assign or a method to call is part of this: a mistyped attribute is accepted
   silently in a `use_slots=False` export, and a method raises in both.
 - How the exporter refuses a parameter that collides with the cap's names (section 7).
-  Proposed: no parameter of a Space or of a Cells may start with `_mx_`, whatever
-  `use_slots`. One rule covers attributes, methods and local variables, needs no list kept in
-  step with the templates, and closes the cases of section 10.10. The alternative is a list
-  of exact names, as for `_mx_lock`. Two tests pin today's narrower behaviour and would
-  change: `test_parameter_named_after_the_lock_is_rejected` (a parameter named `_mx_lock`
-  exports when the Space is not locked) and
+  Decision 9 of `devnotes/ToolAPIDesign.md` would stop new Space parameters of that kind in
+  modelx itself, from 0.36. Proposed for what it leaves to the exporter: no parameter of a
+  Space or of a Cells may start with `_mx_`, whatever `use_slots`. One rule covers
+  attributes, methods and local variables, needs no list kept in step with the templates,
+  and closes the cases of section 10.10. The alternative is a list of exact names, as for
+  `_mx_lock`. Two tests pin today's narrower behaviour and would change:
+  `test_parameter_named_after_the_lock_is_rejected` (a parameter named `_mx_lock` exports
+  when the Space is not locked) and
   `test_parameter_clashing_with_inherited_member_is_rejected` (a parameter named `_mx_walk`
-  exports with `use_slots=False`).
+  exports with `use_slots=False`). Both set the parameter through `space.parameters`, one of
+  the places where decision 9 puts its check.
 - What `use_slots=False` promises. Its documentation says it exports "as modelx v0.32.0 and
   earlier does". By decision 13 the cap code is in that output too, for a model with a
   parameterized Space.
