@@ -593,7 +593,7 @@ modelx:
 
 | Place | Change |
 | --- | --- |
-| `Exporter.__init__`, `export_model`, `Model.export` | A parameter naming the Spaces that can be capped, resolved and validated before anything is written, as `resolve_locked_spaces` does. Naming a Space covers the Spaces below it, since their classes need the clearing code and the nested parameterized Spaces need the reuse code. |
+| `Exporter.__init__`, `export_model`, `Model.export` | A parameter naming the Spaces that can be capped, handled as the `locked_spaces` argument is handled today. For that argument, `resolve_locked_spaces` in `modelx/export/exporter.py` takes the Spaces or dotted names that were passed, checks each one, adds the Spaces below it, and returns their full names, before the export writes anything. Naming a Space covers the Spaces below it here too, since their classes need the clearing code and the nested parameterized Spaces need the reuse code. |
 | `SpaceTranslator` templates | `_mx_clear` from the cache variables; the capped `__call__` beside `itemspace_methods`; the handle class; the tree reuse; `__slots__` entries for the new attributes, collected next to the statements that assign them. |
 | `modelx/export/_mx_sys.py` | The per-thread record, the error classes, the discard-everything action. |
 | Tests | Default output must stay byte-identical when the option is absent: `test_default_output_matches_golden` in `modelx/tests/export/test_locked_spaces.py`. |
