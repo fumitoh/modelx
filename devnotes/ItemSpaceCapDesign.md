@@ -15,7 +15,8 @@ Live modelx models are not supported.
 **Interpreters:** CPython 3.13.18 with Cython 3.3.2, numpy 2.5.3 and pandas 3.0.5; CPython
 3.14.10 free-threaded for the thread tests. Linux, 4 virtual CPUs.
 **Origin:** fumitoh/modelx#276. Related: fumitoh/modelx#290 (the `collect` proposal, section 9),
-fumitoh/modelx#297 (section 5.10) and fumitoh/modelx#298 (the `val` fault, section 10.10).
+fumitoh/modelx#297 (section 5.10), fumitoh/modelx#298 (the `val` fault, section 10.10) and
+fumitoh/modelx#299 (the name `self`, section 7).
 **Companion note:** `devnotes/ModelPointInputDesign.md`, on loading the model point table.
 
 Section 4 lists the decisions, all of which the maintainer made or agreed to. Section 11 lists
@@ -125,6 +126,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 13 | Where the generated code is switched on | Nowhere: there is no export option. The cap code is generated for every parameterized Space and the Spaces below it, and the cap is a run-time setting whose default, `None`, takes today's path (sections 7, 10.9). |
 | 14 | Which models | The exported model and its compiled version only. Live modelx models are not supported. |
 | 15 | Names of parameters | No parameter of a Space or of a Cells may start with an underscore. modelx itself refuses such a parameter where a formula is set. The exporter does not check it, as it does not check other names. This keeps the names that the exporter generates apart from the model's own (section 7). It is the first task (section 12), and it merges before the Tool API plan. |
+| 16 | The instance parameter of a generated Space method | `_self` instead of `self`, so that the name `self` in a formula cannot meet it (section 7, fumitoh/modelx#299). |
 
 ## 5. Semantics
 
@@ -459,8 +461,9 @@ Leaving out either one gave wrong values with no error (section 10.8).
 The prototype patched the mx2cy output of `BasicTerm_SC` (Cython pure Python mode). Names are
 placeholders. Local variables and the fields of the handle are written short here (`w`, `K`,
 `st`, `h`, `_w`) so that the sketches can be read; generated code has to give them the `_mx_`
-prefix (section 7, Names). The pure-Python export would carry the same logic with attribute
-assignments in place of `memset`.
+prefix (section 7, Names). The sketches also write the instance as `self`, as today's export
+does; by decision 16 generated code names it `_self`. The pure-Python export would carry the
+same logic with attribute assignments in place of `memset`.
 
 Per-thread record and the errors, in `_mx_sys`:
 
@@ -702,10 +705,24 @@ modelx-cython treats every method whose name starts with `_mx_` as a system meth
 Cells.
 
 What the rule does not cover. Two names of today's generated code do not start with an
-underscore and are in the same method as the user's parameters (section 10.10): the argument
-`self` of every generated method, and the local variable `val` of the cache methods. A
-parameter named `self` gives a `SyntaxError` when the exported package is imported. One named
-`val` gives wrong values. What to do about the two is open (section 11).
+underscore and are in the same method as the user's parameters (section 10.10): the instance
+parameter `self` of every generated method, and the local variable `val` of the cache
+methods.
+
+- **`self`.** Decision 16: the instance parameter of the methods generated for a Space is
+  named `_self` (fumitoh/modelx#299). Today a parameter named `self` gives a `SyntaxError`
+  when the exported package is imported, and a local variable or a nested function's
+  parameter of that name hides the instance. With `_self` all of these work in a prototype.
+  So does a formula that reads `_self`, which is modelx's own name for the Space and fails
+  in the exported model today.
+  - It relies on decision 15. A parameter named `_self` exports correctly today and would be
+    the duplicate argument with this change alone.
+  - In the exporter the name is in the templates of `SpaceTranslator`, the strings that
+    build `self.<name>`, and two places of the formula transformer, which also has to leave
+    a `_self` written in a formula as it is. In modelx-cython it is one constant, `MX_SELF`.
+  - A formula that binds `_self` itself is not covered (section 11).
+- **`val`.** A parameter of that name gives wrong values (fumitoh/modelx#298). What to do is
+  open (section 11).
 
 The Tool API plan. Decision 9 of `devnotes/ToolAPIDesign.md` proposes a narrower form of
 this rule: for Space-formula parameters only, a warning in 0.34 and an error in 0.36, and no
@@ -1124,6 +1141,23 @@ the method binds itself were listed. The only ones without an underscore are `se
 `use_slots=False`, and the source that mx2cy compiles for `BasicTerm_SC`, in whose 47 formula
 methods mx2cy binds no name of its own either.
 
+The instance parameter named `_self` (decision 16). A prototype in a copy of the package,
+compared with today's export. fumitoh/modelx#299 has the full table.
+
+| Tried | Today | With `_self` |
+| --- | --- | --- |
+| A parameter named `self`, of a Cells or of a Space | `SyntaxError` at import | Right values |
+| A local variable or a nested function's parameter named `self` (fumitoh/modelx#271, case 2) | `AttributeError` | Right values |
+| A Reference or a Cells named `self` | Right values | Right values |
+| A formula that reads `_self` | `AttributeError` | Right values |
+| A local variable or a nested lambda's parameter named `_self` | Right values | `AttributeError` |
+| A parameter named `_self`, which decision 15 refuses | Right values | `SyntaxError` at import |
+| The export tests, 134 collected | 1 fails (it needs QuantLib) | The same 1, and 23 that compare generated text. Every test that compares values passes. |
+| `BasicTerm_SC` compiled, with `MX_SELF` of modelx-cython set to `_self`: `pv_net_cf` of 500 model points | | Bit-identical to today's compiled package |
+
+No formula of lifelib 0.17.5 (12,218 in 97 model folders) or of the sample models in
+`modelx/tests` (237) uses `self` or `_self` in any way.
+
 A mistyped setting, `Space._mx_max_cahce = 1000`: `AttributeError` in the default export,
 accepted silently with `use_slots=False`.
 
@@ -1143,14 +1177,16 @@ Open:
   model defines is exported under one of the first four (sections 7 and 10.10). Whether a
   setting is an attribute to assign or a method to call is part of this: a mistyped
   attribute is accepted silently in a `use_slots=False` export, and a method raises in both.
-- The two generated names that do not start with an underscore, `self` and `val`, which
-  decision 15 does not cover (section 7). Proposed for `self`: the check in modelx refuses a
-  parameter of that name too, since the package exported from such a model cannot be
-  imported today and the exporter is to have no check of its own. Proposed for `val`: the
-  local variable gets the prefix. That changes every cache method of the default output, so
-  it fits best in the step that regenerates the golden files anyway (step 3 of section 12),
-  unless the wrong values of section 10.10 are fixed earlier on their own
-  (fumitoh/modelx#298).
+- The local variable `val` of the cache methods (fumitoh/modelx#298, section 7). Proposed:
+  it gets the prefix. That changes every cache method of the default output, so it fits best
+  with decision 16, which changes the text of every generated method anyway (step 2 of
+  section 12), unless the wrong values are fixed earlier on their own.
+- A formula that binds `_self` itself, by a local variable or by a nested function's
+  parameter. With decision 16 it hides the instance, as `self` does today, and two such
+  formulas that export correctly today fail (section 10.10). Decision 15 does not reach it,
+  because it is not a parameter of a Cells or of a Space. Three ways: leave it and document
+  it, since `_self` is modelx's own name; modelx refuses a formula that binds `_self`; or the
+  transformer uses another name for the instance in such a method.
 - A Reference of the model whose name starts with an underscore. It is the one name of that
   kind that modelx still accepts (section 10.10). It cannot be assigned over a generated
   name, because the exporter leaves it out. But a formula that reads it gets `AttributeError`
@@ -1183,9 +1219,13 @@ Not tested:
    a Cells that starts with an underscore is refused where the formula is set. The check,
    its tests, the tests it changes, the documentation and the release note (section 7). It
    touches neither the exporter nor modelx-cython, and it merges before the Tool API plan.
-   The names that steps 3 to 5 generate rely on it.
-2. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
-3. The cap for a single Space in the exporter and in modelx-cython: clearing, the capped
+   Step 2 and the names that steps 4 to 6 generate rely on it.
+2. The instance parameter `_self` (decision 16, fumitoh/modelx#299), with the prefix for
+   `val` (fumitoh/modelx#298) if that is not fixed earlier. Both change the text of every
+   generated Space class, so the golden files are regenerated once and modelx-cython changes
+   in step. The cap code of steps 4 to 6 is then written with `_self` from the start.
+3. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
+4. The cap for a single Space in the exporter and in modelx-cython: clearing, the capped
    `__call__`, the per-thread record, the ordering check, the generated handle.
-4. Child Spaces: steps 1 and 2 of 5.9, and the handle over the child Spaces.
-5. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps, and the handle over them.
+5. Child Spaces: steps 1 and 2 of 5.9, and the handle over the child Spaces.
+6. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps, and the handle over them.
