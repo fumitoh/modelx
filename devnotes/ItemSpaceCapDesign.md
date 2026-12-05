@@ -1184,6 +1184,70 @@ use a local variable named `val`. A Cells with a parameter of that name stores e
 under the wrong key. For `lambda val: 2 * val` asked for 1, 2, 4, modelx returns 2, 4, 8 and
 both the exported and the compiled model return 2, 2, 8. Filed as fumitoh/modelx#298.
 
+### 10.11 `del Space[args]` on a capped Space
+
+How `del` is used today:
+
+- modelx 0.26.0 added `del Space[args]` to the exported model, "for freeing up the memory
+  space used for the ItemSpace" (its release notes).
+- lifelib 0.17.5 has 26 statements that delete an ItemSpace of `Projection`: 12 in the run
+  scripts `uslib/products/*/run_sec.py`, whose `release()` drops each point's ItemSpace once
+  it has been read, and 14 in `uslib/tests`. All are of the form "ask for the ItemSpace, use
+  it, `del` it".
+- With cap `None` on the compiled prototype: `del` of an ItemSpace that is not there raises
+  `KeyError`, and asking again after a `del` creates and calculates it again.
+
+What the prototype of section 6 does with it. It still has today's method,
+`del self._mx_itemspaces[item]`. A capped Space keeps nothing there, so `del Projection[1]`
+raises `KeyError` for an ItemSpace that the thread holds.
+
+A prototype of the proposal of section 11, on the compiled `BasicTerm_SC`. The record of a
+thread keeps the ItemSpaces it holds in creation order, as a list linked through them, and the
+objects that hold no ItemSpace in a free list.
+
+| Tried | Result |
+| --- | --- |
+| Cap 3: ask for 1, 2, 3, then `del` 2, then ask for 4, 5 and 6 | Held: `[1, 3]`, then `[1, 3, 4]`, `[3, 4, 5]`, `[4, 5, 6]`. 3 objects throughout. The values equal the uncapped ones. |
+| A handle kept from before the `del` | `DiscardedError` |
+| Asking again for the deleted ItemSpace | `DiscardedError` with the ordering check on. With it off, calculated again, right value. |
+| `del` of a key the thread does not hold, and of one the cap has discarded | `KeyError` for both |
+| `del` of an ItemSpace marked as in use | `ReentrantError` |
+| Another thread deletes a key that the first thread holds | `KeyError`. It then creates and deletes its own, and the first thread's ItemSpace is untouched. |
+| "Ask, use, `del`" for 40 points under a cap of 1000, in a thread of its own | 1 object allocated |
+| 30,000 random steps of asking, `del` and discarding everything, with caps from 1 to 40, the ordering check on and off | After every step the keys held, their order, the number of objects, the values and the handles agree with a plain specification of "the `K` most recently created that still exist". |
+
+Time per point, in µs, best and median of 21 rounds on one CPU. The medians are far from the
+best times here, so only differences of more than about 10 µs mean anything.
+
+| | Best | Median |
+| --- | ---: | ---: |
+| Cap `None`, `del` after each point (today) | 65.4 | 98.3 |
+| Cap 1, no `del` | 55.3 | 84.3 |
+| Cap 1, `del` after each point | 56.8 | 85.0 |
+| Cap 1000, no `del` | 72.9 | 96.9 |
+| Cap 1000, `del` after each point | 59.9 | 88.1 |
+| Cap 1, no `del`, with the ring of section 6 in place of the linked list | 58.6 | 85.8 |
+| Cap 1000, no `del`, with the ring | 82.4 | 102.2 |
+
+So `del` under a cap costs nothing that can be measured, the linked list is no slower than the
+ring, and with `del` after each point a cap of 1000 runs like a cap of 1, because the freed
+object is reused at once.
+
+What the prototype showed about the sketch of section 6:
+
+- **The ring is not enough.** A `del` takes an ItemSpace out of the middle of the creation
+  order. With the ring, the object that is reused for a newer ItemSpace keeps its old place
+  and is discarded too early: a simulation of the ring with a free list, for the first row
+  of the table above, ends with `[3, 5, 6]` held in place of `[4, 5, 6]`. The order needs
+  removal from the middle, which the linked list gives.
+- **The ordering check needs "not above", not "below".** The sketch tests `idx < st.high`.
+  After `del` of the highest key, that key is not held and equals the highest, and the sketch
+  would create it again. Section 5.1 already says "not above".
+- **The cap has to be tested first.** The first build took a free object before it compared
+  the number held with the cap. After the cap was lowered from 3 to 2 during a run, a thread
+  then held 3. With the test "held is not below the cap, so the oldest goes" first, it holds
+  2. Lowering the cap below the number already held is not handled.
+
 ## 11. Open questions and what was not tested
 
 Open:
@@ -1210,7 +1274,27 @@ Open:
 - Whether the ordering check is on by default for a capped Space. The maintainer asked for the
   error, which suggests yes, with a per-Space switch.
 - Whether "least recently used" is ever needed in place of "oldest created".
-- What `del Space[args]` means for a capped Space.
+- What `del Space[args]` means for a capped Space. Proposed: it discards that ItemSpace now,
+  in the set of the calling thread (section 10.11).
+  - **Held by the thread.** Its values are cleared at once, the handles issued for it go
+    stale, and its place is free. The object is kept and is the first to be reused, so "ask,
+    use, `del`" runs on one object whatever the cap.
+  - **Not held by the thread.** `KeyError`, as today, whether it was never created, was
+    discarded, or is held by another thread.
+  - **In use.** The error of section 5.4.
+  - **Asking for it again** is asking for a discarded ItemSpace (section 5.3): an error with
+    the ordering check on, a new calculation with it off.
+  - **The others keep their order.** The next to go is still the oldest created.
+  - **With child Spaces or nested ItemSpaces.** The tree is cleared and the nested
+    ItemSpaces are discarded at once (step 1 of section 5.9 and step 3 of section 5.10). Not
+    prototyped.
+  - **Cap `None`.** As today.
+
+  The alternatives are worse. Refusing `del` breaks the scripts that use it as soon as a cap
+  is set. Doing nothing leaves the values and the handles alive, so a script that deletes in
+  order to calculate again gets the old values.
+- What changing the cap does while ItemSpaces are held, in particular lowering it (section
+  10.11).
 
 Not tested:
 
