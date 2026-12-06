@@ -157,6 +157,15 @@ class ReferenceProxy:
 
     __slots__ = ("_impl",)
 
+    _refmodes = ("auto", "absolute", "relative")
+    """The reference modes, as :meth:`~modelx.core.space.UserSpace.set_ref`
+    takes them and :attr:`~ReferenceProxy.refmode` gives them.
+
+    ``set_ref`` raises :obj:`ValueError` for a mode not in it.
+
+    .. versionadded:: 0.34.0
+    """
+
     def __new__(cls, impl=None):
         """Make a :class:`DynamicReferenceProxy` for a dynamic Reference.
 
