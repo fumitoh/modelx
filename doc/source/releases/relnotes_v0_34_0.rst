@@ -135,6 +135,44 @@ Backward Incompatible Changes
   :obj:`False`, while ``((1, 1), (1, 1)) in g.items()`` is :obj:`True`
   as before.
 
+* :meth:`UserSpace.set_ref <modelx.core.space.UserSpace.set_ref>`,
+  :meth:`~modelx.core.space.UserSpace.absref` and
+  :meth:`~modelx.core.space.UserSpace.relref` raise
+  :obj:`AttributeError` for the name of a Cells of the Space, defined or
+  inherited, as ``'a' is already defined as a Cells``, and for the name
+  of a child Space, as ``'Child' is already defined as a Space``,
+  as the docstring of ``set_ref`` says, and change nothing.
+  Before, the name of a Cells with no parameters set the input of the
+  Cells and made no Reference, the name of a Cells with parameters
+  raised :obj:`AttributeError` with another message, and the name of a
+  child Space raised :obj:`ValueError` with no message.
+  Assigning to the attribute, ``space.a = 3``, still sets the input of
+  the Cells ``a``.
+  :func:`~modelx.read_model` does not make this check, so a model
+  that 0.33 saved with a Reference and a Cells of one name still reads,
+  as on 0.33.
+
+* :meth:`Model.new_space <modelx.core.model.Model.new_space>`
+  raises :obj:`ValueError` for the name of a Macro of the Model, as it
+  does for the name of a Space or a global Reference, and so do
+  :meth:`UserSpace.rename <modelx.core.space.UserSpace.rename>`
+  and :meth:`UserSpace.copy <modelx.core.space.UserSpace.copy>`
+  for a Space of the Model.
+  Before, the Space was made and hid the Macro: ``model.mac`` gave the
+  Space. ``new_space()`` without a name skips a Macro's name, so with a
+  Macro named ``Space1`` it makes ``Space2``, where it made ``Space1``.
+  A child Space of a Space can still have a Macro's name.
+  No saved model can hold both: modelx 0.33 wrote such a model,
+  but :func:`~modelx.read_model` raised
+  ``ValueError: Name 'mac' already used`` for the file it wrote,
+  on 0.33 too, and serializer version 6 leaves the Macros out.
+
+* Assigning to a read-only property of a Model or a UserSpace, such as
+  ``space.name = 'x'`` or ``space.bases = other``, raises
+  :obj:`AttributeError`, as ``name is read-only``, where it raised
+  :obj:`TypeError` (``'NoneType' object is not callable``).
+  That covers 23 properties of UserSpace and 16 of Model.
+
 
 Bug Fixes
 ============
