@@ -1339,6 +1339,35 @@ What the prototype showed about the earlier sketch of section 6, which is correc
   then held 3. With the test "held is not below the cap, so the oldest goes" first, it holds
   2. Lowering the cap below the number already held is not handled.
 
+### 10.12 Changing the cap during a run
+
+A prototype of the proposal of section 11, added to the one of section 10.11: the record of a
+thread has one more field, the cap it last applied.
+
+| Tried | Result |
+| --- | --- |
+| Cap 5 with 1 to 5 held, then cap 2 | Nothing changes until the thread's next request. Then 4 and 5 are held, in 2 objects, with nothing calculated again. Asking for 3 raises `Projection[3] is discarded`, and so does a handle taken for 3 before. A handle taken for 5 before still works. |
+| The 3 objects that were dropped | Alive while the script keeps the handles it took for them, freed once it drops those. |
+| Cap 5, everything discarded (5 free objects), then cap 1 | After the next request: 1 object, none free |
+| Cap 1 raised to 4, then 2 to 6 asked for | 3, 4, 5, 6 held, in 4 objects |
+| Cap set to `None`, an ItemSpace created, cap 4 again | Under `None` it is created as today. The thread's set is untouched and is found again under cap 4, with nothing calculated again. Under `None` again, the ItemSpace created before is still there. |
+| A second thread holds 4; the first thread sets the cap to 2 | The second thread still holds 4 until its own next request, and 2 after it |
+| The cap is lowered while the oldest ItemSpace is marked as in use | The next request raises `ReentrantError` and discards nothing. The request after the ItemSpace is free applies the cap. |
+| `del` of an ItemSpace that the lowered cap discards | `KeyError`: the cap is applied first |
+| 30,000 random steps of asking, `del`, discarding everything and changing the cap between 1 and 8 (raised 2,045 times, lowered 2,085 times) | After every request the keys held, their order and the number of objects agree with a specification in which a thread applies a changed cap at its next request. No more is held, and no more objects exist, than the cap. |
+
+The cost of the comparison, best and median of 21 rounds on one CPU:
+
+| | Without it | With it |
+| --- | ---: | ---: |
+| `Projection[i]` for one that is held, ns | 66.1 / 70.1 | 66.5 / 70.0 |
+| Cap 1, µs per point | 56.0 / 58.0 | 55.5 / 58.3 |
+| Cap 1000, µs per point | 73.0 / 76.2 | 74.0 / 75.2 |
+
+What does not work without it. With the `__call__` of section 6 as it is, a thread that holds
+5 when the cap goes down to 2 keeps holding 5, because each new ItemSpace discards one and
+adds one. After 6, 7 and 8 were asked for it held 4, 5, 6, 7, 8.
+
 ## 11. Open questions and what was not tested
 
 Open:
@@ -1365,8 +1394,21 @@ Open:
 - Whether the ordering check is on by default for a capped Space. The maintainer asked for the
   error, which suggests yes, with a per-Space switch.
 - Whether "least recently used" is ever needed in place of "oldest created".
-- What changing the cap does while ItemSpaces are held, in particular lowering it (section
-  10.11).
+- What changing the cap does while ItemSpaces are held. Proposed: each thread applies a
+  changed cap at its next use of the Space, `Space[args]` or `del Space[args]` (section
+  10.12).
+  - **Raised.** Nothing is discarded. The thread can hold more from then on.
+  - **Lowered.** The thread discards the oldest created until it holds no more than the new
+    cap, and drops the objects beyond it. The ones that stay are untouched.
+  - **Between `None` and a number.** Nothing moves and nothing is dropped. The dictionary of
+    the Space, which `None` uses, and the sets of the threads, which a number uses, each keep
+    what they have and show it again when the cap comes back.
+  - **How.** The record of a thread remembers the cap it last applied. One comparison at
+    the top of the capped `__call__` and `__delitem__` finds a change, and a short routine
+    does the rest. The setting stays a plain attribute, and the path of cap `None` is not
+    touched.
+- Where the cap of a nested Space is read from: its own object inside each outer ItemSpace,
+  or the Space it was copied from. The logic prototype kept the cap per Space class.
 - `del` of a nested ItemSpace whose Space has no cap. Today its object is dropped. Decision
   12 keeps the objects of such a Space for the next outer point, so the object could be kept
   here too.
