@@ -1341,8 +1341,9 @@ What the prototype showed about the earlier sketch of section 6, which is correc
 
 ### 10.12 Changing the cap during a run
 
-A prototype of the proposal of section 11, added to the one of section 10.11: the record of a
-thread has one more field, the cap it last applied.
+Two prototypes of the designs of section 11, each added to the one of section 10.11.
+
+"Applied at the next use": the record of a thread has one more field, the cap it last applied.
 
 | Tried | Result |
 | --- | --- |
@@ -1364,9 +1365,16 @@ The cost of the comparison, best and median of 21 rounds on one CPU:
 | Cap 1, µs per point | 56.0 / 58.0 | 55.5 / 58.3 |
 | Cap 1000, µs per point | 73.0 / 76.2 | 74.0 / 75.2 |
 
-What does not work without it. With the `__call__` of section 6 as it is, a thread that holds
-5 when the cap goes down to 2 keeps holding 5, because each new ItemSpace discards one and
-adds one. After 6, 7 and 8 were asked for it held 4, 5, 6, 7, 8.
+"Not applied to what a thread already holds": the `__call__` of section 6 as it is, and one
+line in the discard-everything action that drops the objects beyond the cap.
+
+| Tried | Result |
+| --- | --- |
+| Cap 5 with 1 to 5 held, then cap 2, then 6, 7 and 8 asked for | 4, 5, 6, 7, 8 held, in 5 objects: each new ItemSpace replaces the oldest |
+| Then everything discarded, and 9, 10 and 11 asked for | 10 and 11 held. 5 objects without the line, 2 with it. |
+| Cap 2 raised to 4, then 12, 13 and 14 asked for | 11, 12, 13, 14 held |
+| Cap set to `None`, an ItemSpace created, cap 4 again, `None` again | As in the table above: the thread's set and the dictionary each keep what they have |
+| 30,000 random steps of asking, `del`, discarding everything and changing the cap between 1 and 8 | After every step the keys held, their order and the number of objects agree with a specification of this design. Every value is right. A thread never has more objects than the highest cap since it last discarded everything. It held more than the cap of the moment at 10 to 14 percent of the steps, by up to 7. |
 
 ## 11. Open questions and what was not tested
 
@@ -1394,19 +1402,26 @@ Open:
 - Whether the ordering check is on by default for a capped Space. The maintainer asked for the
   error, which suggests yes, with a per-Space switch.
 - Whether "least recently used" is ever needed in place of "oldest created".
-- What changing the cap does while ItemSpaces are held. Proposed: each thread applies a
-  changed cap at its next use of the Space, `Space[args]` or `del Space[args]` (section
-  10.12).
-  - **Raised.** Nothing is discarded. The thread can hold more from then on.
-  - **Lowered.** The thread discards the oldest created until it holds no more than the new
-    cap, and drops the objects beyond it. The ones that stay are untouched.
-  - **Between `None` and a number.** Nothing moves and nothing is dropped. The dictionary of
-    the Space, which `None` uses, and the sets of the threads, which a number uses, each keep
-    what they have and show it again when the cap comes back.
-  - **How.** The record of a thread remembers the cap it last applied. One comparison at
-    the top of the capped `__call__` and `__delitem__` finds a change, and a short routine
-    does the rest. The setting stays a plain attribute, and the path of cap `None` is not
-    touched.
+- What changing the cap does while ItemSpaces are held. Two designs were prototyped (section
+  10.12). In both, a raised cap lets a thread hold more at once, and nothing moves or is
+  dropped between `None` and a number: the dictionary of the Space, which `None` uses, and
+  the sets of the threads, which a number uses, each keep what they have.
+  - **The simplest to implement: the cap is not applied to what a thread already holds.** A
+    lowered cap takes nothing away. Each new ItemSpace replaces the oldest, so the number
+    held stays where it was until the thread discards everything; from then on it holds no
+    more than the new cap. This needs no code: it is what the `__call__` of section 6 does.
+    One line in the discard-everything action makes it also drop the objects beyond the cap,
+    so that "lower the cap, then discard everything" gives the memory back.
+  - **Applied at the next use.** Each thread applies a changed cap at its next
+    `Space[args]` or `del Space[args]`: it discards the oldest created until it holds no
+    more than the new cap, and drops the objects beyond it. This needs a field in the
+    record of a thread for the cap it last applied, one comparison in `__call__` and in
+    `__delitem__`, and a routine of about a dozen lines, which for an ItemSpace with child
+    Spaces or nested ItemSpaces has to discard a whole tree, as `del` does.
+
+  The two differ only in when a lowered cap takes effect. With the first, a thread holds
+  more than the cap says between the lowering and its next discard-everything, and nothing
+  reports it.
 - Where the cap of a nested Space is read from: its own object inside each outer ItemSpace,
   or the Space it was copied from. The logic prototype kept the cap per Space class.
 - `del` of a nested ItemSpace whose Space has no cap. Today its object is dropped. Decision
