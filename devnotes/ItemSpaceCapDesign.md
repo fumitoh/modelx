@@ -1403,6 +1403,29 @@ Its cost, best and median of 15 rounds on one CPU:
 | Cap 1000, µs per point | 73.5 / 78.1 | 72.7 / 76.2 |
 | Discarding everything with 1,000 held, µs | 75.9 / 130.7 | 155.2 / 214.5, with the handles made stale |
 
+"The cap cannot be changed while the Space has ItemSpaces": the same method, which raises in
+place of discarding. Nothing else is added: `__call__` and `__delitem__` are the same text as
+in the prototype of section 10.11.
+
+| Tried | Result |
+| --- | --- |
+| The cap set before anything exists | Set |
+| The cap lowered or raised while the thread holds 5 | `CapChangeError`, and nothing is changed |
+| The cap set to the value it has | Nothing happens |
+| Everything discarded, then the cap set from 5 to 2 | Set. 2 objects kept. A handle taken before the discard raises `DiscardedError`. |
+| The cap set to `None` after everything was discarded | Set. No objects kept. |
+| A cap set while an ItemSpace created without a cap exists | `CapChangeError`. After discard-everything, which empties the dictionary when there is no cap, it is set. |
+| A second thread holds 4, the first thread holds none and sets the cap from 4 to 2 | Set: the method cannot see the second thread's ItemSpaces. The second thread then held 4 under the cap of 2, and after asking for two more still 4. After it discarded everything itself it held 2, with its 4 objects still allocated. |
+| 30,000 random steps of asking, `del`, discarding everything and setting the cap between 1 and 8 (changed about 2,850 times, refused about 1,380 times) | After every step the outcome, the keys held, their order and the number of objects agree with a specification of this design. |
+
+Lines added to the prototype of section 10.11 by each design, the declarations included, and
+not counting the 6 lines of the two changes to discard-everything that both have:
+
+| | Lines | `__call__` and `__delitem__` |
+| --- | ---: | --- |
+| Changing the cap discards everything | 34 | A comparison is added to each |
+| The cap cannot be changed while ItemSpaces exist | 23 | Unchanged |
+
 ## 11. Open questions and what was not tested
 
 Open:
@@ -1429,8 +1452,18 @@ Open:
 - Whether the ordering check is on by default for a capped Space. The maintainer asked for the
   error, which suggests yes, with a per-Space switch.
 - Whether "least recently used" is ever needed in place of "oldest created".
-- What changing the cap does while ItemSpaces are held. Three designs were prototyped
+- What changing the cap does while ItemSpaces are held. Four designs were prototyped
   (section 10.12).
+  - **The cap cannot be changed while the Space has ItemSpaces** (the maintainer's second
+    proposal, on the ground that a change of cap is rare). The cap is set through a method.
+    It raises if the calling thread holds ItemSpaces of the Space or if any were created
+    without a cap; the script discards everything first. When it is allowed, it keeps no
+    more objects than the new cap. The discard-everything action also has to work without a
+    cap, where it empties the dictionary of the Space. `__call__` and `__delitem__` stay
+    exactly as in section 6: no counter and no comparison. In the prototypes this design is
+    23 lines against 34 for the next one. Its limit: the method cannot see what other
+    threads hold. A thread that still holds ItemSpaces when another thread changes the cap
+    keeps them, more than a lowered cap allows, until it discards everything itself.
   - **Changing the cap discards every ItemSpace of the Space** (the maintainer's proposal).
     The cap is set through a method. It discards at once what the calling thread holds and
     what was created without a cap, makes the handles issued for them stale, restarts the
