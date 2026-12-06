@@ -10,7 +10,9 @@ release are listed; a later release that freezes more members adds them
 here and to the page.  The members that 0.34 adds (the design's section
 3.1) are listed under their own ID as they land: T3's
 ``ReferenceProxy._is_derived()``, on both proxy classes, and T7's
-``BaseNode._get_repr()``, on both node classes.
+``BaseNode._get_repr()``, on both node classes.  T5 defines ``_idstr``,
+``_get_repr`` and ``_is_valid`` on ReferenceProxy, which a proxy answered
+by forwarding on 0.33, so they are listed in S1 as class members.
 
 For each frozen member, on each class of object that a tool holds and
 that has the member, the golden records its kind (``property``,
@@ -163,7 +165,9 @@ FROZEN = [
     # S1 identity and addressing
     ("S1", INTERFACES, ("_idstr", "_idtuple", "_evalrepr", "_get_repr",
                         "_name", "_parent", "_get_object", "_is_valid")),
-    ("S1", PROXIES, ("_evalrepr",)),
+    # Forwarded to Interface on 0.33, defined on ReferenceProxy from 0.34
+    # (T5): the bridge reads _idstr and _get_repr on every Reference.
+    ("S1", PROXIES, ("_evalrepr", "_idstr", "_get_repr", "_is_valid")),
     ("S1", ("Model",), ("_get_from_name",)),
     ("S1", SPACES, ("_named_itemspaces",)),
     # New in 0.34 (T7): the display string of a node, defined on BaseNode.
@@ -194,7 +198,7 @@ FROZEN = [
 FORWARDED = [
     ("S1", ("_name", "_parent")),
     ("S3", ("name", "fullname", "parent", "model", "doc", "allow_none",
-            "_idtuple", "_idstr", "_get_repr", "_is_valid")),
+            "_idtuple")),
 ]
 
 # The classes of modelx.core.errors that toolapi.rst lists ("Errors and
