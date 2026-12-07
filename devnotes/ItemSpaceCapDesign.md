@@ -132,6 +132,8 @@ The maintainer chose or agreed to every one of these in the session.
 | 17 | A formula that binds `_self` | modelx refuses it where the formula is set. An edge case, so its priority is low (section 7, fumitoh/modelx#300). |
 | 18 | `del Space[args]` on a capped Space | It discards that ItemSpace now, in the set of the calling thread. Its object is kept and is the first to be reused (section 5.11). |
 | 19 | Changing the cap | It discards every ItemSpace of the Space. The cap is set through a method. What the calling thread holds and what was created without a cap goes at once; every other thread discards what it holds at its next use of the Space (section 5.12). |
+| 20 | When a thread looks for a change of cap | Before it chooses between the dictionary of the Space and its own set, if the Space has ever had a cap. So every thread discards at its next use whatever the new cap is, `None` included (section 5.12). |
+| 21 | Discarding everything: an ItemSpace in use, and the handles | The action raises the error of section 5.4 when an ItemSpace of the thread is in use, and discards nothing. The handles issued for what it discards go stale at once. The action and a change of cap are then one routine (section 5.8). |
 
 ## 5. Semantics
 
@@ -311,7 +313,9 @@ def total_cf_chunked():               # adds the chunks in order, on one thread
 - **A capped Space cannot be a locked Space.** Its ItemSpaces are private to a thread.
 - **Create shared state before the threads start.** The per-thread store of a capped Space and
   the dict caches of a Space written by several threads were created up front in the tests;
-  generated code should create them in `__init__`, not on first use.
+  generated code should not create them at the first use by a formula. The dict caches
+  belong in `__init__`. The per-thread store is made by the method that sets the cap, the
+  first time a cap is set (section 6), so a Space that never had a cap has none.
 - **Totals do not depend on the number of threads**, because the chunks are added in chunk
   order. All thread runs gave bit-identical totals.
 - **A change of cap reaches every thread.** The thread that makes it discards at once, the
@@ -349,6 +353,20 @@ restarts the ordering check. The driving script calls it where it knows a chunk 
 It is cheap, because the ItemSpaces are cleared when they are reused, not at once. It is also
 what reuse does to nested ItemSpaces (section 5.10), and what a change of cap does in every
 thread (section 5.12).
+
+Decision 21:
+
+- **In use.** If an ItemSpace of the thread is being calculated, the action raises the error
+  of section 5.4 and discards nothing.
+- **Handles.** The handles issued for the discarded ItemSpaces go stale at once, although
+  the values are cleared only on reuse. Otherwise a handle taken before the discard would
+  keep working until its object is reused, and for good if the object was dropped.
+
+With both, the action and a change of cap are one routine. Making the handles stale is one
+step per ItemSpace: discarding 1,000 took 155 µs, against 76 µs without it (section 10.12).
+
+For a Space that never had a cap the action does nothing. Whether it should empty the
+dictionary of the Space is open (section 11).
 
 It is deliberately not the rule for what happens when the cap is reached; see section 9.
 
@@ -521,9 +539,10 @@ Space.
 - **ItemSpaces created without a cap.** The dictionary of the Space is emptied at once,
   whichever thread created them.
 - **Other threads.** Each discards what it holds, in the same way, at its next
-  `Space[args]` or `del Space[args]`. It finds the change by comparing a counter that the
-  Space keeps with the value it saw last. Until then its ItemSpaces stay in memory and its
-  handles work.
+  `Space[args]` or `del Space[args]`, whatever the new cap is. It finds the change by
+  comparing a counter that the Space keeps with the value it saw last. It does so before it
+  chooses between the dictionary of the Space and its own set (decision 20), so a cap set
+  to `None` reaches it too. Until then its ItemSpaces stay in memory and its handles work.
 - **In use.** An ItemSpace that is being calculated is not discarded (section 5.4). The
   method raises that error and changes nothing. A thread that finds the change while it is
   using one of its ItemSpaces raises it at that request and discards nothing; its first
@@ -534,9 +553,9 @@ Space.
   middle of a request when the cap changes finishes that request under the old setting. An
   ItemSpace that it was creating without a cap is then left in the dictionary of the Space
   until the next change of cap (section 10.12).
-- **A cap set to `None`.** As prototyped, another thread that still holds ItemSpaces then
-  keeps them, unused, until a cap is set again or the thread ends. Section 11 has a
-  proposal that closes this.
+- **What the comparison costs.** About 3 ns at a request for a Space with a cap. A Space
+  whose cap was removed still makes it, and looks up the thread's set to do so: 36 ns at a
+  request. A Space that never had a cap makes none (section 10.12).
 - **With child Spaces or nested ItemSpaces.** Each tree is discarded as in sections 5.9 and
   5.10. Not prototyped. Where the cap and the counter of a nested Space live is open
   (section 11).
@@ -581,6 +600,7 @@ class _TState:                  # what one thread holds for one capped Space
     last: object                # the newest
     free: list                  # objects that hold no ItemSpace: used before one is created
     high: cython.longlong       # highest key asked for
+    epoch: cython.longlong      # the count of changes of cap that the thread saw last
 
 def unlink(st, w):              # take w out of the creation order
     o, n = w._mx_older, w._mx_newer
@@ -595,6 +615,16 @@ def link_last(st, w):           # w is the newest
     if st.last is None: st.first = w
     else:               st.last._mx_newer = w
     st.last = w
+
+def _mx_state(self):            # a method of the Space: the calling thread's record
+    tls = self._mx_tls
+    if tls is None:             # the per-thread store, made when a cap is first set
+        tls = self._mx_tls = threading.local()
+    try:
+        return tls.st
+    except AttributeError:      # the thread's first use of the Space
+        st = tls.st = _TState()
+        return st
 ```
 
 Clearing, generated per Space class from its cache variables:
@@ -611,25 +641,32 @@ def _mx_clear(self):
     self._v_cashflows = None                            # cached Python objects are dropped
 ```
 
-The capped `__call__` of `Projection`, `del` and discarding everything, as in the prototype
-of section 10.11. `Projection` has one integer parameter, so the ordering check is a single
-comparison; section 5.3 gives the form for several parameters. The measurements of sections
-10.1 to 10.9 were made with an earlier form, in which the record kept the objects in a ring.
-That form cannot take an ItemSpace out of the middle of the order, which `del` needs, and it
-is no faster (section 10.11). It also had two "discard all" variants for the comparison in
-section 10.5.
+The capped `__call__` of `Projection`, `del`, discarding everything and the method that sets
+the cap, as in the last prototype of section 10.12 (decisions 18 to 21). `Projection` has
+one integer parameter, so the ordering check is a single comparison; section 5.3 gives the
+form for several parameters. The Space counts the changes of its cap in `_mx_epoch`.
+
+The measurements of sections 10.1 to 10.9 were made with an earlier form, in which the
+record kept the objects in a ring. That form cannot take an ItemSpace out of the middle of
+the order, which `del` needs, and it is no faster (section 10.11). It also had two "discard
+all" variants for the comparison in section 10.5.
 
 ```python
 def __call__(self, idx: cython.longlong):
     w: _c_Projection
-    K: cython.longlong = self._mx_max_cache
+    st: _TState = None
+    K: cython.longlong = 0
+    if self._mx_tls is not None:                        # the Space has, or has had, a cap
+        st = self._mx_state()                           # the calling thread's record
+        if st.epoch != self._mx_epoch:                  # the cap was changed by another thread
+            self._mx_catch_up(st)
+        K = self._mx_max_cache
     if K <= 0:                                          # no cap: today's code
         if idx in self._mx_itemspaces:
             return self._mx_itemspaces[idx]
         root = self._mx_new_item(idx)                   # today's creation code, as a method
         self._mx_itemspaces[idx] = root
         return root
-    st: _TState = self._mx_state()                      # the calling thread's record
     found = st.cache.get(idx)
     if found is not None:
         w = found
@@ -661,10 +698,16 @@ def __call__(self, idx: cython.longlong):
     return h
 
 def __delitem__(self, item):
-    if self._mx_max_cache <= 0:                         # no cap: today's code
+    st: _TState = None
+    K: cython.longlong = 0
+    if self._mx_tls is not None:                        # as in __call__
+        st = self._mx_state()
+        if st.epoch != self._mx_epoch:
+            self._mx_catch_up(st)
+        K = self._mx_max_cache
+    if K <= 0:                                          # no cap: today's code
         del self._mx_itemspaces[item]
         return
-    st: _TState = self._mx_state()
     found = st.cache.get(item)
     if found is None:
         raise KeyError(item)                            # not held by this thread
@@ -677,27 +720,23 @@ def __delitem__(self, item):
     w._mx_clear()                                       # its values go now, its handles are stale
     st.free.append(w)                                   # the first to be reused
 
-def _mx_discard_all(self):
+def _mx_discard_all(self):                              # the action of section 5.8
+    if self._mx_tls is None:
+        return                                          # never had a cap: no thread holds anything
     st: _TState = self._mx_state()
+    for w in st.cache.values():
+        if w._mx_busy:                                  # in use: nothing is discarded
+            raise ReentrantError(
+                "Projection[%d] would be discarded while it is being calculated" % w.idx)
     for w in st.cache.values():                         # cleared when they are reused, not now
+        w._mx_gen += 1                                  # but their handles are stale at once
+        w._mx_handle = None
         w._mx_older = w._mx_newer = None
         st.free.append(w)
     st.cache.clear()
     st.first = st.last = None
     st.high = -1                                        # the ordering check starts again
-```
 
-Two points of order in `__call__`. The cap is tested before the free objects are looked at.
-That mattered while a lowered cap left the free objects of a thread in place; with decision
-19 a thread never has more objects than the cap, and either order gives the same result.
-And the ordering check raises for a key equal to the highest one, which is what a key is
-after its own `del`.
-
-Changing the cap (decision 19), as in the prototype of section 10.12. The Space counts the
-changes of its cap in `_mx_epoch`, and the record of a thread has a field `epoch` for the
-count it saw last.
-
-```python
 def _mx_set_max_cache(self, cap):                       # the method that sets the cap
     if cap is None:
         K = 0
@@ -715,41 +754,29 @@ def _mx_set_max_cache(self, cap):                       # the method that sets t
     st.epoch = self._mx_epoch
     del st.free[K:]                                     # no more objects than the cap
 
-# in __call__ and in __delitem__, after  st = self._mx_state();  K is the cap
-    if st.epoch != self._mx_epoch:                      # the cap was changed by another thread
-        self._mx_discard_all()
-        st.epoch = self._mx_epoch
-        del st.free[K:]
+def _mx_catch_up(self, st):                             # the cap was changed by another thread
+    self._mx_discard_all()                              # raises if one of this thread's is in use
+    st.epoch = self._mx_epoch
+    del st.free[self._mx_max_cache:]
 ```
 
-For a change of cap the discard has two steps more than in the listing above:
+Points of order:
 
-```python
-def _mx_discard_all(self):
-    st: _TState = self._mx_state()
-    for w in st.cache.values():
-        if w._mx_busy:                                  # in use: nothing is discarded
-            raise ReentrantError(
-                "Projection[%d] would be discarded while it is being calculated" % w.idx)
-    for w in st.cache.values():                         # cleared when they are reused, not now
-        w._mx_gen += 1                                  # but their handles are stale at once
-        w._mx_handle = None
-        w._mx_older = w._mx_newer = None
-        st.free.append(w)
-    st.cache.clear()
-    st.first = st.last = None
-    st.high = -1
-```
-
-Whether the action that the driving script calls has these two steps as well is open
-(section 11). The stored cap is for the script to read, not to assign: a direct assignment
-would skip the discard.
-
-The method writes the cap before the counter. The `__call__` of the prototype reads the cap
-first and compares the counter after. A thread that is in the middle of a request when the
-cap changes can therefore apply the change with the cap it read before, and keep free
-objects up to that cap (by reasoning; not seen in the tests). The variant of section 10.12
-compares first and reads the cap after.
+- **The comparison comes before the choice of path** (decision 20). A Space that never had
+  a cap has no per-thread store, so it makes one test of a pointer and then runs today's
+  code. The store is made when a cap is first set, not by the discard action.
+- **The cap is written before the counter, and read after the comparison.** A thread that
+  has seen the new count then reads the new cap. The prototype relied on the two writes
+  being seen in the order they are made, which plain assignments do not promise on a
+  free-threaded build. A lock held by the method while it writes, and taken in
+  `_mx_catch_up`, gives that order and is off the path of an ordinary request. Not built.
+- **The cap is tested before the free objects are looked at.** That mattered while a lowered
+  cap left the free objects of a thread in place. With decision 19 a thread never has more
+  objects than the cap, and either order gives the same result.
+- **The ordering check raises for a key equal to the highest one**, which is what a key is
+  after its own `del`.
+- **The stored cap is for the script to read, not to assign.** A direct assignment would
+  skip the discard.
 
 The handle, with one generated method per Cells (40 methods, about 480 lines, for
 `Projection`):
@@ -1501,7 +1528,7 @@ The cost of the comparison, best and median of 21 rounds on one CPU:
 | Cap 1, µs per point | 56.0 / 58.0 | 55.5 / 58.3 |
 | Cap 1000, µs per point | 73.0 / 76.2 | 74.0 / 75.2 |
 
-"Not applied to what a thread already holds": the `__call__` of section 6 as it is, and one
+"Not applied to what a thread already holds": the `__call__` of section 10.11 as it is, and one
 line in the discard-everything action that drops the objects beyond the cap.
 
 | Tried | Result |
@@ -1538,21 +1565,23 @@ thread remembers the count it has seen.
 In a first form of the last test the threads also deleted each other's ItemSpaces while
 there was no cap. A request then raised `KeyError` now and then. That is today's code and
 not this design: without a cap `__call__` tests the dictionary and reads it in two steps,
-and another thread's `del` can fall between them.
+and another thread's `del` can fall between them. The exporter says so itself, and its
+template for locked Spaces uses a single lookup for that reason. A change of cap empties
+the dictionary, so it can do the same to a thread that is calculating without a cap.
 
 Its cost, best and median of 15 rounds on one CPU:
 
-| | Section 6 as it is | With the counter |
+| | The prototype of 10.11 | With the counter |
 | --- | ---: | ---: |
 | `Projection[i]` for one that is held, ns | 68.6 / 69.5 | 72.1 / 73.3 |
 | Cap 1, µs per point | 58.6 / 59.3 | 58.3 / 58.7 |
 | Cap 1000, µs per point | 73.5 / 78.1 | 72.7 / 76.2 |
 | Discarding everything with 1,000 held, µs | 75.9 / 130.7 | 155.2 / 214.5, with the handles made stale |
 
-A variant closes the gap of the row on `None`; section 11 has it as a proposal. A thread
-compares the counter before it chooses between the dictionary of the Space and its own
-record, if the Space has ever had a cap. A Space that never had one has no per-thread store,
-which is one test of a pointer.
+A second build closes the gap of the row on `None` (decision 20). A thread compares the
+counter before it chooses between the dictionary of the Space and its own record, if the
+Space has ever had a cap. A Space that never had one has no per-thread store, which is one
+test of a pointer.
 
 | Tried | Result |
 | --- | --- |
@@ -1563,7 +1592,7 @@ which is one test of a pointer.
 Its cost, best and median of 15 rounds on one CPU. The machine was less steady in this round
 than in the earlier ones, so the best values are the ones to compare.
 
-| | Section 6 as it is | Decision 19 as prototyped | The variant |
+| | The prototype of 10.11 | Decision 19 as first built | With decision 20 |
 | --- | ---: | ---: | ---: |
 | Never had a cap: `Projection[i]` for one that exists, ns | 42.9 / 43.8 | 37.8 / 48.2 | 44.2 / 47.2 |
 | Never had a cap: create, calculate and `del`, µs per point | 69.8 / 77.5 | 66.9 / 75.3 | 68.3 / 80.5 |
@@ -1573,8 +1602,21 @@ than in the earlier ones, so the best values are the ones to compare.
 | A cap was set and removed: `Projection[i]` for one that exists, ns | 42.8 / 56.7 | 42.8 / 48.7 | 78.6 / 90.5 |
 | A cap was set and removed: create, calculate and `del`, µs per point | 71.8 / 86.7 | 66.8 / 83.8 | 68.4 / 83.3 |
 
-The variant costs 36 ns per request for a Space whose cap was removed, and nothing that
-shows anywhere else. It is 5 lines more than the prototype of decision 19.
+Decision 20 costs 36 ns per request for a Space whose cap was removed, and nothing that
+shows anywhere else. It is 5 lines more than the first build.
+
+The last build is this one with two more lines: the discard action returns at once for a
+Space that never had a cap, so that calling it does not give such a Space a per-thread
+store. It is the code of section 6, with decisions 18 to 21 together.
+
+| Tried | Result |
+| --- | --- |
+| Every test of this section for decision 19, on both Pythons | The same results |
+| The discard action on a Space that never had a cap | Nothing is discarded, no per-thread store is made, and `Projection[i]` takes the same time after it as before |
+| Free-threaded Python 3.14, the cap changing while 4 threads calculate | About 5.8 million changes between 1 and 8 in 10 s: no fault, no wrong value. Between `None` and 3: the same, and something was in the dictionary of the Space after 40% of the changes from `None` to 3. |
+
+It is 47 lines more than the prototype of section 10.11, the 6 lines of decision 21
+included.
 
 "The cap cannot be changed while the Space has ItemSpaces": the same method, which raises in
 place of discarding. It was built twice.
@@ -1671,20 +1713,10 @@ Open:
 - Whether the ordering check is on by default for a capped Space. The maintainer asked for the
   error, which suggests yes, with a per-Space switch.
 - Whether "least recently used" is ever needed in place of "oldest created".
-- A cap set to `None` while another thread still holds ItemSpaces (decision 19, section
-  5.12). As prototyped, that thread keeps them, unused, until a cap is set again or the
-  thread ends, because a request without a cap makes no comparison. Proposed: a thread
-  compares the counter before it chooses between the dictionary of the Space and its own
-  record, if the Space has ever had a cap. Every thread then discards at its next use,
-  whatever the new cap is. It is 5 more lines. It costs 36 ns per request for a Space whose
-  cap was removed and nothing for a Space that never had one (section 10.12).
-- The discard-everything action (decision 11) in two cases that came up in section 10.12.
-  Proposed: it raises the error of section 5.4 when an ItemSpace of the thread is in use, and
-  it makes the handles stale at once, although the values are still cleared only on reuse.
-  Without the second, a handle taken before the discard keeps working until its object is
-  reused, and for good if the object was dropped. A change of cap does both (decision 19,
-  section 6). With a yes here the action and the change of cap share one routine; with a no
-  they need two.
+- What the discard-everything action does for a Space that has no cap. In the prototype it
+  discards what the calling thread still holds from an earlier cap, and nothing else: the
+  ItemSpaces in the dictionary of the Space stay. Whether it should empty the dictionary,
+  which all threads share.
 - Where the cap of a nested Space is read from: its own object inside each outer ItemSpace,
   or the Space it was copied from. The logic prototype kept the cap per Space class. The
   counter of decision 19 lives where the cap does.
