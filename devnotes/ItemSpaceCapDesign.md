@@ -16,8 +16,8 @@ Live modelx models are not supported.
 3.14.10 free-threaded for the thread tests. Linux, 4 virtual CPUs.
 **Origin:** fumitoh/modelx#276. Related: fumitoh/modelx#290 (the `collect` proposal, section 9),
 fumitoh/modelx#297 (section 5.10), fumitoh/modelx#298 (the `val` fault, section 10.10),
-fumitoh/modelx#299 (the name `self`, section 7) and fumitoh/modelx#300 (a formula that binds
-`_self`, section 7).
+fumitoh/modelx#299 (the name `self`, section 7), fumitoh/modelx#300 (a formula that binds
+`_self`, section 7) and fumitoh/modelx#302 (the rule on parameter names, section 7).
 **Companion note:** `devnotes/ModelPointInputDesign.md`, on loading the model point table.
 
 Section 4 lists the decisions, all of which the maintainer made or agreed to. Section 11 lists
@@ -127,7 +127,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 12 | What reuse does to a tree | For child Spaces, steps 1 and 2 of section 5.9. For nested ItemSpaces, steps 3 and 4 of section 5.10, with the nested objects reused even without a cap. |
 | 13 | Where the generated code is switched on | Nowhere: there is no export option. The cap code is generated for every parameterized Space and the Spaces below it, and the cap is a run-time setting whose default, `None`, takes today's path (sections 7, 10.9). |
 | 14 | Which models | The exported model and its compiled version only. Live modelx models are not supported. |
-| 15 | Names of parameters | No parameter of a Space or of a Cells may start with an underscore. modelx itself refuses such a parameter where a formula is set. The exporter does not check it, as it does not check other names. This keeps the names that the exporter generates apart from the model's own (section 7). It is the first task (section 12), and it merges before the Tool API plan. |
+| 15 | Names of parameters | No parameter of a Space or of a Cells may start with an underscore. modelx itself refuses such a parameter where a formula is set. The exporter does not check it, as it does not check other names. This keeps the names that the exporter generates apart from the model's own (section 7). It is a task of its own, fumitoh/modelx#302: the maintainer first made it the first step of section 12 and then took it out. The steps of section 12 rely on it. It merges before the Tool API plan. |
 | 16 | The instance parameter of a generated Space method | `_self` instead of `self`, so that the name `self` in a formula cannot meet it (section 7, fumitoh/modelx#299). |
 | 17 | A formula that binds `_self` | modelx refuses it where the formula is set. An edge case, so its priority is low (section 7, fumitoh/modelx#300). |
 | 18 | `del Space[args]` on a capped Space | It discards that ItemSpace now, in the set of the calling thread. Its object is kept and is the first to be reused (section 5.11). |
@@ -856,7 +856,7 @@ modelx:
 
 | Place | Change |
 | --- | --- |
-| `modelx/core/space.py`, `modelx/core/cells.py` | The check of decision 15, where a formula of a Space or of a Cells is made (Names, below). Not part of the exporter. |
+| `modelx/core/space.py`, `modelx/core/cells.py` | The check of decision 15, where a formula of a Space or of a Cells is made (Names, below). Not part of the exporter, and a task of its own (fumitoh/modelx#302). |
 | `Exporter.__init__`, `export_model`, `Model.export` | No new parameter and no new check. |
 | `SpaceTranslator` templates | For every parameterized Space class: the capped `__call__` and `__delitem__` in place of today's, the method that sets the cap, the discard-everything action, and the tree reuse. For it and for the class of every Space below it: `_mx_clear` from the cache variables, the handle class, and `__slots__` entries for the new attributes, collected next to the statements that assign them. A Space that is neither parameterized nor below a parameterized Space is generated as today. |
 | `modelx/export/_mx_sys.py` | The per-thread record, the error classes, the discard-everything action. |
@@ -889,7 +889,8 @@ modelx-cython:
 **Names.** Decision 15: no parameter of a Space or of a Cells may start with an underscore.
 modelx itself refuses such a parameter where a formula is set. The exporter does not check
 it, as it does not check the names of Cells, References and Spaces, which modelx refuses when
-they are made.
+they are made. The rule is a task of its own, fumitoh/modelx#302, which carries what this
+section says about the check.
 
 Why the rule is needed. What the exporter generates sits beside the model's own names. Its
 attributes and methods are on the Space object with the Cells, References, child Spaces and
@@ -1366,7 +1367,7 @@ fumitoh/modelx before the session. The nearest records were fumitoh/modelx#271, 
 nested `def` whose own parameter is named `self`), and the 0.33.0 release note on a Space
 parameter named after a member of `_mx_sys.BaseSpace`. The issues of modelx-cython could not
 be read from the session. The `val` fault at the end of this section is now
-fumitoh/modelx#298.
+fumitoh/modelx#298, and the rule of decision 15 is fumitoh/modelx#302.
 
 What today's export does when a Space parameter has a name that the generated class uses too.
 The model: a parameterized Space with a child Space and a nested parameterized Space, each
@@ -1788,7 +1789,7 @@ Open:
   attribute is accepted silently in a `use_slots=False` export, and a method raises in both.
 - The local variable `val` of the cache methods (fumitoh/modelx#298, section 7). Proposed:
   it gets the prefix. That changes every cache method of the default output, so it fits best
-  with decision 16, which changes the text of every generated method anyway (step 2 of
+  with decision 16, which changes the text of every generated method anyway (step 1 of
   section 12), unless the wrong values are fixed earlier on their own.
 - A Reference of the model whose name starts with an underscore. It is the one name of that
   kind that modelx still accepts (section 10.10). It cannot be assigned over a generated
@@ -1827,23 +1828,35 @@ Not tested:
 
 ## 12. Suggested order of work
 
-1. The rule on parameter names (decision 15), in modelx itself: a parameter of a Space or of
-   a Cells that starts with an underscore is refused where the formula is set. The check,
-   its tests, the tests it changes, the documentation and the release note (section 7). It
-   touches neither the exporter nor modelx-cython, and it merges before the Tool API plan.
-   Step 2 and the names that steps 4 to 6 generate rely on it.
-2. The instance parameter `_self` (decision 16, fumitoh/modelx#299), with the prefix for
+The rule on parameter names (decision 15) is not one of these steps. It is a task of its
+own, fumitoh/modelx#302: a parameter of a Space or of a Cells that starts with an underscore
+is refused where the formula is set, in modelx itself, with its tests, the tests it changes,
+the documentation and the release note (section 7). It touches neither the exporter nor
+modelx-cython, and it merges before the Tool API plan.
+
+The steps below rely on it. What is exposed while it is not in:
+
+- **Step 1.** A parameter named `_self` exports correctly today. With step 1 alone it gives a
+  `SyntaxError` when the exported package is imported (section 10.10).
+- **Steps 3 to 5.** They add attributes, methods and local variables whose names start with
+  `_mx_`. A parameter of the same name can meet them, as it can meet today's generated
+  names (section 10.10).
+
+No model of lifelib 0.17.5 or of modelx's tests has a parameter that starts with an
+underscore.
+
+1. The instance parameter `_self` (decision 16, fumitoh/modelx#299), with the prefix for
    `val` (fumitoh/modelx#298) if that is not fixed earlier. Both change the text of every
    generated Space class, so the golden files are regenerated once and modelx-cython changes
-   in step. The cap code of steps 4 to 6 is then written with `_self` from the start.
-3. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
-4. The cap for a single Space in the exporter and in modelx-cython: clearing, the capped
+   in step. The cap code of steps 3 to 5 is then written with `_self` from the start.
+2. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
+3. The cap for a single Space in the exporter and in modelx-cython: clearing, the capped
    `__call__` and `__delitem__`, the per-thread record, the ordering check, the method that
    sets the cap (decision 19), the discard-everything action (decisions 11, 21 and 22), the
    generated handle.
-5. Child Spaces: steps 1 and 2 of 5.9, and the handle over the child Spaces.
-6. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps, and the handle over them.
+4. Child Spaces: steps 1 and 2 of 5.9, and the handle over the child Spaces.
+5. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps, and the handle over them.
 
 Low priority, at any time: modelx refuses a formula that binds `_self` (decision 17,
 fumitoh/modelx#300). It is an edge case, and it protects nothing in the exported model
-before step 2 is in.
+before step 1 is in.
