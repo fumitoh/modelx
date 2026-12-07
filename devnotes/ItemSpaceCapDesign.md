@@ -365,8 +365,8 @@ Decision 21:
 With both, the action and a change of cap are one routine. Making the handles stale is one
 step per ItemSpace: discarding 1,000 took 155 µs, against 76 µs without it (section 10.12).
 
-For a Space that never had a cap the action does nothing. Whether it should empty the
-dictionary of the Space is open (section 11).
+In the last build of section 10.12 the action does nothing for a Space that never had a
+cap. Whether it should empty the dictionary of the Space is open (sections 10.13 and 11).
 
 It is deliberately not the rule for what happens when the cap is reached; see section 9.
 
@@ -1685,6 +1685,48 @@ not counting the 6 lines of the two changes to discard-everything that all three
 | The cap cannot be changed while ItemSpaces exist, the method looks at the calling thread | 23 | Unchanged |
 | The same, the Space lists every thread's record | 55 | 3 lines in `__call__`, where a spare object is taken |
 
+### 10.13 Deleting every ItemSpace of a Space that has no cap
+
+What exists today, checked on an export of `BasicTerm_SC` and on its compiled version:
+
+| | Exported model | Compiled model |
+| --- | --- | --- |
+| `del Space[args]`, since modelx 0.26.0 | Deletes that one. `KeyError` if it does not exist. | The same |
+| A method that deletes all | None. `clear_items()` and `clear_all()` exist in modelx only. | None |
+| A way to list them | None that is public: no `len()`, no names | None |
+| The dictionary of the Space, `_mx_itemspaces` | A script can read and empty it, but it is internal | It cannot be reached from Python |
+
+So a script deletes them all by remembering every key it asked for and deleting each, as
+lifelib's run scripts do after each point (section 10.11).
+
+With the design as decided so far:
+
+- `del Space[args]` works as today (decision 18).
+- A change of cap empties the dictionary (decision 19). Setting a cap and removing it again
+  therefore deletes them all, as a side effect.
+- The discard-everything action leaves them alone, in the last build of section 10.12.
+
+A further build, in which the action also empties the dictionary when the Space has no cap.
+The routine that a change of cap and a thread that catches up use stays the calling
+thread's own.
+
+| Tried | Result |
+| --- | --- |
+| A Space that never had a cap, 4 ItemSpaces, then the action | None is left after the next garbage collection. No per-thread store is made, and `Projection[i]` takes the same time after as before (45.8 and 46.4 ns). Asked for again, an ItemSpace is created and calculated again. |
+| No cap, another thread has created `Projection[7]`, the first thread calls the action | It is gone for the other thread too, because the dictionary is shared. Asked for again, it is a new object with the right value. |
+| Cap 4, both threads hold ItemSpaces, the first thread calls the action | The first thread holds nothing. The other still holds its 3. |
+| Another thread catches up with a cap set to `None`, after the first has created 2 without a cap | The other thread discards its own 3. The 2 in the dictionary stay, as the same objects. |
+| The tests of section 10.12 for decision 19 | The same results |
+
+It is 4 lines more than the last build of section 10.12.
+
+Seen while testing, and separate from this design: `list(Space)`, `for x in Space` and
+`x in Space` never end on an exported parameterized Space today. The class has
+`__getitem__` and no `__iter__`, so Python asks for `Space[0]`, `Space[1]` and so on, and
+each one is created. `for x in Projection` created 50,127 ItemSpaces in 0.5 s, and
+`list(Projection)` ran the process out of memory. modelx itself refuses with
+`TypeError: 'Space' is not iterable`.
+
 ## 11. Open questions and what was not tested
 
 Open:
@@ -1713,10 +1755,13 @@ Open:
 - Whether the ordering check is on by default for a capped Space. The maintainer asked for the
   error, which suggests yes, with a per-Space switch.
 - Whether "least recently used" is ever needed in place of "oldest created".
-- What the discard-everything action does for a Space that has no cap. In the prototype it
-  discards what the calling thread still holds from an earlier cap, and nothing else: the
-  ItemSpaces in the dictionary of the Space stay. Whether it should empty the dictionary,
-  which all threads share.
+- What the discard-everything action does for a Space that has no cap. In the last build of
+  section 10.12 it discards what the calling thread still holds from an earlier cap, and
+  nothing else. Today nothing deletes every ItemSpace of such a Space: a script deletes
+  them one by one, and in the compiled model it cannot list them (section 10.13). Proposed:
+  the action also empties the dictionary of the Space, which all threads share. `del
+  Space[args]` is split the same way: the calling thread's set under a cap, the dictionary
+  without one (decision 18). Built and tested, 4 lines (section 10.13).
 - Where the cap of a nested Space is read from: its own object inside each outer ItemSpace,
   or the Space it was copied from. The logic prototype kept the cap per Space class. The
   counter of decision 19 lives where the cap does.
