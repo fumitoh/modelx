@@ -1721,11 +1721,14 @@ thread's own.
 It is 4 lines more than the last build of section 10.12.
 
 Seen while testing, and separate from this design: `list(Space)`, `for x in Space` and
-`x in Space` never end on an exported parameterized Space today. The class has
-`__getitem__` and no `__iter__`, so Python asks for `Space[0]`, `Space[1]` and so on, and
-each one is created. `for x in Projection` created 50,127 ItemSpaces in 0.5 s, and
-`list(Projection)` ran the process out of memory. modelx itself refuses with
-`TypeError: 'Space' is not iterable`.
+`x in Space` never end on an exported parameterized Space today
+(fumitoh/modelx-cython#70). The class has `__getitem__` and no `__iter__`, so Python asks
+for `Space[0]`, `Space[1]` and so on, and each one is created. `for x in Projection`
+created 50,127 ItemSpaces in 0.5 s, and `list(Projection)` ran the process out of memory.
+In the compiled model the process grows by about 1.6 GB a second, and Ctrl-C does not stop
+`x in Space` or `list(Space)`. modelx itself refuses with `TypeError: 'Space' is not
+iterable`. The same method in the exported class fixes both models, and mx2cy compiles it
+unchanged (tested). The maintainer rates it an edge case.
 
 ## 11. Open questions and what was not tested
 
