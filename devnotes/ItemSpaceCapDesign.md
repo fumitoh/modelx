@@ -1341,7 +1341,7 @@ What the prototype showed about the earlier sketch of section 6, which is correc
 
 ### 10.12 Changing the cap during a run
 
-Two prototypes of the designs of section 11, each added to the one of section 10.11.
+Prototypes of the designs of section 11, each added to the one of section 10.11.
 
 "Applied at the next use": the record of a thread has one more field, the cap it last applied.
 
@@ -1389,6 +1389,7 @@ thread remembers the count it has seen.
 | An ItemSpace created without a cap, then a cap set and removed again | The ItemSpace is gone; asked for again, it is created and calculated again |
 | `0`, `-1`, `2.5`, `"3"` and `True` as the cap | `ValueError` for each |
 | A second thread holds 4; the first thread sets the cap to 2 | The second thread still holds 4 until its own next request. That request discards them and holds 1, in at most 2 objects. |
+| A second thread holds 4; the first thread sets the cap to `None` | The second thread's 4 ItemSpaces stay in its record, unused, while there is no cap: its requests then go to the dictionary of the Space and make no comparison. They are discarded at its first request after a cap is set again, or when the thread ends. |
 | The cap set, or everything discarded, while an ItemSpace is marked as in use | `ReentrantError`, and nothing is changed |
 | Handles taken before the change, in the first build | They kept working until their object was reused, and those whose object was dropped kept working for good. They never returned a wrong value. |
 | The same, once discarding makes the handles stale | `DiscardedError` for all of them at once |
@@ -1404,8 +1405,11 @@ Its cost, best and median of 15 rounds on one CPU:
 | Discarding everything with 1,000 held, µs | 75.9 / 130.7 | 155.2 / 214.5, with the handles made stale |
 
 "The cap cannot be changed while the Space has ItemSpaces": the same method, which raises in
-place of discarding. Nothing else is added: `__call__` and `__delitem__` are the same text as
-in the prototype of section 10.11.
+place of discarding. It was built twice.
+
+In the first build the method looks only at the record of the thread that calls it. Nothing
+else is added: `__call__` and `__delitem__` are the same text as in the prototype of section
+10.11.
 
 | Tried | Result |
 | --- | --- |
@@ -1415,16 +1419,57 @@ in the prototype of section 10.11.
 | Everything discarded, then the cap set from 5 to 2 | Set. 2 objects kept. A handle taken before the discard raises `DiscardedError`. |
 | The cap set to `None` after everything was discarded | Set. No objects kept. |
 | A cap set while an ItemSpace created without a cap exists | `CapChangeError`. After discard-everything, which empties the dictionary when there is no cap, it is set. |
-| A second thread holds 4, the first thread holds none and sets the cap from 4 to 2 | Set: the method cannot see the second thread's ItemSpaces. The second thread then held 4 under the cap of 2, and after asking for two more still 4. After it discarded everything itself it held 2, with its 4 objects still allocated. |
+| A second thread holds 4, the first thread holds none and sets the cap from 4 to 2 | Set, because this build does not look at the second thread's record. The second thread then held 4 under the cap of 2, and after asking for two more still 4. After it discarded everything itself it held 2, with its 4 objects still allocated. |
 | 30,000 random steps of asking, `del`, discarding everything and setting the cap between 1 and 8 (changed about 2,850 times, refused about 1,380 times) | After every step the outcome, the keys held, their order and the number of objects agree with a specification of this design. |
 
+That the method missed the second thread is a property of this build, not of the design. The
+Space is one object shared by all threads, and the method belongs to it. What the method
+cannot reach is each thread's record: the prototypes keep it in thread-local storage
+(`threading.local()`), which gives a thread its own record and no other.
+
+In the second build the Space also keeps a list of the records of all its threads:
+
+- The list holds weak references. A thread adds its record, under a lock, the one time the
+  record is made. The same lock guards the first creation of the thread-local store.
+- The method takes the lock and looks at every record that is still alive. It reads the
+  records of other threads and changes nothing in them.
+- The references are weak so that a record still goes when its thread ends. The entries of
+  ended threads are dropped when the next record is added.
+- The method drops the calling thread's spare objects beyond a lowered cap at once. Another
+  thread drops its own at its next request that takes a spare object: 3 lines in
+  `__call__`, on a path that a Space at its cap does not take.
+
+| Tried | Result |
+| --- | --- |
+| A second thread holds 4, the first thread holds none and sets the cap from 4 to 2 | `CapChangeError`, and nothing is changed. The message says how many ItemSpaces were created without a cap, how many the calling thread holds, and how many other threads hold some. |
+| The second thread discards everything, the first thread sets the cap to 2 | Set. The second thread then asks for 3 points: it holds 2, in 2 objects, where it had 4. |
+| The second thread ends while it holds 2 | Its record is gone at once, before any garbage collection, and the cap can be changed. Its 2 ItemSpace objects are freed by the next garbage collection, as before. |
+| 40 points on a pool of 4 threads under a cap of 3, the pool then idle | `CapChangeError`: 4 other threads hold some. The cap is set after every pool thread has run the discard-everything action, or after the pool is shut down. |
+| No cap, and an ItemSpace created by a thread that has ended | `CapChangeError`: 1 created without a cap. Set after discard-everything. |
+| 301 threads, each holds one ItemSpace and ends | The list has 2 entries, 1 of them alive |
+| 6,000 random steps: 6 threads and the main thread ask, `del` and discard, and the main thread tries to set the cap between 1 and 8 | Changed 506 times and refused 1,387 times: refused exactly when some thread held an ItemSpace. No thread ever held more than the cap, or had more objects than the cap once it had created an ItemSpace under it. |
+| The tests of the first build on one thread, with their 30,000 random steps | The same results |
+| All of the above on free-threaded Python 3.14 | The same results |
+| Free-threaded Python 3.14: the main thread tries to change the cap for 15 to 20 s while 1 to 4 other threads calculate, which is not a supported use | 5 to 10 million looks at the records of running threads: no fault, no wrong value. With caps 1 to 8 the cap changed 188,628 times under one running thread, which never held more than the cap. With `None` among the caps, a thread that was in the middle of creating an ItemSpace when the cap changed kept that one where the old setting puts it: in one run 1 ItemSpace was left in the dictionary of the Space under a cap, in another 1 in each of 3 threads' records without a cap. |
+
+Its cost, best and median of 15 rounds on one CPU:
+
+| | The method looks at the calling thread | The Space lists every thread's record |
+| --- | ---: | ---: |
+| `Projection[i]` for one that is held, ns | 71.4 / 76.6 | 73.9 / 79.4 |
+| Cap 1, µs per point | 57.4 / 62.9 | 57.3 / 60.9 |
+| Cap 1000, µs per point | 73.3 / 79.2 | 71.6 / 78.0 |
+| One change of cap with nothing held, ns | 71 / 78 | 180 / 203, and 724 with 64 other threads alive |
+| Making a thread's record, once per thread and Space, ns | 1,148 / 1,276 | 1,405 / 1,560 |
+
 Lines added to the prototype of section 10.11 by each design, the declarations included, and
-not counting the 6 lines of the two changes to discard-everything that both have:
+not counting the 6 lines of the two changes to discard-everything that all three have:
 
 | | Lines | `__call__` and `__delitem__` |
 | --- | ---: | --- |
 | Changing the cap discards everything | 34 | A comparison is added to each |
-| The cap cannot be changed while ItemSpaces exist | 23 | Unchanged |
+| The cap cannot be changed while ItemSpaces exist, the method looks at the calling thread | 23 | Unchanged |
+| The same, the Space lists every thread's record | 55 | 3 lines in `__call__`, where a spare object is taken |
 
 ## 11. Open questions and what was not tested
 
@@ -1456,23 +1501,41 @@ Open:
   (section 10.12).
   - **The cap cannot be changed while the Space has ItemSpaces** (the maintainer's second
     proposal, on the ground that a change of cap is rare). The cap is set through a method.
-    It raises if the calling thread holds ItemSpaces of the Space or if any were created
-    without a cap; the script discards everything first. When it is allowed, it keeps no
-    more objects than the new cap. The discard-everything action also has to work without a
-    cap, where it empties the dictionary of the Space. `__call__` and `__delitem__` stay
-    exactly as in section 6: no counter and no comparison. In the prototypes this design is
-    23 lines against 34 for the next one. Its limit: the method cannot see what other
-    threads hold. A thread that still holds ItemSpaces when another thread changes the cap
-    keeps them, more than a lowered cap allows, until it discards everything itself.
+    It raises if any thread holds ItemSpaces of the Space or if any were created without a
+    cap; the script discards everything first. The discard-everything action also has to
+    work without a cap, where it empties the dictionary of the Space.
+    - To see what every thread holds, the Space keeps a list of the per-thread records, as
+      weak references so that a record still goes with its thread (section 10.12). A
+      request costs what it costs in section 6: no counter and no comparison.
+    - The method looks at another thread's record and does not change it. A thread that
+      still holds ItemSpaces has to discard them itself, or end, before any thread can
+      change the cap. For a thread pool that stays alive between runs this means running
+      the discard on each of its threads, or shutting the pool down.
+    - When the change is allowed, the calling thread keeps no more objects than the new cap
+      at once, and every other thread from its next new ItemSpace on.
+    - In the prototypes this is 55 lines, against 34 for the next design. It is 23 lines if
+      the method looks only at the calling thread. Then a thread that still holds ItemSpaces
+      when another thread changes the cap keeps them, more than a lowered cap allows, until
+      it discards everything itself.
+    - Not closed in either build: a change made while another thread is in the middle of
+      creating an ItemSpace. That thread keeps the one it was creating. It is within any
+      cap that is a number; between `None` and a number it is left where the old setting
+      puts it. The cap is to be changed while no other thread is calculating. Closing this
+      would take a lock at every request.
+    - The list was not built for a nested Space, whose records hang off each outer
+      ItemSpace.
   - **Changing the cap discards every ItemSpace of the Space** (the maintainer's proposal).
     The cap is set through a method. It discards at once what the calling thread holds and
     what was created without a cap, makes the handles issued for them stale, restarts the
     ordering check, and keeps no more objects than the new cap. Other threads discard what
     they hold at their next use of the Space, which they find by comparing a counter. A
-    thread never holds more than the cap, and nothing is left behind between `None` and a
-    number. Setting the value the cap already has does nothing. This needs the method, a
+    thread never holds more than the cap. Nothing is left behind between `None` and a
+    number in the calling thread. Another thread that still holds ItemSpaces when the cap
+    is set to `None` keeps them, unused, until a cap is set again or the thread ends,
+    because a request without a cap makes no comparison (section 10.12). Setting the value
+    the cap already has does nothing. This needs the method, a
     counter in the Space and in the record of a thread, and one comparison in `__call__` and
-    in `__delitem__`: about twenty lines. It also settles how the cap is set (Names, above):
+    in `__delitem__`: 34 lines in the prototype. It also settles how the cap is set (Names, above):
     a mistyped name and a value that is not `None` or a positive integer raise.
   - **The cap is not applied to what a thread already holds.** A lowered cap takes nothing
     away. Each new ItemSpace replaces the oldest, so the number held stays where it was until
