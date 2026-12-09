@@ -131,7 +131,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 5 | When the cap can be chosen | At run time if possible. The prototype does it at run time at no measurable cost. |
 | 6 | Nesting | Nested ItemSpaces, and ItemSpaces that contain nested ItemSpaces, support the cap. |
 | 7 | Which ItemSpace is discarded | The oldest created. Not all at once (sections 9, 10.5). |
-| 8 | How "discarded" is known | The ordering check: keys ascend per thread, compared as tuples of the arguments (section 5.3). |
+| 8 | How "discarded" is known | The ordering check: each thread asks for the keys of a Space in one direction, upwards or downwards, which the check takes from the thread's first step. With several parameters the keys move like nested loops, each parameter in its own direction. The maintainer first agreed to ascending keys only and then took the automatic direction (sections 5.3 and 10.14). |
 | 9 | What `Space[args]` returns | A checked handle, generated per Space class (section 5.4). |
 | 10 | Whose set an ItemSpace goes into | The set of the thread that makes the `Space[args]` call. modelx keeps no table that assigns keys to threads (section 5.5). |
 | 11 | Discarding everything | A separate action for the driving script, not the overflow rule (section 5.8). |
@@ -157,8 +157,9 @@ The maintainer chose or agreed to every one of these in the session.
 2. If the cap is `None`, take today's path.
 3. Look the key up among the ItemSpaces the calling thread holds. If found, return its handle.
 4. Otherwise:
-   1. If the ordering check is on and the key is not above the highest key this thread has
-      asked for, raise the "discarded" error (section 5.3 says how keys are compared).
+   1. If the ordering check is on and the key does not lie beyond the key this thread asked
+      for last, in the direction the thread runs, raise the "discarded" error (section 5.3
+      says how keys are compared).
    2. If the thread holds fewer than `K`, hold a new one: in an object that holds no
       ItemSpace if the thread has one (sections 5.8 and 5.11), else in one created as today.
    3. Otherwise take the oldest created one. If it is in use (section 5.4), raise. Discard it,
@@ -183,8 +184,9 @@ The error needs a way to know that a key was held before. Remembering every key 
 per 10 million keys, which defeats the purpose. The rule, which the maintainer agreed to, is
 about order instead:
 
-> Each thread asks for the ItemSpaces of a capped Space in ascending key order. A key that is
-> not held and is not above the highest key the thread has asked for raises.
+> Each thread asks for the ItemSpaces of a capped Space in one direction, upwards or
+> downwards, whichever way it starts. A key that is not held and does not lie beyond the key
+> the thread asked for last raises.
 
 - With the check on, the error is `Projection[1] is discarded`, in every discarding approach
   that was tried.
@@ -193,19 +195,26 @@ about order instead:
 - The check cannot tell "discarded" from "never asked for": after asking for 1, 2 and 10,
   asking for 5 raises as well. The message covers both: `InnerProj[0, 0, 0] is discarded or
   was skipped: this thread has moved on to [0, 6, 0]`.
-- The check is optional per Space, because some Spaces are not visited in ascending order.
-- **The order is per thread, not across threads.** Each thread has its own highest key. Each
-  thread must ask in ascending order, but the keys of different threads may interleave in any
-  way. With cap 3, thread 1 asking for 1, 3, 5 and thread 2 asking for 2, 4, 6 raise nothing,
-  whatever the order between the two threads, and a thread asking again for one it holds gets
-  the handle it got before, with nothing calculated (section 10.6).
+- The check is optional per Space, because some Spaces are not visited in order.
+- **The direction is taken from the first step.** The second new key a thread asks for may
+  lie either way from the first, and that sets the direction until everything is discarded.
+  After `Projection[5]`, asking for `Projection[3]` is accepted, and `Projection[4]` is then
+  refused. The run does not say which way it goes, because the modeller often cannot know: a
+  recursive formula asks for nested ItemSpaces upwards or downwards depending on the order
+  of its operands (section 10.14). The first form of this rule had ascending keys only.
+- **The order is per thread, not across threads.** Each thread has its own last key and its
+  own direction, and the keys of different threads may interleave in any way. With cap 3,
+  thread 1 asking for 1, 3, 5 and thread 2 asking for 2, 4, 6 raise nothing, whatever the
+  order between the two threads, and neither do one thread going upwards and another going
+  downwards. A thread asking again for one it holds gets the handle it got before, with
+  nothing calculated (section 10.6).
 - **A thread finds only the ItemSpaces it holds itself.** Thread 1 asking for 2, which thread 2
-  holds, gets the error: 2 is not held by thread 1 and is not above its highest key. A thread
-  that has not gone past a key yet creates its own ItemSpace for it and calculates it again.
-  The driving script therefore gives each key to one thread, and the message of the error
-  speaks of "this thread".
-- The check starts again when everything is discarded (section 5.8) and, for a nested Space,
-  when the enclosing ItemSpace is reused.
+  holds, gets the error: 2 is not held by thread 1 and does not lie beyond its last key. A
+  thread that has not gone past a key yet creates its own ItemSpace for it and calculates it
+  again. The driving script therefore gives each key to one thread, and the message of the
+  error speaks of "this thread".
+- The check starts again, and the direction with it, when everything is discarded (section
+  5.8) and, for a nested Space, when the enclosing ItemSpace is reused.
 - To look at one point after a run, set the cap of that Space back to `None`, or discard
   everything.
 
@@ -215,10 +224,10 @@ about order instead:
    formula, with the defaults applied, as the exporter builds `_mx_key` today.
    `InnerProj[t]` and `InnerProj[t, 0, 0]` are the same key `(t, 0, 0)`. With one parameter
    the key is the argument itself.
-2. **By default keys are compared as Python compares tuples**: by the first parameter, then by
-   the second where the first are equal, and so on. Each argument is compared with its own
-   `<`. Ascending order is therefore the order of nested loops with the first parameter as the
-   outermost loop.
+2. **The keys move like nested loops**: the first parameter is the outermost loop, then the
+   second, and so on. Each argument is compared with its own `<`. Each loop runs one way,
+   upwards or downwards, taken from the first step it makes. When an outer parameter moves,
+   the parameters inside it start again and may then run either way.
 3. **The run can name the ordered parameters, most significant first**, per Space. Which
    parameter is the outer loop belongs to the run, not to the model: `Projection[idx, scen_id]`
    driven with the scenarios as the outer loop needs the order `("scen_id", "idx")`.
@@ -234,11 +243,11 @@ about order instead:
 6. **The order is that of the argument values**, not the order in which a table lists them.
    Model points identified by an unsorted ID are asked for by position, as `BasicTerm_SC`
    does with `idx`, or with the check off.
-7. **Only ascending.** A parameter that the formulas visit backwards needs the check off for
-   that Space, or to be left out of the order. Section 10.14 has two ways to allow both
-   directions, and section 11 has the question.
+7. **Either direction, found by the check.** The run does not say which way a parameter runs.
+   Where the declaration of the Space does not, it still says which parameter is the outer
+   loop (item 3).
 
-Checked on the logic prototype (section 10.8):
+Checked on the logic prototype (sections 10.8 and 10.14):
 
 - lifelib's `TradLife_A_EX1` first asks for its ItemSpaces in ascending tuple order, so the
   default works for it: `Projection[idx, scen_id]` as `(0, 1), (1, 1), (2, 1)`, and
@@ -251,10 +260,21 @@ The check in general form, as prototyped (`pos` holds the positions of the order
 
 ```python
 part = tuple(args[p] for p in pos)                  # the ordered arguments of the key asked for
-if st.high is not None:
-    if part < st.high or (part == st.high and (not partial or key in st.group)):
-        raise DiscardedError(...)                   # not held, and not above what was asked for
-if st.high is None or part > st.high:
+moved = st.high is None                             # st.high: those of the key asked for last
+if not moved:
+    for j, (a, b) in enumerate(zip(part, st.high)):
+        if a != b:                                  # the first ordered parameter that differs
+            d = 1 if a > b else -1
+            if st.way[j] == -d:                     # it has been running the other way
+                raise DiscardedError(...)
+            st.way[j] = d                           # 0 until its first step
+            st.way[j + 1:] = [0] * (len(st.way) - j - 1)    # the loops inside it start again
+            moved = True
+            break
+    else:                                           # the same ordered arguments
+        if not partial or key in st.group:
+            raise DiscardedError(...)
+if moved:
     st.high = part
     st.group = set()                                # the keys remembered for the previous values go
 if partial:
@@ -645,7 +665,9 @@ class _TState:                  # what one thread holds for one capped Space
     first: object               # the oldest created among those held
     last: object                # the newest
     free: list                  # objects that hold no ItemSpace: used before one is created
-    high: cython.longlong       # highest key asked for
+    high: cython.longlong       # the key asked for last
+    seen: cython.bint           # a key has been asked for since everything was discarded
+    way: cython.int             # the way the keys run: 1 upwards, -1 downwards, 0 not known yet
     epoch: cython.longlong      # the count of changes of cap that the thread saw last
 
 def unlink(st, w):              # take w out of the creation order
@@ -688,9 +710,9 @@ def _mx_clear(self):
 ```
 
 The capped `__call__` of `Projection`, `del`, discarding everything and the method that sets
-the cap, as in the last prototype of section 10.13 (decisions 18 to 22). `Projection` has
-one integer parameter, so the ordering check is a single comparison; section 5.3 gives the
-form for several parameters. The Space counts the changes of its cap in `_mx_epoch`.
+the cap, as in the last prototype of section 10.14 (decisions 8 and 18 to 22). `Projection`
+has one integer parameter, so the ordering check compares with the key asked for last;
+section 5.3 gives the form for several parameters. The Space counts the changes of its cap in `_mx_epoch`.
 
 The measurements of sections 10.1 to 10.9 were made with an earlier form, in which the
 record kept the objects in a ring. That form cannot take an ItemSpace out of the middle of
@@ -717,8 +739,11 @@ def __call__(self, idx: cython.longlong):
     if found is not None:
         w = found
     else:
-        if self._mx_order and idx <= st.high:           # not held, and not above the highest
-            raise DiscardedError("Projection[%d] is discarded" % idx)
+        d: cython.int = 0
+        if st.seen:                                     # which way from the key asked for last
+            d = 1 if idx > st.high else -1 if idx < st.high else 0
+            if self._mx_order and (d == 0 or d == -st.way):
+                raise DiscardedError("Projection[%d] is discarded" % idx)
         if len(st.cache) >= K:                          # the cap is reached: the oldest goes
             w = st.first
             if w._mx_busy:
@@ -736,8 +761,10 @@ def __call__(self, idx: cython.longlong):
             w = self._mx_new_item(idx)
         link_last(st, w)
         st.cache[idx] = w
-        if idx > st.high:
-            st.high = idx
+        if d != 0:
+            st.way = d                                  # the first step sets the way
+        st.high = idx
+        st.seen = True
     h = w._mx_handle                                    # one handle per ItemSpace and generation
     if h is None:
         h = w._mx_handle = _GHandle(w, w._mx_gen, idx)
@@ -786,7 +813,8 @@ def _mx_discard_own(self):                              # what the calling threa
         st.free.append(w)
     st.cache.clear()
     st.first = st.last = None
-    st.high = -1                                        # the ordering check starts again
+    st.seen = False                                     # the ordering check starts again
+    st.way = 0
 
 @property
 def _mx_item_cap(self):                                 # for the script to read
@@ -834,8 +862,8 @@ Points of order:
 - **The cap is tested before the free objects are looked at.** That mattered while a lowered
   cap left the free objects of a thread in place. With decision 19 a thread never has more
   objects than the cap, and either order gives the same result.
-- **The ordering check raises for a key equal to the highest one**, which is what a key is
-  after its own `del`.
+- **The ordering check raises for the key asked for last**, which is what a key is after its
+  own `del`.
 - **The cap is for the script to read, not to assign.** A direct assignment would skip the
   discard. `_mx_item_cap` is a property without a setter, and the field `_mx_cap` is not
   reachable from a script in the compiled model.
@@ -1153,6 +1181,14 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   handles still work depends on the order of creation, and the routine discards the oldest
   one by one, which for an ItemSpace with child Spaces or nested ItemSpaces is a whole tree
   each time.
+- **An ordering check that allows ascending keys only**, the first form of decision 8. A
+  recursive formula asks for nested ItemSpaces upwards or downwards depending on the order
+  of its operands, so the same model would run or raise according to how a formula happens
+  to be written (section 10.14).
+- **A direction for each parameter given by the run**, as `"-t0"` in the order tuple. It is
+  one direction for the Space, so a thread that runs the other way raises, and an inner
+  loop that changes its way cannot be declared at all. The modeller would have to find out
+  which way a formula runs. It is about five lines less than the automatic direction.
 - **A generic handle** that looks Cells up by name: 0.38 µs per call against 0.02 µs.
 - **Cython's fast instantiation techniques** for allocating ItemSpaces. A direct `__new__`
   call skips `__init__` and saves about 0.3 µs of 28. `@cython.freelist` cannot be applied to a
@@ -1907,7 +1943,7 @@ unchanged (tested). The maintainer rates it an edge case.
 
 ### 10.14 The direction of the ordering check
 
-Decision 8 has the keys ascend. A recursive formula asks for the ItemSpaces of a nested
+Decision 8 first had the keys ascend. A recursive formula asks for the ItemSpaces of a nested
 Space upwards or downwards depending only on the order of its operands. In modelx, with
 `Inner[t0]` a nested parameterized Space and `RM(0)` asked for:
 
@@ -1918,7 +1954,7 @@ Space upwards or downwards depending only on the order of its operands. In model
 
 Three versions of the check were built side by side, with the same interface:
 
-- **Ascending only**, as decision 8 stands.
+- **Ascending only**, as decision 8 first stood.
 - **A given direction.** The run gives a direction for each ordered parameter: `"-t0"` in
   the order tuple runs downwards. It is one direction for the Space, for every thread.
 - **Automatic.** A thread's keys move like nested loops over the ordered parameters, the
@@ -1990,17 +2026,15 @@ What automatic changes besides the direction. The first step decides: after
 although `Projection[3]` was never created; `Projection[4]` is then refused. Each thread
 finds its own direction.
 
+The automatic version was taken (decision 8). The code of section 6 has it. The tests of
+sections 10.12 and 10.13 were run again on that build, on both Pythons, with the same
+results; the random test of section 10.12 was run with its own rule changed to the one
+direction, and all 30,000 steps agree.
+
 ## 11. Open questions and what was not tested
 
 Open:
 
-- The direction of the ordering check. Decision 8 has the keys ascend, and a recursive
-  formula can ask for nested ItemSpaces downwards (section 10.14). Two ways to allow both
-  directions were built and tested: a direction given by the run for each parameter, and a
-  direction taken from the first step. Proposed: the second. It needs no setting, the
-  modeller does not have to know which way a formula happens to run, and each thread finds
-  its own direction. It is about 20 lines, against about 15 for a given direction, and
-  neither costs time.
 - Names: the other two run-time settings and the error classes. The prototype used
   `_mx_order`, `_mx_checked`, `DiscardedError` and `ReentrantError`. None is taken, and with
   decision 15 nothing that a model defines is exported under a name that starts with `_mx_`
