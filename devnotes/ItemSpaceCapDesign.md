@@ -235,7 +235,8 @@ about order instead:
    Model points identified by an unsorted ID are asked for by position, as `BasicTerm_SC`
    does with `idx`, or with the check off.
 7. **Only ascending.** A parameter that the formulas visit backwards needs the check off for
-   that Space, or to be left out of the order.
+   that Space, or to be left out of the order. Section 10.14 has two ways to allow both
+   directions, and section 11 has the question.
 
 Checked on the logic prototype (section 10.8):
 
@@ -1904,11 +1905,102 @@ In the compiled model the process grows by about 1.6 GB a second, and Ctrl-C doe
 iterable`. The same method in the exported class fixes both models, and mx2cy compiles it
 unchanged (tested). The maintainer rates it an edge case.
 
+### 10.14 The direction of the ordering check
+
+Decision 8 has the keys ascend. A recursive formula asks for the ItemSpaces of a nested
+Space upwards or downwards depending only on the order of its operands. In modelx, with
+`Inner[t0]` a nested parameterized Space and `RM(0)` asked for:
+
+| Formula of `RM(t)` | `Inner[t0]` is asked for with `t0` = |
+| --- | --- |
+| `RM(t + 1) / 1.05 + Inner[t].scr()` | 5, 4, 3, 2, 1, 0 |
+| `Inner[t].scr() + RM(t + 1) / 1.05` | 0, 1, 2, 3, 4, 5 |
+
+Three versions of the check were built side by side, with the same interface:
+
+- **Ascending only**, as decision 8 stands.
+- **A given direction.** The run gives a direction for each ordered parameter: `"-t0"` in
+  the order tuple runs downwards. It is one direction for the Space, for every thread.
+- **Automatic.** A thread's keys move like nested loops over the ordered parameters, the
+  first one outermost. Each loop runs one way, which is taken from its first step. When an
+  outer parameter moves, the parameters inside it start again and may run either way. There
+  is no setting.
+
+All three keep the guarantee: between two discards of everything a thread creates a key at
+most once, so a discarded ItemSpace is never calculated again without an error.
+
+The recursive formula on the exported model, with the nested Space capped at 1:
+
+| | `RM(t+1)/1.05 + Inner[t].scr()` | `Inner[t].scr() + RM(t+1)/1.05` |
+| --- | --- | --- |
+| Ascending only | Error at `Inner[10]` | Runs |
+| A given direction, `t0` downwards | Runs | Error at `Inner[1]` |
+| Automatic | Runs | Runs |
+
+Where it runs, 12 ItemSpaces are calculated, one per `t0`, and the value is modelx's.
+
+What each accepts, on `Inner[t0, shock]` with a cap of 2:
+
+| The run | Ascending only | A given direction | Automatic |
+| --- | --- | --- | --- |
+| `t0` outer, both upwards | Runs | Runs | Runs |
+| `t0` outer and downwards | Error | Runs with `("-t0", "shock")` | Runs |
+| `t0` upwards, `shock` downwards | Error | Runs with `("t0", "-shock")` | Runs |
+| `shock` changes its way each time `t0` moves | Error | Error under every declaration | Runs |
+| `shock` outer | Runs with the order `("shock", "t0")` | The same | The same |
+| `shock` outer, `t0` downwards | Error | Runs with `("shock", "-t0")` | Runs with `("shock", "t0")` |
+| Back to a `t0` that was left | Error | Error | Error |
+| Arguments that cannot be compared | `TypeError` | `TypeError` | `TypeError` |
+
+Automatic takes the direction from the first step, so it does not find which parameter is
+the outer loop. That still comes from the declaration of the Space or from the order tuple.
+
+| Tried | Result |
+| --- | --- |
+| Each version against a specification that remembers every key and judges the whole sequence: every sequence of requests of length 5 to 7, for Spaces of 1 to 3 parameters and every choice of ordered parameters | 797,348 sequences for ascending only and for automatic, 3,469,292 for a given direction with every direction: each request accepted or refused as the specification says |
+| 20,000 random sequences each, with keys out of turn and restarts | About 130,000 requests each, all as the specification says. No key accepted twice. |
+| In the capped pool of section 10.8, `Inner[t0, shock]` with a cap of 2, 300 random runs each | No wrong value, and no ItemSpace calculated twice between two discards of everything |
+| The compiled prototype with one integer parameter: about 27,000 random steps each, with `del` and discards | Every request as the rule says. No key created twice between two discards. |
+| The compiled prototype: `del` of the last key and then that key again; a held ItemSpace asked for again; the check off | Error; the ItemSpace that is held; nothing refused. In all three. |
+| Two threads under one setting, one upwards and one downwards | Automatic: both run. The other two: the thread that goes downwards gets the error. |
+| lifelib `TradLife_A_EX1`, `risk_margin(0)`, ascending only against automatic | The same. With a nested cap of 10 both run, with identical results and 160 nested ItemSpaces per point. With 8 and with 1 both raise at the same request, which goes back to a discarded ItemSpace. |
+| The compiled tests and the random sequences on free-threaded Python 3.14 | The same results |
+
+How much code each takes:
+
+| | Ascending only | A given direction | Automatic |
+| --- | --- | --- | --- |
+| The check for several parameters, shared code that is written once | 25 lines | 38 lines, 13 more | 36 lines, 11 more |
+| The check generated for a Space with one integer parameter | As in section 6 | 3 lines more: 8 added or changed, 5 of them in place of others | 10 lines more: 17 added or changed, 7 of them in place of others |
+| What the run has to say | Nothing | The direction of each parameter that runs downwards | Nothing |
+
+The 13 lines of a given direction are a small class that compares the other way round and
+the reading of the `-`. The lines of automatic are the search for the first ordered
+parameter that differs and the record of which way each runs.
+
+Time, cap 1 with the check on, µs per point, best and median of 15 rounds:
+
+| | Ascending only | A given direction | Automatic |
+| --- | ---: | ---: | ---: |
+| Upwards | 57.7 / 67.6 | 56.9 / 64.4 | 57.7 / 64.7 |
+| Downwards | | 57.0 / 65.5 | 57.8 / 62.9 |
+
+What automatic changes besides the direction. The first step decides: after
+`Projection[5]`, asking for `Projection[3]` is accepted, where ascending only refuses it
+although `Projection[3]` was never created; `Projection[4]` is then refused. Each thread
+finds its own direction.
+
 ## 11. Open questions and what was not tested
 
 Open:
 
-- Whether a parameter can be ordered descending, for Spaces that the formulas visit backwards.
+- The direction of the ordering check. Decision 8 has the keys ascend, and a recursive
+  formula can ask for nested ItemSpaces downwards (section 10.14). Two ways to allow both
+  directions were built and tested: a direction given by the run for each parameter, and a
+  direction taken from the first step. Proposed: the second. It needs no setting, the
+  modeller does not have to know which way a formula happens to run, and each thread finds
+  its own direction. It is about 20 lines, against about 15 for a given direction, and
+  neither costs time.
 - Names: the other two run-time settings and the error classes. The prototype used
   `_mx_order`, `_mx_checked`, `DiscardedError` and `ReentrantError`. None is taken, and with
   decision 15 nothing that a model defines is exported under a name that starts with `_mx_`
@@ -1928,8 +2020,14 @@ Open:
 - What `use_slots=False` promises. Its documentation says it exports "as modelx v0.32.0 and
   earlier does". With `use_item_cap` off that still holds. Whether `use_item_cap=True` can
   be combined with `use_slots=False`, which puts the cap code in that output too.
-- Whether the ordering check is on by default for a capped Space. The maintainer asked for the
-  error, which suggests yes, with a per-Space switch.
+- Whether the ordering check is on by default for a capped Space, and how it is set.
+  Proposed: on by default, since decision 4 makes asking for a discarded ItemSpace an error
+  and the check is what raises it. One setting for each Space, set through a method as the
+  cap is: `_mx_set_item_order(order)`, read as `_mx_item_order`. It takes `True` for every
+  parameter in the declared order, `False` for no check, or a tuple of parameter names,
+  most significant first. Changing it discards every ItemSpace of the Space, as a change of
+  cap does, so that the check always starts afresh. On a model exported without the cap
+  code it reads `False` and setting it raises, as for the cap. Not built.
 - Whether "least recently used" is ever needed in place of "oldest created".
 - Where the cap of a nested Space is read from: its own object inside each outer ItemSpace,
   or the Space it was copied from. The logic prototype kept the cap per Space class. The
