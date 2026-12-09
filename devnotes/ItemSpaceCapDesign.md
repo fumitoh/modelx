@@ -87,6 +87,16 @@ The cap is a setting of the run. It is chosen on the exported or compiled model 
 which the export option `use_item_cap` switches on and which is off by default (decision
 13). Changing the cap discards the ItemSpaces of the Space (section 5.12).
 
+```python
+m.export("BasicTerm_SC_nomx", use_item_cap=True)        # in modelx
+
+from BasicTerm_SC_nomx import mx_model                  # the exported or compiled model
+Projection = mx_model.Projection
+Projection._mx_set_item_cap(1)                          # one ItemSpace per thread
+Projection._mx_item_cap                                 # 1
+Projection._mx_clear_items()                            # discard everything (section 5.8)
+```
+
 When a thread asks for an ItemSpace it does not hold and the cap is reached, the oldest one it
 holds is discarded, cleared and rebound to the new arguments. No memory is allocated after the
 first `K`. Asking again for a discarded ItemSpace raises an error.
@@ -137,6 +147,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 21 | Discarding everything: an ItemSpace in use, and the handles | The action raises the error of section 5.4 when an ItemSpace of the thread is in use, and discards nothing. The handles issued for what it discards go stale at once. The action and a change of cap are then one routine (section 5.8). |
 | 22 | Discarding everything for a Space that has no cap | The action empties the dictionary of the Space, which all threads share. With a cap it stays the calling thread's own (section 5.8). |
 | 23 | A model exported without the cap code | Setting a cap raises an error that says the model was exported without the cap code. The discard-everything action exists and empties the dictionary of the Space. Both are plain methods of the hand-written base class, so the generated classes stay as they are today (sections 5.8 and 7). |
+| 24 | The run-time names | `Space._mx_set_item_cap(cap)` sets the cap and `Space._mx_item_cap` reads it. `Space._mx_clear_items()` is the discard-everything action, named after `clear_items()` of modelx. They keep the `_mx_` prefix because they are on the Space object beside the model's own names (sections 6 and 7). |
 
 ## 5. Semantics
 
@@ -351,9 +362,10 @@ def total_cf_chunked():               # adds the chunks in order, on one thread
 
 ### 5.8 Discarding everything at a boundary
 
-A separate action that discards all ItemSpaces the calling thread holds for a Space and
-restarts the ordering check. For a Space that has no cap it empties the dictionary of the
-Space (decision 22, below). The driving script calls it where it knows a chunk is finished.
+A separate action, `Space._mx_clear_items()` (decision 24), that discards all ItemSpaces
+the calling thread holds for a Space and restarts the ordering check. For a Space that has
+no cap it empties the dictionary of the Space (decision 22, below). The driving script
+calls it where it knows a chunk is finished.
 It is cheap, because the ItemSpaces are cleared when they are reused, not at once. It is also
 what reuse does to nested ItemSpaces (section 5.10), and what a change of cap does in every
 thread (section 5.12).
@@ -553,11 +565,12 @@ alternatives.
 Decision 19. Changing the cap of a parameterized Space discards every ItemSpace of that
 Space.
 
-- **How it is set.** By a method of the Space that takes `None` or a positive integer. Any
-  other value raises `ValueError`, and a mistyped name raises as any missing method does.
-  The script does not assign the stored value. A model exported without the cap code has
-  no cap to set (decision 13): there the method raises an error that says so, and it does
-  the same on a Space that has no parameters (decision 23).
+- **How it is set.** By `Space._mx_set_item_cap(cap)` (decision 24), a method that takes
+  `None` or a positive integer. Any other value raises `ValueError`, and a mistyped name
+  raises as any missing method does. `Space._mx_item_cap` reads the cap, as `None` or the
+  number, and cannot be assigned. A model exported without the cap code has no cap to set
+  (decision 13): there the method raises an error that says so, and it does the same on a
+  Space that has no parameters (decision 23). `_mx_item_cap` is `None` in both cases.
 - **The value it already has.** Nothing happens, and nothing is discarded.
 - **The calling thread.** Everything it holds is discarded at once, as by the action of
   section 5.8. The handles issued for them go stale at once, the ordering check starts
@@ -606,8 +619,13 @@ three others.
 
 ## 6. Generated code, as prototyped
 
-The prototype patched the mx2cy output of `BasicTerm_SC` (Cython pure Python mode). Names are
-placeholders. Local variables and the fields of the handle are written short here (`w`, `K`,
+The prototype patched the mx2cy output of `BasicTerm_SC` (Cython pure Python mode). Three
+names are decided (decision 24): `_mx_set_item_cap`, `_mx_item_cap` and `_mx_clear_items`.
+The other names are placeholders, among them `_mx_cap`, the field that holds the cap as a
+number, with 0 for `None`. The prototypes of sections 10.9 to 10.13 were run under earlier
+names for the three: `_mx_set_max_cache`, `_mx_max_cache` and `_mx_discard_all`. The last
+build has the names of this section and gives the same results (section 10.13).
+Local variables and the fields of the handle are written short here (`w`, `K`,
 `st`, `h`, `_w`) so that the sketches can be read; generated code has to give them the `_mx_`
 prefix (section 7, Names). The sketches also write the instance as `self`, as today's export
 does; by decision 16 generated code names it `_self`. The pure-Python export would carry the
@@ -687,7 +705,7 @@ def __call__(self, idx: cython.longlong):
         st = self._mx_state()                           # the calling thread's record
         if st.epoch != self._mx_epoch:                  # the cap was changed by another thread
             self._mx_catch_up(st)
-        K = self._mx_max_cache
+        K = self._mx_cap
     if K <= 0:                                          # no cap
         root = self._mx_itemspaces.get(idx)             # one lookup
         if root is None:
@@ -731,7 +749,7 @@ def __delitem__(self, item):
         st = self._mx_state()
         if st.epoch != self._mx_epoch:
             self._mx_catch_up(st)
-        K = self._mx_max_cache
+        K = self._mx_cap
     if K <= 0:                                          # no cap: today's code
         del self._mx_itemspaces[item]
         return
@@ -747,9 +765,9 @@ def __delitem__(self, item):
     w._mx_clear()                                       # its values go now, its handles are stale
     st.free.append(w)                                   # the first to be reused
 
-def _mx_discard_all(self):                              # the action of section 5.8
+def _mx_clear_items(self):                              # the action of section 5.8
     self._mx_discard_own()                              # raises, with nothing discarded, if one is in use
-    if self._mx_max_cache <= 0:                         # no cap: the dictionary of the Space
+    if self._mx_cap <= 0:                               # no cap: the dictionary of the Space
         self._mx_itemspaces.clear()
 
 def _mx_discard_own(self):                              # what the calling thread holds
@@ -769,18 +787,22 @@ def _mx_discard_own(self):                              # what the calling threa
     st.first = st.last = None
     st.high = -1                                        # the ordering check starts again
 
-def _mx_set_max_cache(self, cap):                       # the method that sets the cap
+@property
+def _mx_item_cap(self):                                 # for the script to read
+    return self._mx_cap if self._mx_cap > 0 else None
+
+def _mx_set_item_cap(self, cap):                        # the method that sets the cap
     if cap is None:
         K = 0
     elif isinstance(cap, int) and not isinstance(cap, bool) and cap >= 1:
         K = cap
     else:
         raise ValueError("the cap must be None or a positive integer, not %r" % (cap,))
-    if K == self._mx_max_cache:
+    if K == self._mx_cap:
         return                                          # the value it has: nothing happens
     self._mx_discard_own()                              # the calling thread's, at once
     self._mx_itemspaces.clear()                         # those created without a cap
-    self._mx_max_cache = K
+    self._mx_cap = K
     self._mx_epoch += 1                                 # the other threads find it at their next use
     st: _TState = self._mx_state()
     st.epoch = self._mx_epoch
@@ -789,7 +811,7 @@ def _mx_set_max_cache(self, cap):                       # the method that sets t
 def _mx_catch_up(self, st):                             # the cap was changed by another thread
     self._mx_discard_own()                              # raises if one of this thread's is in use
     st.epoch = self._mx_epoch
-    del st.free[self._mx_max_cache:]
+    del st.free[self._mx_cap:]
 ```
 
 Points of order:
@@ -813,8 +835,31 @@ Points of order:
   objects than the cap, and either order gives the same result.
 - **The ordering check raises for a key equal to the highest one**, which is what a key is
   after its own `del`.
-- **The stored cap is for the script to read, not to assign.** A direct assignment would
-  skip the discard.
+- **The cap is for the script to read, not to assign.** A direct assignment would skip the
+  discard. `_mx_item_cap` is a property without a setter, and the field `_mx_cap` is not
+  reachable from a script in the compiled model.
+
+What every Space has from the hand-written base class, `BaseSpace` in `_mx_sys.py`
+(decision 23). A model exported without the cap code has only these. With the cap code, the
+members generated for a parameterized Space class take their place:
+
+```python
+@property
+def _mx_item_cap(self):
+    return None
+
+def _mx_set_item_cap(self, cap):
+    raise RuntimeError("this Space has no cap to set: it has no parameters, "
+                       "or the model was exported without the cap code")
+
+def _mx_clear_items(self):
+    try:
+        itemspaces = self._mx_itemspaces
+    except AttributeError:                              # not a parameterized Space
+        return
+    if itemspaces is not None:
+        itemspaces.clear()
+```
 
 The handle, with one generated method per Cells (40 methods, about 480 lines, for
 `Projection`):
@@ -870,7 +915,7 @@ modelx:
 | `modelx/core/space.py`, `modelx/core/cells.py` | The check of decision 15, where a formula of a Space or of a Cells is made (Names, below). Not part of the exporter, and a task of its own (fumitoh/modelx#302). |
 | `Exporter.__init__`, `export_model`, `Model.export` | One new parameter, `use_item_cap`, True or False and off by default: whether the cap code is generated (decision 13). No new check. |
 | `SpaceTranslator` templates | With the option on, for every parameterized Space class: the capped `__call__` and `__delitem__` in place of today's, the method that sets the cap, the discard-everything action, and the tree reuse. For it and for the class of every Space below it: `_mx_clear` from the cache variables, the handle class, and `__slots__` entries for the new attributes, collected next to the statements that assign them. A Space that is neither parameterized nor below a parameterized Space is generated as today. With the option off, every class is generated without any of this. |
-| `modelx/export/_mx_sys.py` | The per-thread record and the error classes. Two plain methods of `BaseSpace`, which every export has (decision 23): the discard-everything action in the form that empties the dictionary, and a method that sets the cap and only raises. With the option on, the methods generated for a parameterized Space class take their place. |
+| `modelx/export/_mx_sys.py` | The per-thread record and the error classes. Three plain members of `BaseSpace`, which every export has (decisions 23 and 24): `_mx_clear_items()` in the form that empties the dictionary, `_mx_set_item_cap()`, which only raises, and `_mx_item_cap`, which is `None`. With the option on, the members generated for a parameterized Space class take their place. |
 | Tests | The option is off by default, so the default output and the golden files of `test_default_output_matches_golden` in `modelx/tests/export/test_locked_spaces.py` do not change. The output with the option on, which differs for every model that has a parameterized Space, gets tests and golden files of its own. |
 | `export_model` docstring, release notes | The rules of section 5, in particular 5.4 and 5.6. |
 
@@ -1837,6 +1882,18 @@ exported, and the package was compiled with modelx-cython as it is today.
 | mx2cy | Translates and compiles the package unchanged |
 | The same two methods under the cap code of section 6 | The generated methods of `Projection` take their place: every test of this section and of section 10.12 for decision 19 gives the same results. On `Data`, which has no parameters, setting a cap raises the error of the base class and the action does nothing. |
 
+The last build has the names of decision 24 and is the code of section 6: the cap code
+under `_mx_set_item_cap`, `_mx_item_cap` and `_mx_clear_items`, on a base class with the
+three members of decision 23.
+
+| Tried | Result |
+| --- | --- |
+| Every test of this section and of section 10.12 for decision 19, on both Pythons, the stress runs included | The same results |
+| `Projection._mx_item_cap` | `None` without a cap, the number with one |
+| `Projection._mx_item_cap = 5` | `AttributeError`: not writable |
+| `Projection._mx_cap`, the field | `AttributeError`: a script cannot reach it in the compiled model |
+| On `Data`, which has no parameters | `_mx_item_cap` is `None`, `_mx_set_item_cap(3)` raises the error of the base class, `_mx_clear_items()` does nothing |
+
 Seen while testing, and separate from this design: `list(Space)`, `for x in Space` and
 `x in Space` never end on an exported parameterized Space today
 (fumitoh/modelx-cython#70). The class has `__getitem__` and no `__iter__`, so Python asks
@@ -1852,19 +1909,13 @@ unchanged (tested). The maintainer rates it an edge case.
 Open:
 
 - Whether a parameter can be ordered descending, for Spaces that the formulas visit backwards.
-- Names: the method that sets the cap and the way to read it, the other run-time settings,
-  the error classes, the discard-everything action. The prototype used
-  `_mx_set_max_cache(cap)`, `_mx_max_cache`, `_mx_order`, `_mx_checked`,
-  `_mx_discard_all()`, `DiscardedError` and `ReentrantError`. None is taken, and with
+- Names: the other two run-time settings and the error classes. The prototype used
+  `_mx_order`, `_mx_checked`, `DiscardedError` and `ReentrantError`. None is taken, and with
   decision 15 nothing that a model defines is exported under a name that starts with `_mx_`
-  (sections 7 and 10.10). By decision 19 the cap is set through a method. Whether the other
-  two settings are attributes to assign or methods to call is still open: a mistyped
-  attribute is accepted silently in a `use_slots=False` export, and a method raises in both.
-  The export option is `use_item_cap` (decision 13). Proposed to go with it:
-  `_mx_set_item_cap(cap)` to set the cap and `_mx_item_cap` to read it, in place of the
-  prototype's `max_cache`, and `_mx_clear_items()` for the discard-everything action, after
-  `clear_items()` of modelx, which deletes every ItemSpace of a Space. None of the three is
-  taken.
+  (sections 7 and 10.10). Whether the two settings are attributes to assign or methods to
+  call is part of this: a mistyped attribute is accepted silently in a `use_slots=False`
+  export, and a method raises in both. Where a script gets the error classes from is open
+  too. The names of the cap and of the discard-everything action are decided (decision 24).
 - The local variable `val` of the cache methods (fumitoh/modelx#298, section 7). Proposed:
   it gets the prefix. That changes every cache method of the default output, so it fits best
   with decision 16, which changes the text of every generated method anyway (step 1 of
