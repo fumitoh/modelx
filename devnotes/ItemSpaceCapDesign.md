@@ -17,7 +17,8 @@ Live modelx models are not supported.
 **Origin:** fumitoh/modelx#276. Related: fumitoh/modelx#290 (the `collect` proposal, section 9),
 fumitoh/modelx#297 (section 5.10), fumitoh/modelx#298 (the `val` fault, section 10.10),
 fumitoh/modelx#299 (the name `self`, section 7), fumitoh/modelx#300 (a formula that binds
-`_self`, section 7) and fumitoh/modelx#302 (the rule on parameter names, section 7).
+`_self`, section 7), fumitoh/modelx#302 (the rule on parameter names, section 7) and
+fumitoh/modelx#303 (a Reference of the model that starts with an underscore, section 10.10).
 **Companion note:** `devnotes/ModelPointInputDesign.md`, on loading the model point table.
 
 Section 4 lists the decisions, all of which the maintainer made or agreed to. Section 11 lists
@@ -150,6 +151,8 @@ The maintainer chose or agreed to every one of these in the session.
 | 23 | A model exported without the cap code | Setting a cap raises an error that says the model was exported without the cap code. The discard-everything action exists and empties the dictionary of the Space. Both are plain methods of the hand-written base class, so the generated classes stay as they are today (sections 5.8 and 7). |
 | 24 | The run-time names | `Space._mx_set_item_cap(cap)` sets the cap and `Space._mx_item_cap` reads it. `Space._mx_clear_items()` is the discard-everything action, named after `clear_items()` of modelx. They keep the `_mx_` prefix because they are on the Space object beside the model's own names (sections 6 and 7). |
 | 25 | The ordering check: its default and its setting | It is on by default for a capped Space. `Space._mx_set_item_order(order)` sets it and `Space._mx_item_order` reads it. It takes `True` for every parameter in the declared order, `False` for no check, or a tuple of parameter names, most significant first. Changing it discards every ItemSpace of the Space, as a change of cap does. On a model exported without the cap code it reads `False`, and setting it raises (section 5.3). |
+| 26 | A Reference of the model whose name starts with an underscore | modelx refuses it. It is a task of its own, fumitoh/modelx#303, outside the steps of section 12 (section 10.10). |
+| 27 | `use_item_cap=True` together with `use_slots=False` | Allowed. The cap code is generated in the output without `__slots__` too (section 7). |
 
 ## 5. Semantics
 
@@ -1033,6 +1036,14 @@ The option is off by default. A model has to be exported with the option before 
 be set on it at run time, and an export that does not ask for the cap code is not changed by
 this design.
 
+Decision 27. `use_item_cap=True` can be combined with `use_slots=False`. Nothing in the cap
+code needs `__slots__`: the logic prototypes of sections 10.8 and 10.14 ran on exports
+without it. A model that cannot be exported with `__slots__`, because a Cells shares its
+name with a parameter or a Reference, would otherwise have no cap at all. One difference is
+left. Without `__slots__` a script can add an attribute to an ItemSpace, and a reused
+ItemSpace keeps it (section 10.15). The documentation of `use_slots=False` says that it
+exports "as modelx v0.32.0 and earlier does"; that holds while `use_item_cap` is off.
+
 Decision 23. On a model exported without the cap code, setting a cap raises an error that
 says so, and the discard-everything action exists and empties the dictionary of the Space.
 Both are plain methods of `BaseSpace` in the hand-written `_mx_sys.py`. The generated
@@ -1551,15 +1562,24 @@ and its export.
 | Name of | Result |
 | --- | --- |
 | A Cells | Never. `new_cells("_mx_order", ...)` and `defcells` on a function of that name succeed, but the Cells is named after the formula or `Cells1`. `rename` raises `ValueError`. |
-| A Reference in a Space | Refused, `ValueError`. |
+| A Reference in a Space, by attribute assignment or `set_ref` | Refused, `ValueError`. |
+| A Reference in a Space, by `new_space(refs=)` | Accepted. Lost when the model is written and read back; `AttributeError` in the exported model where a formula reads it. |
+| A Reference that a Space formula returns | Accepted. `AttributeError` in the exported model where a formula reads it. |
 | A Reference of the model | Accepted: modelx does not check this name. The exporter leaves out every Reference whose name starts with an underscore, so it never becomes an attribute. A formula that reads it gets `AttributeError` in the exported model today, or the generated attribute of that name if there is one. |
 | A Space, by `new_space` or `rename` | Refused, `ValueError`. |
 | A macro | Refused, `ValueError`. |
 | **A Space parameter** | **Accepted**, in the formula or by `space.parameters = (...)`. Exported as an attribute of that name on every Space of the ItemSpace's tree. |
 | **A Cells parameter** | **Accepted.** A local variable of the generated methods. |
 
-None of the accepted names gave a warning. Decision 15 refuses the last two. A Reference of
-the model stays as it is (section 11).
+None of the accepted names gave a warning. Decision 15 refuses the last two. Decision 26
+refuses a Reference of the model (fumitoh/modelx#303). There, `m._rate = 0.05` is lost when
+the model is written and read back, because every version of the writer skips such names,
+and a formula that reads `_mx_cells` returns the dictionary of the generated Space in the
+exported model where modelx returns the Reference. With a prototype of the check in
+`ModelImpl.set_attr`, the test suite of modelx gives the 2 failures it gives without it, and
+16 tests of `modelx/tests/core/base/test_extattrs.py` stop in fixtures that set such a
+Reference on purpose. The two routes of the table that neither decision covers are in
+section 11.
 
 No issue was filed for the conflict between parameter names and generated names in
 fumitoh/modelx before the session. The nearest records were fumitoh/modelx#271, case 2 (a
@@ -2108,6 +2128,42 @@ sections 10.12 and 10.13 were run again on that build, on both Pythons, with the
 results; the random test of section 10.12 was run with its own rule changed to the one
 direction, and all 30,000 steps agree.
 
+### 10.15 What a reused ItemSpace keeps
+
+Found while checking decision 27. A new ItemSpace copies the References of its Space when it
+is created (`_mx_copy_refs`). A reused one keeps those it had: reuse clears the values and
+assigns the new arguments (sections 5.9 and 5.10), and nothing more.
+
+A Space `P[i]` with a Reference `rate = 0.05` and a Cells `f` that returns `rate * (i + 1)`,
+on the logic prototype of section 10.8:
+
+| The script | Without a cap | Cap 1 |
+| --- | --- | --- |
+| `P[0].f()`, then `P.rate = 0.10`, then `P[1].f()` | 0.05, then 0.20 | 0.05, then 0.10 |
+| The same with everything discarded before the change | | 0.05, then 0.10 |
+
+Without a cap `P[1]` is a new ItemSpace and takes the new `rate`. With a cap it is the object
+that was `P[0]`, with the old one. The values differ and nothing reports it. Discarding
+everything does not help, because the objects are kept.
+
+With one step added to reuse, the References of the Space copied again as at creation:
+
+| Tried | Result |
+| --- | --- |
+| The script above, cap 1, with and without the discard | 0.05, then 0.20, as without a cap |
+| The compiled prototype: a Reference of `Projection` changed between two model points | Before: `Projection[1]` has the changed Reference without a cap and the old one with cap 1. With the step: the changed one in both. |
+| Every earlier test of sections 10.8 and 10.12 to 10.14 with the step, the compiled ones on both Pythons | The same results |
+| The cost of the step | 43 ns for the four References of `Projection`, called from Python. Per point it does not show: 58.4 against 57.2 µs at cap 1 and 70.7 against 70.6 at cap 1000, best of 25 rounds. |
+
+An attribute that a script adds to an ItemSpace, which only an export without `__slots__`
+allows:
+
+| | Result |
+| --- | --- |
+| Without a cap: `P[0].note = "checked"`, then `P[1]` | `P[1]` has no `note` |
+| Cap 1: the same | `P[1]` has `note`, since it is the same object |
+| The default export, with `__slots__` | `P[0].note = "checked"` raises `AttributeError` |
+
 ## 11. Open questions and what was not tested
 
 Open:
@@ -2122,14 +2178,19 @@ Open:
   it gets the prefix. That changes every cache method of the default output, so it fits best
   with decision 16, which changes the text of every generated method anyway (step 1 of
   section 12), unless the wrong values are fixed earlier on their own.
-- A Reference of the model whose name starts with an underscore. It is the one name of that
-  kind that modelx still accepts (section 10.10). It cannot be assigned over a generated
-  name, because the exporter leaves it out. But a formula that reads it gets `AttributeError`
-  in the exported model, or the generated attribute of that name. Whether modelx refuses it
-  as well.
-- What `use_slots=False` promises. Its documentation says it exports "as modelx v0.32.0 and
-  earlier does". With `use_item_cap` off that still holds. Whether `use_item_cap=True` can
-  be combined with `use_slots=False`, which puts the cap code in that output too.
+- Two more routes give a model a Reference whose name starts with an underscore:
+  `new_space(refs=)` and a Reference that a Space formula returns (section 10.10). Decisions
+  15 and 26 do not cover them. The exported model raises `AttributeError` where a formula
+  reads such a Reference. fumitoh/modelx#303 lists them as related.
+- What a reused ItemSpace does with the References of its Space (section 10.15). A new
+  ItemSpace copies them; a reused one keeps those it had. A script that changes a Reference
+  of the Space between two model points gets other values with a cap than without one, with
+  no error. Proposed: reuse copies the References again, as creation does, one step more in
+  the lists of sections 5.9 and 5.10. Built and tested: 43 ns per reuse.
+- An attribute that a script adds to an ItemSpace of an export without `__slots__` stays on
+  the object when it is reused (section 10.15). Proposed: leave it and say so in the
+  documentation. Such an attribute is not part of the model, and removing it would cost a
+  look at the object at every reuse.
 - Whether "least recently used" is ever needed in place of "oldest created".
 - Where the cap of a nested Space is read from: its own object inside each outer ItemSpace,
   or the Space it was copied from. The logic prototype kept the cap per Space class. The
@@ -2161,7 +2222,8 @@ The rule on parameter names (decision 15) is not one of these steps. It is a tas
 own, fumitoh/modelx#302: a parameter of a Space or of a Cells that starts with an underscore
 is refused where the formula is set, in modelx itself, with its tests, the tests it changes,
 the documentation and the release note (section 7). It touches neither the exporter nor
-modelx-cython, and it merges before the Tool API plan.
+modelx-cython, and it merges before the Tool API plan. The rule on the References of the
+model (decision 26, fumitoh/modelx#303) is a task of its own as well.
 
 The steps below rely on it. What is exposed while it is not in:
 
