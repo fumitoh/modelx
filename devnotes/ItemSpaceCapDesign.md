@@ -94,6 +94,7 @@ from BasicTerm_SC_nomx import mx_model                  # the exported or compil
 Projection = mx_model.Projection
 Projection._mx_set_item_cap(1)                          # one ItemSpace per thread
 Projection._mx_item_cap                                 # 1
+Projection._mx_item_order                               # ("idx",): the ordering check is on (section 5.3)
 Projection._mx_clear_items()                            # discard everything (section 5.8)
 ```
 
@@ -148,6 +149,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 22 | Discarding everything for a Space that has no cap | The action empties the dictionary of the Space, which all threads share. With a cap it stays the calling thread's own (section 5.8). |
 | 23 | A model exported without the cap code | Setting a cap raises an error that says the model was exported without the cap code. The discard-everything action exists and empties the dictionary of the Space. Both are plain methods of the hand-written base class, so the generated classes stay as they are today (sections 5.8 and 7). |
 | 24 | The run-time names | `Space._mx_set_item_cap(cap)` sets the cap and `Space._mx_item_cap` reads it. `Space._mx_clear_items()` is the discard-everything action, named after `clear_items()` of modelx. They keep the `_mx_` prefix because they are on the Space object beside the model's own names (sections 6 and 7). |
+| 25 | The ordering check: its default and its setting | It is on by default for a capped Space. `Space._mx_set_item_order(order)` sets it and `Space._mx_item_order` reads it. It takes `True` for every parameter in the declared order, `False` for no check, or a tuple of parameter names, most significant first. Changing it discards every ItemSpace of the Space, as a change of cap does. On a model exported without the cap code it reads `False`, and setting it raises (section 5.3). |
 
 ## 5. Semantics
 
@@ -195,7 +197,22 @@ about order instead:
 - The check cannot tell "discarded" from "never asked for": after asking for 1, 2 and 10,
   asking for 5 raises as well. The message covers both: `InnerProj[0, 0, 0] is discarded or
   was skipped: this thread has moved on to [0, 6, 0]`.
-- The check is optional per Space, because some Spaces are not visited in order.
+- **The check is on by default, and each Space has its own setting** (decision 25), because
+  some Spaces are not visited in order. `Space._mx_set_item_order(order)` sets it and
+  `Space._mx_item_order` reads it:
+  - `True`, the default: every parameter is ordered, in the order the Space declares them.
+  - `False`: no check.
+  - A tuple of parameter names, most significant first (items 3 and 4 below).
+
+  It is a method for the reason the cap is: a mistyped name raises. `_mx_item_order` reads
+  `False` or the tuple of names, and cannot be assigned.
+- **Changing the setting discards every ItemSpace of the Space**, as a change of cap does
+  (section 5.12) and by the same routine: the calling thread's at once, those created
+  without a cap at once, the other threads' at their next use. The check then always starts
+  afresh. Setting the value it has does nothing. Without a cap the check has no effect, but
+  the setting can be made beforehand.
+- **On a model exported without the cap code**, `_mx_item_order` reads `False` and
+  `_mx_set_item_order()` raises the error that says so, as for the cap (decision 23).
 - **The direction is taken from the first step.** The second new key a thread asks for may
   lie either way from the first, and that sets the direction until everything is discarded.
   After `Projection[5]`, asking for `Projection[3]` is accepted, and `Projection[4]` is then
@@ -230,7 +247,8 @@ about order instead:
    the parameters inside it start again and may then run either way.
 3. **The run can name the ordered parameters, most significant first**, per Space. Which
    parameter is the outer loop belongs to the run, not to the model: `Projection[idx, scen_id]`
-   driven with the scenarios as the outer loop needs the order `("scen_id", "idx")`.
+   driven with the scenarios as the outer loop needs
+   `Projection._mx_set_item_order(("scen_id", "idx"))`.
 4. **A parameter left out of that list is not ordered.** ItemSpaces that agree on the ordered
    parameters may then be asked for in any order. To keep the error exact among them, the
    thread remembers the keys it has created for the current values of the ordered parameters,
@@ -640,10 +658,12 @@ three others.
 
 ## 6. Generated code, as prototyped
 
-The prototype patched the mx2cy output of `BasicTerm_SC` (Cython pure Python mode). Three
-names are decided (decision 24): `_mx_set_item_cap`, `_mx_item_cap` and `_mx_clear_items`.
-The other names are placeholders, among them `_mx_cap`, the field that holds the cap as a
-number, with 0 for `None`. The prototypes of sections 10.9 to 10.13 were run under earlier
+The prototype patched the mx2cy output of `BasicTerm_SC` (Cython pure Python mode). Five
+names are decided (decisions 24 and 25): `_mx_set_item_cap`, `_mx_item_cap`,
+`_mx_clear_items`, `_mx_set_item_order` and `_mx_item_order`. The other names are
+placeholders, among them `_mx_cap`, the field that holds the cap as a number, with 0 for
+`None`, and `_mx_ordered`, the field that says whether the ordering check is on, which is
+set to true when a Space object is made. The prototypes of sections 10.9 to 10.13 were run under earlier
 names for the three: `_mx_set_max_cache`, `_mx_max_cache` and `_mx_discard_all`. The last
 build has the names of this section and gives the same results (section 10.13).
 Local variables and the fields of the handle are written short here (`w`, `K`,
@@ -742,7 +762,7 @@ def __call__(self, idx: cython.longlong):
         d: cython.int = 0
         if st.seen:                                     # which way from the key asked for last
             d = 1 if idx > st.high else -1 if idx < st.high else 0
-            if self._mx_order and (d == 0 or d == -st.way):
+            if self._mx_ordered and (d == 0 or d == -st.way):
                 raise DiscardedError("Projection[%d] is discarded" % idx)
         if len(st.cache) >= K:                          # the cap is reached: the oldest goes
             w = st.first
@@ -820,6 +840,32 @@ def _mx_discard_own(self):                              # what the calling threa
 def _mx_item_cap(self):                                 # for the script to read
     return self._mx_cap if self._mx_cap > 0 else None
 
+@property
+def _mx_item_order(self):                               # the ordered parameters, or False
+    return ("idx",) if self._mx_ordered else False
+
+def _mx_set_item_order(self, order):                    # the method that sets the ordering check
+    names = ("idx",)                                    # generated: the parameters of the Space
+    given = order
+    if order is True:
+        order = names
+    elif order is not False:
+        try:
+            order = None if isinstance(order, str) else tuple(order)
+        except TypeError:
+            order = None
+        if not order or len(set(order)) != len(order) or not set(order) <= set(names):
+            raise ValueError("the order must be True, False or a tuple of parameters out of %r, not %r"
+                             % (names, given))
+    if order == self._mx_item_order:
+        return                                          # the value it has: nothing happens
+    self._mx_discard_own()                              # as a change of cap does
+    self._mx_itemspaces.clear()
+    self._mx_ordered = order is not False
+    self._mx_epoch += 1
+    if self._mx_tls is not None:                        # no store is made for a Space that never had a cap
+        self._mx_state().epoch = self._mx_epoch
+
 def _mx_set_item_cap(self, cap):                        # the method that sets the cap
     if cap is None:
         K = 0
@@ -866,7 +912,11 @@ Points of order:
   own `del`.
 - **The cap is for the script to read, not to assign.** A direct assignment would skip the
   discard. `_mx_item_cap` is a property without a setter, and the field `_mx_cap` is not
-  reachable from a script in the compiled model.
+  reachable from a script in the compiled model. The same holds for `_mx_item_order` and
+  `_mx_ordered`.
+- **`Projection` has one parameter**, so its only order is `("idx",)`. For a Space with
+  several, `_mx_set_item_order` keeps the tuple and the check of section 5.3 uses it. That
+  form was built as logic only (sections 10.8 and 10.14).
 
 What every Space has from the hand-written base class, `BaseSpace` in `_mx_sys.py`
 (decision 23). A model exported without the cap code has only these. With the cap code, the
@@ -879,6 +929,14 @@ def _mx_item_cap(self):
 
 def _mx_set_item_cap(self, cap):
     raise RuntimeError("this Space has no cap to set: it has no parameters, "
+                       "or the model was exported without the cap code")
+
+@property
+def _mx_item_order(self):
+    return False
+
+def _mx_set_item_order(self, order):
+    raise RuntimeError("this Space has no ordering check to set: it has no parameters, "
                        "or the model was exported without the cap code")
 
 def _mx_clear_items(self):
@@ -944,7 +1002,7 @@ modelx:
 | `modelx/core/space.py`, `modelx/core/cells.py` | The check of decision 15, where a formula of a Space or of a Cells is made (Names, below). Not part of the exporter, and a task of its own (fumitoh/modelx#302). |
 | `Exporter.__init__`, `export_model`, `Model.export` | One new parameter, `use_item_cap`, True or False and off by default: whether the cap code is generated (decision 13). No new check. |
 | `SpaceTranslator` templates | With the option on, for every parameterized Space class: the capped `__call__` and `__delitem__` in place of today's, the method that sets the cap, the discard-everything action, and the tree reuse. For it and for the class of every Space below it: `_mx_clear` from the cache variables, the handle class, and `__slots__` entries for the new attributes, collected next to the statements that assign them. A Space that is neither parameterized nor below a parameterized Space is generated as today. With the option off, every class is generated without any of this. |
-| `modelx/export/_mx_sys.py` | The per-thread record and the error classes. Three plain members of `BaseSpace`, which every export has (decisions 23 and 24): `_mx_clear_items()` in the form that empties the dictionary, `_mx_set_item_cap()`, which only raises, and `_mx_item_cap`, which is `None`. With the option on, the members generated for a parameterized Space class take their place. |
+| `modelx/export/_mx_sys.py` | The per-thread record and the error classes. Five plain members of `BaseSpace`, which every export has (decisions 23 to 25): `_mx_clear_items()` in the form that empties the dictionary, `_mx_set_item_cap()` and `_mx_set_item_order()`, which only raise, `_mx_item_cap`, which is `None`, and `_mx_item_order`, which is `False`. With the option on, the members generated for a parameterized Space class take their place. |
 | Tests | The option is off by default, so the default output and the golden files of `test_default_output_matches_golden` in `modelx/tests/export/test_locked_spaces.py` do not change. The output with the option on, which differs for every model that has a parameterized Space, gets tests and golden files of its own. |
 | `export_model` docstring, release notes | The rules of section 5, in particular 5.4 and 5.6. |
 
@@ -2026,6 +2084,25 @@ What automatic changes besides the direction. The first step decides: after
 although `Projection[3]` was never created; `Projection[4]` is then refused. Each thread
 finds its own direction.
 
+The setting of the check (decision 25), built on the automatic version: `_mx_set_item_order`
+and `_mx_item_order` on `Projection`, on by default, and the two members of the base class.
+It is 30 lines in the classes module and 6 in the base class.
+
+| Tried | Result |
+| --- | --- |
+| Before anything is set | `_mx_item_order` is `("idx",)`. With a cap of 1 and nothing else set, asking for 1, 2, 3, 2 raises at the second 2. Reading the setting makes no per-thread store. |
+| `True`, `False`, `("idx",)`, `["idx"]` | Accepted. It then reads `("idx",)`, `False`, `("idx",)`, `("idx",)`. |
+| `("x",)`, `()`, `"idx"`, `1`, `None`, `("idx", "idx")` | `ValueError` for each |
+| `Projection._mx_item_order = False` | `AttributeError`: not writable |
+| Cap 3 with 1, 2, 3 held, the check switched off | Nothing held. A handle taken before raises `DiscardedError`. 3, 1, 2, 1 can then be asked for in that order. |
+| Switched on again | Nothing held. Then 5 and 4 are accepted and 6 is refused. |
+| Set to the value it has | Nothing is discarded |
+| Changed while an ItemSpace is in use | `ReentrantError`, and nothing is changed |
+| Changed while an ItemSpace created without a cap exists | That ItemSpace is gone |
+| Another thread holds 11, 12, 13, going upwards; the first thread changes the setting and changes it back | The other thread's next request, for 5, is accepted: its ItemSpaces were discarded and its check started again |
+| On `Data`, which has no parameters | `_mx_item_order` is `False`, and `_mx_set_item_order(True)` raises the error of the base class |
+| Every earlier test of sections 10.12 to 10.14 on this build, on both Pythons | The same results |
+
 The automatic version was taken (decision 8). The code of section 6 has it. The tests of
 sections 10.12 and 10.13 were run again on that build, on both Pythons, with the same
 results; the random test of section 10.12 was run with its own rule changed to the one
@@ -2035,13 +2112,12 @@ direction, and all 30,000 steps agree.
 
 Open:
 
-- Names: the other two run-time settings and the error classes. The prototype used
-  `_mx_order`, `_mx_checked`, `DiscardedError` and `ReentrantError`. None is taken, and with
-  decision 15 nothing that a model defines is exported under a name that starts with `_mx_`
-  (sections 7 and 10.10). Whether the two settings are attributes to assign or methods to
-  call is part of this: a mistyped attribute is accepted silently in a `use_slots=False`
-  export, and a method raises in both. Where a script gets the error classes from is open
-  too. The names of the cap and of the discard-everything action are decided (decision 24).
+- Names: the switch of the handle and the error classes. The prototype used `_mx_checked`,
+  `DiscardedError` and `ReentrantError`. None is taken, and with decision 15 nothing that a
+  model defines is exported under a name that starts with `_mx_` (sections 7 and 10.10).
+  Whether the handle needs a switch at all is part of this, and so is where a script gets
+  the error classes from. The names of the cap, of the discard-everything action and of the
+  ordering check are decided (decisions 24 and 25).
 - The local variable `val` of the cache methods (fumitoh/modelx#298, section 7). Proposed:
   it gets the prefix. That changes every cache method of the default output, so it fits best
   with decision 16, which changes the text of every generated method anyway (step 1 of
@@ -2054,14 +2130,6 @@ Open:
 - What `use_slots=False` promises. Its documentation says it exports "as modelx v0.32.0 and
   earlier does". With `use_item_cap` off that still holds. Whether `use_item_cap=True` can
   be combined with `use_slots=False`, which puts the cap code in that output too.
-- Whether the ordering check is on by default for a capped Space, and how it is set.
-  Proposed: on by default, since decision 4 makes asking for a discarded ItemSpace an error
-  and the check is what raises it. One setting for each Space, set through a method as the
-  cap is: `_mx_set_item_order(order)`, read as `_mx_item_order`. It takes `True` for every
-  parameter in the declared order, `False` for no check, or a tuple of parameter names,
-  most significant first. Changing it discards every ItemSpace of the Space, as a change of
-  cap does, so that the check always starts afresh. On a model exported without the cap
-  code it reads `False` and setting it raises, as for the cap. Not built.
 - Whether "least recently used" is ever needed in place of "oldest created".
 - Where the cap of a nested Space is read from: its own object inside each outer ItemSpace,
   or the Space it was copied from. The logic prototype kept the cap per Space class. The
@@ -2113,7 +2181,8 @@ underscore.
 2. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
 3. The cap for a single Space in the exporter and in modelx-cython: the export option
    `use_item_cap` (decision 13), clearing, the capped
-   `__call__` and `__delitem__`, the per-thread record, the ordering check, the method that
+   `__call__` and `__delitem__`, the per-thread record, the ordering check and its setting
+   (decisions 8 and 25), the method that
    sets the cap (decision 19), the discard-everything action (decisions 11, 21 and 22), the
    generated handle, and the two methods of the base class for a model exported without the
    cap code (decision 23).
