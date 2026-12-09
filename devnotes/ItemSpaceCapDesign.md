@@ -84,8 +84,8 @@ A parameterized Space gets a cap.
 
 The cap is a setting of the run. It is chosen on the exported or compiled model at run time
 (section 7) and is not part of the model. The model has to be exported with the cap code,
-which an export option switches on and which is off by default (decision 13). Changing the
-cap discards the ItemSpaces of the Space (section 5.12).
+which the export option `use_item_cap` switches on and which is off by default (decision
+13). Changing the cap discards the ItemSpaces of the Space (section 5.12).
 
 When a thread asks for an ItemSpace it does not hold and the cap is reached, the oldest one it
 holds is discarded, cleared and rebound to the new arguments. No memory is allocated after the
@@ -126,7 +126,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 10 | Whose set an ItemSpace goes into | The set of the thread that makes the `Space[args]` call. modelx keeps no table that assigns keys to threads (section 5.5). |
 | 11 | Discarding everything | A separate action for the driving script, not the overflow rule (section 5.8). |
 | 12 | What reuse does to a tree | For child Spaces, steps 1 and 2 of section 5.9. For nested ItemSpaces, steps 3 and 4 of section 5.10, with the nested objects reused even without a cap. |
-| 13 | Where the generated code is switched on | By an export option that is True or False. True: the cap code is generated for every parameterized Space and the Spaces below it, and the cap is a run-time setting whose default, `None`, takes the path without a cap. False: no cap code is generated at all. The maintainer first decided against an option and then reversed that, because of what the cap code adds to the generated code (sections 7 and 10.9). The option is off by default. Its name is open (section 11). |
+| 13 | Where the generated code is switched on | By an export option, `use_item_cap`, that is True or False. True: the cap code is generated for every parameterized Space and the Spaces below it, and the cap is a run-time setting whose default, `None`, takes the path without a cap. False: no cap code is generated at all. The maintainer first decided against an option and then reversed that, because of what the cap code adds to the generated code (sections 7 and 10.9). The option is off by default. |
 | 14 | Which models | The exported model and its compiled version only. Live modelx models are not supported. |
 | 15 | Names of parameters | No parameter of a Space or of a Cells may start with an underscore. modelx itself refuses such a parameter where a formula is set. The exporter does not check it, as it does not check other names. This keeps the names that the exporter generates apart from the model's own (section 7). It is a task of its own, fumitoh/modelx#302: the maintainer first made it the first step of section 12 and then took it out. The steps of section 12 rely on it. It merges before the Tool API plan. |
 | 16 | The instance parameter of a generated Space method | `_self` instead of `self`, so that the name `self` in a formula cannot meet it (section 7, fumitoh/modelx#299). |
@@ -868,14 +868,17 @@ modelx:
 | Place | Change |
 | --- | --- |
 | `modelx/core/space.py`, `modelx/core/cells.py` | The check of decision 15, where a formula of a Space or of a Cells is made (Names, below). Not part of the exporter, and a task of its own (fumitoh/modelx#302). |
-| `Exporter.__init__`, `export_model`, `Model.export` | One new parameter, True or False: whether the cap code is generated (decision 13). No new check. |
+| `Exporter.__init__`, `export_model`, `Model.export` | One new parameter, `use_item_cap`, True or False and off by default: whether the cap code is generated (decision 13). No new check. |
 | `SpaceTranslator` templates | With the option on, for every parameterized Space class: the capped `__call__` and `__delitem__` in place of today's, the method that sets the cap, the discard-everything action, and the tree reuse. For it and for the class of every Space below it: `_mx_clear` from the cache variables, the handle class, and `__slots__` entries for the new attributes, collected next to the statements that assign them. A Space that is neither parameterized nor below a parameterized Space is generated as today. With the option off, every class is generated without any of this. |
 | `modelx/export/_mx_sys.py` | The per-thread record and the error classes. Two plain methods of `BaseSpace`, which every export has (decision 23): the discard-everything action in the form that empties the dictionary, and a method that sets the cap and only raises. With the option on, the methods generated for a parameterized Space class take their place. |
 | Tests | The option is off by default, so the default output and the golden files of `test_default_output_matches_golden` in `modelx/tests/export/test_locked_spaces.py` do not change. The output with the option on, which differs for every model that has a parameterized Space, gets tests and golden files of its own. |
 | `export_model` docstring, release notes | The rules of section 5, in particular 5.4 and 5.6. |
 
-Decision 13. An export option, True or False, switches the cap code on for every
-parameterized Space and the Spaces below it, or leaves it out altogether.
+Decision 13. The export option `use_item_cap`, True or False, switches the cap code on for
+every parameterized Space and the Spaces below it, or leaves it out altogether:
+`m.export(path, use_item_cap=True)`. The name follows `use_slots`, the other True or False
+option of the export, and "item" is modelx's short word for ItemSpaces, as in
+`clear_items()`.
 
 The maintainer first decided against an option. With every cap at `None`, a model that
 carries the cap code returns the same objects and values as today's and runs at the same
@@ -904,8 +907,6 @@ Both are plain methods of `BaseSpace` in the hand-written `_mx_sys.py`. The gene
 classes therefore stay as they are today, and today's modelx-cython compiles the package
 unchanged (section 10.13). The message of the error has to cover a Space without parameters
 as well, since the method is on every Space.
-
-Open (section 11): the name of the option.
 
 An option that names the Spaces that can be capped was considered earlier and is not taken
 (section 9).
@@ -1859,6 +1860,11 @@ Open:
   (sections 7 and 10.10). By decision 19 the cap is set through a method. Whether the other
   two settings are attributes to assign or methods to call is still open: a mistyped
   attribute is accepted silently in a `use_slots=False` export, and a method raises in both.
+  The export option is `use_item_cap` (decision 13). Proposed to go with it:
+  `_mx_set_item_cap(cap)` to set the cap and `_mx_item_cap` to read it, in place of the
+  prototype's `max_cache`, and `_mx_clear_items()` for the discard-everything action, after
+  `clear_items()` of modelx, which deletes every ItemSpace of a Space. None of the three is
+  taken.
 - The local variable `val` of the cache methods (fumitoh/modelx#298, section 7). Proposed:
   it gets the prefix. That changes every cache method of the default output, so it fits best
   with decision 16, which changes the text of every generated method anyway (step 1 of
@@ -1868,10 +1874,9 @@ Open:
   name, because the exporter leaves it out. But a formula that reads it gets `AttributeError`
   in the exported model, or the generated attribute of that name. Whether modelx refuses it
   as well.
-- The name of the export option of decision 13.
 - What `use_slots=False` promises. Its documentation says it exports "as modelx v0.32.0 and
-  earlier does". With the option of decision 13 off that still holds. Whether the option
-  can be on together with `use_slots=False`, which puts the cap code in that output too.
+  earlier does". With `use_item_cap` off that still holds. Whether `use_item_cap=True` can
+  be combined with `use_slots=False`, which puts the cap code in that output too.
 - Whether the ordering check is on by default for a capped Space. The maintainer asked for the
   error, which suggests yes, with a per-Space switch.
 - Whether "least recently used" is ever needed in place of "oldest created".
@@ -1924,7 +1929,7 @@ underscore.
    in step. The cap code of steps 3 to 5 is then written with `_self` from the start.
 2. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
 3. The cap for a single Space in the exporter and in modelx-cython: the export option
-   (decision 13), clearing, the capped
+   `use_item_cap` (decision 13), clearing, the capped
    `__call__` and `__delitem__`, the per-thread record, the ordering check, the method that
    sets the cap (decision 19), the discard-everything action (decisions 11, 21 and 22), the
    generated handle, and the two methods of the base class for a model exported without the
