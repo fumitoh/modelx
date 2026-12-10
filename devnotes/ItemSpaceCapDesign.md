@@ -1,6 +1,6 @@
 # Capped ItemSpaces: many model points in bounded memory
 
-Design record of a session with the maintainer, 2026-11-29 to 2026-12-09. Self-contained.
+Design record of a session with the maintainer, 2026-11-29 to 2026-12-10. Self-contained.
 
 **Status:** design only. Nothing here is implemented in modelx or in modelx-cython. Every
 figure was measured in the session, most of them on prototypes made by patching exported and
@@ -153,6 +153,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 25 | The ordering check: its default and its setting | It is on by default for a capped Space. `Space._mx_set_item_order(order)` sets it and `Space._mx_item_order` reads it. It takes `True` for every parameter in the declared order, `False` for no check, or a tuple of parameter names, most significant first. Changing it discards every ItemSpace of the Space, as a change of cap does. On a model exported without the cap code it reads `False`, and setting it raises (section 5.3). |
 | 26 | A Reference of the model whose name starts with an underscore | modelx refuses it. It is a task of its own, fumitoh/modelx#303, outside the steps of section 12 (section 10.10). |
 | 27 | `use_item_cap=True` together with `use_slots=False` | Allowed. The cap code is generated in the output without `__slots__` too (section 7). |
+| 28 | Changing an exported or a compiled model | Not supported for now. A change is made in the modelx model, which is then exported and compiled again. So a script does not reassign a Reference during a run, and reuse does not copy the References of the Space again (sections 5.9 and 10.15). |
 
 ## 5. Semantics
 
@@ -475,6 +476,11 @@ Space, at every depth below it:
 
 Leaving out either one gave wrong values with no error (section 10.8).
 
+- **The References are not copied again.** A new ItemSpace copies the References of its
+  Space when it is created, and a reused one keeps those it had. They are the same as long
+  as no Reference is reassigned after the export, and decision 28 rules that out: an
+  exported or compiled model is not changed, a change goes into the modelx model. Section
+  10.15 shows what a reassigned Reference would do.
 - **A parameterized child Space is also a child Space.** `Projection[i].InnerProj` has Cells of
   its own, which a formula can call without creating an ItemSpace, and its own copies of the
   arguments. Steps 1 and 2 apply to it. Section 5.10 is about the ItemSpaces created from it.
@@ -1041,7 +1047,8 @@ code needs `__slots__`: the logic prototypes of sections 10.8 and 10.14 ran on e
 without it. A model that cannot be exported with `__slots__`, because a Cells shares its
 name with a parameter or a Reference, would otherwise have no cap at all. One difference is
 left. Without `__slots__` a script can add an attribute to an ItemSpace, and a reused
-ItemSpace keeps it (section 10.15). The documentation of `use_slots=False` says that it
+ItemSpace keeps it (section 10.15). By decision 28 a script does not change an exported
+model, so this is left as it is. The documentation of `use_slots=False` says that it
 exports "as modelx v0.32.0 and earlier does"; that holds while `use_item_cap` is off.
 
 Decision 23. On a model exported without the cap code, setting a cap raises an error that
@@ -1258,6 +1265,10 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   one direction for the Space, so a thread that runs the other way raises, and an inner
   loop that changes its way cannot be declared at all. The modeller would have to find out
   which way a formula runs. It is about five lines less than the automatic direction.
+- **Copying the References of the Space again when an ItemSpace is reused.** A Reference that
+  a script reassigns between two model points would then take effect under a cap as it does
+  without one (section 10.15). By decision 28 an exported or compiled model is not changed,
+  so the case is not a supported one. The step cost 43 ns per reuse.
 - **A generic handle** that looks Cells up by name: 0.38 µs per call against 0.02 µs.
 - **Cython's fast instantiation techniques** for allocating ItemSpaces. A direct `__new__`
   call skips `__init__` and saves about 0.3 µs of 28. `@cython.freelist` cannot be applied to a
@@ -2164,6 +2175,27 @@ allows:
 | Cap 1: the same | `P[1]` has `note`, since it is the same object |
 | The default export, with `__slots__` | `P[0].note = "checked"` raises `AttributeError` |
 
+Decision 28 followed: an exported or compiled model is not changed for now, a change is
+made in the modelx model and that is exported and compiled again. The step is not taken,
+and neither case above is a supported use.
+
+Nothing refuses such an assignment today. Who makes one:
+
+- lifelib 0.17.5: no script that runs an exported model assigns anything on it.
+- modelx's export tests: `test_macro_cannot_create_a_reference_under_slots` has a macro that
+  adds a Reference to a Space of the exported model, and asserts that it works without
+  `__slots__`. The documentation of the export speaks of "a macro or a formula that assigns
+  a Reference".
+- The companion note tried its idea by assigning a stand-in over a Reference of a compiled
+  model.
+
+Whether a model can refuse the assignment of a Reference was tried on `BasicTerm_SC`:
+
+| | Today | Tried |
+| --- | --- | --- |
+| The compiled model | `Projection.np = x` is accepted: mx2cy declares the fields of the References `public` | The 10 fields declared `readonly`: the model loads and gives the same values, and the assignment raises `AttributeError: attribute 'np' ... is not writable`. It costs nothing, since compiled code writes the fields directly. |
+| The exported model | Accepted | A `__setattr__` on each Space class that refuses the names of its References once the model is loaded, with the model's own assignments of References written as `object.__setattr__`: the assignment raises. 104 attribute assignments per model point pass through it, since most values are kept in dictionaries. 726 against 674 µs per point at best and 958 against 939 at the median of 21 rounds, which is about 2% and within what this machine varies. |
+
 ## 11. Open questions and what was not tested
 
 Open:
@@ -2182,15 +2214,10 @@ Open:
   `new_space(refs=)` and a Reference that a Space formula returns (section 10.10). Decisions
   15 and 26 do not cover them. The exported model raises `AttributeError` where a formula
   reads such a Reference. fumitoh/modelx#303 lists them as related.
-- What a reused ItemSpace does with the References of its Space (section 10.15). A new
-  ItemSpace copies them; a reused one keeps those it had. A script that changes a Reference
-  of the Space between two model points gets other values with a cap than without one, with
-  no error. Proposed: reuse copies the References again, as creation does, one step more in
-  the lists of sections 5.9 and 5.10. Built and tested: 43 ns per reuse.
-- An attribute that a script adds to an ItemSpace of an export without `__slots__` stays on
-  the object when it is reused (section 10.15). Proposed: leave it and say so in the
-  documentation. Such an attribute is not part of the model, and removing it would cost a
-  look at the object at every reuse.
+- Whether the exported and the compiled model refuse the assignment of a Reference, or
+  decision 28 is a rule that the documentation states. Both ways of refusing were tried
+  (section 10.15): free in the compiled model, about 2% in the exported one. A macro of the
+  model that assigns a Reference would be refused as well.
 - Whether "least recently used" is ever needed in place of "oldest created".
 - Where the cap of a nested Space is read from: its own object inside each outer ItemSpace,
   or the Space it was copied from. The logic prototype kept the cap per Space class. The
