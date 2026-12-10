@@ -206,12 +206,13 @@ The figures for a vectorized model in section 2.2 are arithmetic, not measuremen
 Open:
 
 - The maintainer's confirmation of the proposal as a whole.
-- How the proposal fits the rule that an exported or a compiled model is not changed for now
-  (decision 28 of `devnotes/ItemSpaceCapDesign.md`, 2026-12-10): a change is made in the
-  modelx model, which is then exported and compiled again. Binding an input for a run
-  (section 2.4) and reading in chunks (section 2.2) both change an input of an exported
-  model. As the rule stands, the input is the one the modelx model had when it was exported,
-  and the assignment of section 4 was only a way to try the idea.
+- How the proposal fits decision 28 of `devnotes/ItemSpaceCapDesign.md` (2026-12-10): a
+  Reference of an exported or a compiled model may be assigned only on a clean slate, before
+  any calculation and before any ItemSpace is created, or when the model is back in that
+  state. Binding the input after the import and before the first calculation (sections 2.4
+  and 4) is within that rule. Reading in chunks (section 2.2) assigns a new input after
+  values were calculated, so it needs the way back to a clean slate that it already lists
+  as open: clearing what was calculated from the old chunk (fumitoh/modelx#116).
 - The API and its names, and the file format or formats (`.npy` per column, Arrow).
 - How an input is bound to an exported model for a run (section 2.4).
 - For chunks: how the exported model knows which Cells to clear when the chunk moves on, and
