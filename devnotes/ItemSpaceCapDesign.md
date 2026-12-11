@@ -154,7 +154,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 23 | A model exported without the cap code | Setting a cap raises an error that says the model was exported without the cap code. The discard-everything action exists and empties the dictionary of the Space. Both are plain methods of the hand-written base class, so the generated classes stay as they are today (sections 5.8 and 7). |
 | 24 | The run-time names | `Space._mx_set_item_cap(cap)` sets the cap and `Space._mx_item_cap` reads it. `Space._mx_clear_items()` is the discard-everything action, named after `clear_items()` of modelx. They keep the `_mx_` prefix because they are on the Space object beside the model's own names (sections 6 and 7). |
 | 25 | The ordering check: its default and its setting | It is on by default for a capped Space. `Space._mx_set_item_order(order)` sets it and `Space._mx_item_order` reads it. It takes `True` for every parameter in the declared order, `False` for no check, or a tuple of parameter names, most significant first. Changing it discards every ItemSpace of the Space, as a change of cap does. On a model exported without the cap code it reads `False`, and setting it raises (section 5.3). |
-| 26 | A Reference of the model whose name starts with an underscore | modelx refuses it. It is a task of its own, fumitoh/modelx#303, outside the steps of section 12. The two other routes that take such a name, `new_space(refs=)` and a Reference that a Space formula returns, are left as they are, because the exported model does not support such a Reference anyway (section 10.10). |
+| 26 | A Reference of the model whose name starts with an underscore | modelx refuses it, with an error at once and no release that only warns, as for decision 15. It is a task of its own, fumitoh/modelx#303, outside the steps of section 12. The two other routes that take such a name, `new_space(refs=)` and a Reference that a Space formula returns, are left as they are, because the exported model does not support such a Reference anyway (section 10.10). |
 | 27 | `use_item_cap=True` together with `use_slots=False` | Allowed. The cap code is generated in the output without `__slots__` too (section 7). |
 | 28 | Assigning a Reference of an exported or a compiled model | A Reference of a Space may be assigned only before any run: before any Cells is calculated and before any ItemSpace is created. A Reference of the model is not changed. Any other change is made in the modelx model, which is then exported and compiled again. The rule is stated in the documentation; the models do not refuse an assignment. Allowing more is for later: fumitoh/modelx#304 for a Space, fumitoh/modelx#305 for the model (section 10.15). |
 
@@ -1182,6 +1182,10 @@ this rule: for Space-formula parameters only, a warning in 0.34 and an error in 
 check while a model is read. This change merges into `main` before that plan and does not
 follow it. It is an error at once, it covers the parameters of a Cells, and it applies when a
 model is read. That document has to be brought in line when its PR 4 is written.
+
+The same holds for decision 26. For a Reference of the model whose name starts with an
+underscore the plan proposes a warning in 0.34 and an error in 0.36. The maintainer decided
+for an error at once (fumitoh/modelx#303).
 
 ## 8. Companion changes
 
