@@ -1,6 +1,6 @@
 # Capped ItemSpaces: many model points in bounded memory
 
-Design record of a session with the maintainer, 2026-11-29 to 2026-12-10. Self-contained.
+Design record of a session with the maintainer, 2026-11-29 to 2026-12-11. Self-contained.
 
 **Status:** design only. Nothing here is implemented in modelx or in modelx-cython. Every
 figure was measured in the session, most of them on prototypes made by patching exported and
@@ -19,7 +19,9 @@ fumitoh/modelx#297 (section 5.10), fumitoh/modelx#298 (the `val` fault, section 
 fumitoh/modelx#299 (the name `self`, section 7), fumitoh/modelx#300 (a formula that binds
 `_self`, section 7), fumitoh/modelx#302 (the rule on parameter names, section 7) and
 fumitoh/modelx#303 (a Reference of the model that starts with an underscore, section 10.10).
-fumitoh/modelx#116 asks for a way to clear the values of an exported model (section 10.15).
+fumitoh/modelx#304 (assigning a Reference of a Space after a run) and fumitoh/modelx#305 (a
+Reference of the model) follow from decision 28 (section 10.15). fumitoh/modelx#116 asks for
+a way to clear the values of an exported model.
 **Companion note:** `devnotes/ModelPointInputDesign.md`, on loading the model point table.
 
 Section 4 lists the decisions, all of which the maintainer made or agreed to. Section 11 lists
@@ -154,7 +156,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 25 | The ordering check: its default and its setting | It is on by default for a capped Space. `Space._mx_set_item_order(order)` sets it and `Space._mx_item_order` reads it. It takes `True` for every parameter in the declared order, `False` for no check, or a tuple of parameter names, most significant first. Changing it discards every ItemSpace of the Space, as a change of cap does. On a model exported without the cap code it reads `False`, and setting it raises (section 5.3). |
 | 26 | A Reference of the model whose name starts with an underscore | modelx refuses it. It is a task of its own, fumitoh/modelx#303, outside the steps of section 12 (section 10.10). |
 | 27 | `use_item_cap=True` together with `use_slots=False` | Allowed. The cap code is generated in the output without `__slots__` too (section 7). |
-| 28 | Assigning a Reference of an exported or a compiled model | Allowed only on a clean slate: before any calculation and before any ItemSpace is created, or when the model is back in that state. Any other change is made in the modelx model, which is then exported and compiled again. The maintainer first said that such models are not meant to be modified, and then made it exact (section 10.15). |
+| 28 | Assigning a Reference of an exported or a compiled model | A Reference of a Space may be assigned only before any run: before any Cells is calculated and before any ItemSpace is created. A Reference of the model is not changed. Any other change is made in the modelx model, which is then exported and compiled again. Allowing more is for later: fumitoh/modelx#304 for a Space, fumitoh/modelx#305 for the model (section 10.15). |
 
 ## 5. Semantics
 
@@ -477,12 +479,12 @@ Space, at every depth below it:
 
 Leaving out either one gave wrong values with no error (section 10.8).
 
-- **The References are not copied again**, as the design stands. A new ItemSpace copies the
-  References of its Space when it is created, and a reused one keeps those it had. By
-  decision 28 a Reference is assigned only on a clean slate. After everything was
-  discarded, a capped Space still has the objects it keeps for reuse, with the References
-  they had, so it is not yet in the state of a clean slate. Section 11 has the proposal
-  that makes it one, and section 10.15 what was tried.
+- **The References are not copied again.** A new ItemSpace copies the References of its
+  Space when it is created, and a reused one keeps those it had. By decision 28 a Reference
+  is assigned only before any run, when no ItemSpace exists yet, so an ItemSpace, new or
+  reused, always has the References its Space had when the run began. Copying them again at
+  reuse is what assigning a Reference after a run would need first (fumitoh/modelx#304,
+  section 10.15).
 - **A parameterized child Space is also a child Space.** `Projection[i].InnerProj` has Cells of
   its own, which a formula can call without creating an ItemSpace, and its own copies of the
   arguments. Steps 1 and 2 apply to it. Section 5.10 is about the ItemSpaces created from it.
@@ -1049,8 +1051,8 @@ code needs `__slots__`: the logic prototypes of sections 10.8 and 10.14 ran on e
 without it. A model that cannot be exported with `__slots__`, because a Cells shares its
 name with a parameter or a Reference, would otherwise have no cap at all. One difference is
 left. Without `__slots__` a script can add an attribute to an ItemSpace, and a reused
-ItemSpace keeps it (section 10.15). Decision 28 allows the assignment of a Reference on a
-clean slate and nothing else, so this is left as it is. The documentation of
+ItemSpace keeps it (section 10.15). Decision 28 allows the assignment of a Reference of a
+Space before any run and nothing else, so this is left as it is. The documentation of
 `use_slots=False` says that it
 exports "as modelx v0.32.0 and earlier does"; that holds while `use_item_cap` is off.
 
@@ -1268,6 +1270,10 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   one direction for the Space, so a thread that runs the other way raises, and an inner
   loop that changes its way cannot be declared at all. The modeller would have to find out
   which way a formula runs. It is about five lines less than the automatic direction.
+- **Copying the References of the Space again when an ItemSpace is reused**, for now. It
+  would let a Reference be assigned after a run under a cap (section 10.15). The maintainer
+  chose to allow the assignment only before any run, which avoids the question. The step is
+  the first one recommended in fumitoh/modelx#304. It cost 43 ns per reuse.
 - **A generic handle** that looks Cells up by name: 0.38 µs per call against 0.02 µs.
 - **Cython's fast instantiation techniques** for allocating ItemSpaces. A direct `__new__`
   call skips `__init__` and saves about 0.3 µs of 28. `@cython.freelist` cannot be applied to a
@@ -2174,10 +2180,12 @@ allows:
 | Cap 1: the same | `P[1]` has `note`, since it is the same object |
 | The default export, with `__slots__` | `P[0].note = "checked"` raises `AttributeError` |
 
-Decision 28 followed. The maintainer first said that exported and compiled models are not
-meant to be modified, and then made it exact: a Reference may be assigned only on a clean
+Decision 28 followed, in three steps. The maintainer first said that exported and compiled
+models are not meant to be modified. Then: a Reference may be assigned only on a clean
 slate, before any calculation and before any ItemSpace is created, or when the model is
-back in that state.
+back in that state. Then, to keep the reuse of ItemSpaces out of it: only before any run,
+and a Reference of the model not at all. Assigning after a run is left to
+fumitoh/modelx#304, and a Reference of the model to fumitoh/modelx#305.
 
 What today's exported model does, without a cap. The model: `Data.level()` is `base * g`
 with `base = 100` and `g = 2`, and `P[i].f()` is `Data.level() * rate * (i + 1)` with
@@ -2185,22 +2193,29 @@ with `base = 100` and `g = 2`, and `P[i].f()` is `Data.level() * rate * (i + 1)`
 
 | | The assignment | `P[0].f()` |
 | --- | --- | --- |
-| On a clean slate | `P.rate = 0.15`, a Reference of the Space | 30.0 |
-| On a clean slate | `Data.base = 300`, a Reference of another Space | 30.0 |
-| On a clean slate | `mx_model.g = 6`, a Reference of the model | 10.0: no effect. Each Space has its own copy of the model's Reference. With `Data.g = 6` as well it is 30.0. |
+| Before any run | `P.rate = 0.15`, a Reference of the Space | 30.0 |
+| Before any run | `Data.base = 300`, a Reference of another Space | 30.0 |
+| Before any run | `mx_model.g = 6`, a Reference of the model | 10.0: no effect. Each Space has its own copy of the model's Reference. With `Data.g = 6` as well it is 30.0. |
 | After `P[0].f()` | `P.rate = 0.15` | 10.0, the value it had. `P[1].f()` is 60.0, with the new rate: the two disagree. |
 | After `P[0].f()` | `Data.base = 300`, then every ItemSpace deleted | 10.0. `Data.level()` is still 200, and nothing in an exported model clears it (fumitoh/modelx#116). |
 
-So the rule matches what works today, with two gaps. A Reference of the model that is
-assigned on the model object does not reach the Spaces, even on a clean slate. And a model
-in which a Space without parameters has calculated a value cannot get back to a clean
-slate, because nothing clears that value.
+So "before any run" is what works today for a Reference of a Space. The compiled model
+gives the same five results. Two things stand in the way of more:
 
-What the rule means for a capped Space. After everything was discarded it holds no
-ItemSpace, but it keeps the objects for reuse, and they have the References they were
-created with. The row "the same with everything discarded before the change" above is this
-case: 0.05, then 0.10 where a new ItemSpace gives 0.20. With the step, a capped Space in
-which everything was discarded behaves as a new one.
+- A Reference of the model that is assigned on the model object does not reach the Spaces,
+  even before any run. Each Space has its own copy, and a Space with a Reference of its own
+  under the same name looks the same in the generated class. By decision 28 such a
+  Reference is not changed (fumitoh/modelx#305).
+- A model in which a Space without parameters has calculated a value cannot get back to a
+  clean slate, because nothing clears that value (fumitoh/modelx#116).
+
+What "back in the state of a clean slate" would mean for a capped Space. After everything
+was discarded it holds no ItemSpace, but it keeps the objects for reuse, and they have the
+References they were created with. The row "the same with everything discarded before the
+change" above is this case: 0.05, then 0.10 where a new ItemSpace gives 0.20. With the step,
+a capped Space in which everything was discarded behaves as a new one. This is why the
+assignment is allowed only before any run for now, and the step is the first one that
+fumitoh/modelx#304 recommends.
 
 Nothing refuses an assignment today, whatever the state of the model. Who makes one:
 
@@ -2237,26 +2252,11 @@ Open:
   `new_space(refs=)` and a Reference that a Space formula returns (section 10.10). Decisions
   15 and 26 do not cover them. The exported model raises `AttributeError` where a formula
   reads such a Reference. fumitoh/modelx#303 lists them as related.
-- What a reused ItemSpace does with the References of its Space (section 10.15). By decision
-  28 a Reference is assigned only on a clean slate or in the same state. A capped Space in
-  which everything was discarded still has the objects it keeps, with their old References.
-  Proposed: reuse copies the References again, as creation does, one step more in the lists
-  of sections 5.9 and 5.10. A capped Space in which everything was discarded is then in the
-  state of a new one. Built and tested: 43 ns per reuse. The other way is to drop the kept
-  objects when everything is discarded, which gives up what makes that action cheap.
-- Whether the exported and the compiled model refuse an assignment that is not made on a
-  clean slate, or decision 28 is a rule that the documentation states. Refusing takes two
-  things. Catching the assignment was tried (section 10.15): free in the compiled model,
-  about 2% in the exported one. Knowing that the slate is clean was not built: a check of
-  every cache of every Space, about a line per Cells as clearing is, and of every
-  parameterized Space for ItemSpaces, where those held by other threads cannot be seen
-  without a list of the per-thread records (section 10.12). A macro of the model that
-  assigns a Reference would be judged the same way.
-- A Reference of the model assigned on the model object of an exported model has no effect
-  on the formulas of the Spaces, even on a clean slate (section 10.15). Outside this design.
-- Getting back to a clean slate. An exported model has no way to clear the value of a Cells
-  of a Space without parameters (fumitoh/modelx#116). Until it has, "the same state as a
-  clean slate" is reached only if no such Cells was calculated.
+- Whether the exported and the compiled model refuse an assignment of a Reference that is
+  made after a run has begun, or decision 28 is a rule that the documentation states.
+  Catching the assignment was tried (section 10.15): free in the compiled model, about 2%
+  in the exported one. Knowing that no run has begun was not built. fumitoh/modelx#304 has
+  what it takes.
 - Whether "least recently used" is ever needed in place of "oldest created".
 - Where the cap of a nested Space is read from: its own object inside each outer ItemSpace,
   or the Space it was copied from. The logic prototype kept the cap per Space class. The
