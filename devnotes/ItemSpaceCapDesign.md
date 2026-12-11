@@ -2264,14 +2264,88 @@ optional step:
 | The compiled model | `Projection.np = x` is accepted: mx2cy declares the fields of the References `public` | The 10 fields declared `readonly`: the model loads and gives the same values, and the assignment raises `AttributeError: attribute 'np' ... is not writable`. It costs nothing, since compiled code writes the fields directly. |
 | The exported model | Accepted | A `__setattr__` on each Space class that refuses the names of its References once the model is loaded, with the model's own assignments of References written as `object.__setattr__`: the assignment raises. 104 attribute assignments per model point pass through it, since most values are kept in dictionaries. 726 against 674 µs per point at best and 958 against 939 at the median of 21 rounds, which is about 2% and within what this machine varies. |
 
+### 10.16 The error classes: names, base classes and where they are defined
+
+A proposal, not a decision (section 11). The cap raises two errors of its own:
+
+| Proposed | In the prototype | Base class | Raised when |
+| --- | --- | --- | --- |
+| `ItemDiscardedError` | `DiscardedError` | `LookupError` | `Space[args]` is refused by the ordering check (section 5.3), or a handle is used after its ItemSpace was discarded (section 5.4) |
+| `ItemInUseError` | `ReentrantError` | `RuntimeError` | An ItemSpace that is being calculated would have to be discarded: by the cap, by `del`, by `_mx_clear_items()`, by a change of the cap or of the order, or by a thread that catches up with such a change |
+
+The names use "item" as the names of decisions 13, 24 and 25 do, and the words of the
+decisions: "discarded" and "in use". "Reentrant" names one cause only: a thread that catches
+up with a change made by another thread (section 5.12) has re-entered nothing. Neither
+name is used in modelx, modelx-cython or lifelib 0.17.5.
+
+modelx itself has one error for the second case of the first row: a deleted ItemSpace that a
+script kept and uses raises `modelx.core.errors.DeletedObjectError`, an `Exception`. The same
+name was not proposed: it would be another class in another module, so a script that
+imports modelx's would not catch it, and under a cap the object is not deleted but reused.
+
+**The base class of the first.** Tried in plain Python, with a stand-in that refuses key 3
+and a stand-in for a stale handle:
+
+| Base class | `list(Space)` | `x in Space` | `hasattr(handle, name)` | `getattr(handle, name, 0)` | `str(error)` |
+| --- | --- | --- | --- | --- | --- |
+| `LookupError` | raises | raises | raises | raises | the message |
+| `IndexError` | `[0, 10, 20]`, no error | `False`, no error | raises | raises | the message |
+| `KeyError` | raises | raises | raises | raises | the message in quotes |
+| `AttributeError` | raises | raises | `False`, no error | `0`, no error | the message |
+
+`IndexError` ends the old way of iterating, which is the one an exported Space answers to
+(fumitoh/modelx-cython#70), and `AttributeError` is what `hasattr` and `getattr` with a
+default take for "no such attribute". Either would turn the error into a wrong answer.
+
+**Where they are defined.** The prototype defined the two classes in the generated module.
+The design puts them in `_mx_sys.py`, the hand-written module that is the same in every
+export, as it does the members of decision 23. Built that way and run on CPython 3.13.18
+and free-threaded CPython 3.14.10, with Cython 3.3.2:
+
+- The prototype of section 6, with its 45 `raise` statements written as
+  `raise _mx_sys.ItemDiscardedError(...)` and `raise _mx_sys.ItemInUseError(...)`: every
+  earlier test gives the same results on both Pythons. The generated module needs no new
+  import and no new name: it reads `_mx_sys.import_module` in the same way today.
+- A stock export of `BasicTerm_SC` with the two classes added to `_mx_sys.py` and a method
+  added to the generated class that raises them, compiled by modelx-cython as it is
+  (`main` at `d22426f`). mx2cy needed no change. In the exported and in the compiled
+  package alike:
+
+  | Check | Result |
+  | --- | --- |
+  | `<package>._mx_sys.ItemDiscardedError`, after `import <package>` alone | The class the model raises |
+  | `except LookupError` and `except RuntimeError`, with no import | Catch them |
+  | An error pickled and read back | Same class, same message |
+  | Raised in a worker process (`ProcessPoolExecutor`, started by fork and by spawn), caught in the parent | Same class |
+  | `Projection[1].pv_net_cf()` | 1181.547003, as without the classes |
+
+**The package's own namespace was tried too.** A line
+`from ._mx_sys import (ItemDiscardedError, ItemInUseError)` in the generated `__init__.py`
+makes them `<package>.ItemDiscardedError`. It works in both packages, because mx2cy copies
+`__init__.py`. It is not proposed, for two reasons:
+
+- That namespace holds names chosen by the modeler: the model's name and the name of every
+  macro (`from ._mx_macros import (...)`). modelx accepts a macro of any valid name that is
+  not a Space or a Reference of the model, so one called `ItemInUseError` is accepted and
+  would take the place of the class. `_mx_sys` holds no name chosen by the modeler. The
+  same gap exists today for `mx_model`: a macro of that name is accepted, the other macros
+  of the model then fail in modelx itself, and the exported package's `mx_model` is the
+  macro. That is an edge case of modelx and not part of this design.
+- Written for every export, the line changes the generated `__init__.py`, which decision
+  13 leaves as it is for an export without the cap code. Written only with the option, the
+  package has the two names in some exports and not in others, while `_mx_sys` has them in
+  all.
+
 ## 11. Open questions and what was not tested
 
 Open:
 
-- Names: the error classes, and where a script gets them from. The prototype used
-  `DiscardedError`, a `LookupError`, and `ReentrantError`, a `RuntimeError`, defined in the
-  `_mx_sys` module of the package. Neither name is taken. The other names are decided
-  (decisions 24 and 25), and the handle has no switch to name (decision 29).
+- Names: the error classes, and where a script gets them from. Proposed, with what was
+  checked, in section 10.16: `ItemDiscardedError`, a `LookupError`, and `ItemInUseError`, a
+  `RuntimeError`, defined in `_mx_sys.py` of every export and reached by a script as
+  `<package>._mx_sys.<name>`. The prototype used `DiscardedError` and `ReentrantError`.
+  The other names are decided (decisions 24 and 25), and the handle has no switch to name
+  (decision 29).
 - The local variable `val` of the cache methods (fumitoh/modelx#298, section 7). Proposed:
   it gets the prefix. That changes every cache method of the default output, so it fits best
   with decision 16, which changes the text of every generated method anyway (step 1 of
