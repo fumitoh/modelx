@@ -154,9 +154,9 @@ The maintainer chose or agreed to every one of these in the session.
 | 23 | A model exported without the cap code | Setting a cap raises an error that says the model was exported without the cap code. The discard-everything action exists and empties the dictionary of the Space. Both are plain methods of the hand-written base class, so the generated classes stay as they are today (sections 5.8 and 7). |
 | 24 | The run-time names | `Space._mx_set_item_cap(cap)` sets the cap and `Space._mx_item_cap` reads it. `Space._mx_clear_items()` is the discard-everything action, named after `clear_items()` of modelx. They keep the `_mx_` prefix because they are on the Space object beside the model's own names (sections 6 and 7). |
 | 25 | The ordering check: its default and its setting | It is on by default for a capped Space. `Space._mx_set_item_order(order)` sets it and `Space._mx_item_order` reads it. It takes `True` for every parameter in the declared order, `False` for no check, or a tuple of parameter names, most significant first. Changing it discards every ItemSpace of the Space, as a change of cap does. On a model exported without the cap code it reads `False`, and setting it raises (section 5.3). |
-| 26 | A Reference of the model whose name starts with an underscore | modelx refuses it. It is a task of its own, fumitoh/modelx#303, outside the steps of section 12 (section 10.10). |
+| 26 | A Reference of the model whose name starts with an underscore | modelx refuses it. It is a task of its own, fumitoh/modelx#303, outside the steps of section 12. The two other routes that take such a name, `new_space(refs=)` and a Reference that a Space formula returns, are left as they are, because the exported model does not support such a Reference anyway (section 10.10). |
 | 27 | `use_item_cap=True` together with `use_slots=False` | Allowed. The cap code is generated in the output without `__slots__` too (section 7). |
-| 28 | Assigning a Reference of an exported or a compiled model | A Reference of a Space may be assigned only before any run: before any Cells is calculated and before any ItemSpace is created. A Reference of the model is not changed. Any other change is made in the modelx model, which is then exported and compiled again. Allowing more is for later: fumitoh/modelx#304 for a Space, fumitoh/modelx#305 for the model (section 10.15). |
+| 28 | Assigning a Reference of an exported or a compiled model | A Reference of a Space may be assigned only before any run: before any Cells is calculated and before any ItemSpace is created. A Reference of the model is not changed. Any other change is made in the modelx model, which is then exported and compiled again. The rule is stated in the documentation; the models do not refuse an assignment. Allowing more is for later: fumitoh/modelx#304 for a Space, fumitoh/modelx#305 for the model (section 10.15). |
 
 ## 5. Semantics
 
@@ -1017,7 +1017,7 @@ modelx:
 | `SpaceTranslator` templates | With the option on, for every parameterized Space class: the capped `__call__` and `__delitem__` in place of today's, the method that sets the cap, the discard-everything action, and the tree reuse. For it and for the class of every Space below it: `_mx_clear` from the cache variables, the handle class, and `__slots__` entries for the new attributes, collected next to the statements that assign them. A Space that is neither parameterized nor below a parameterized Space is generated as today. With the option off, every class is generated without any of this. |
 | `modelx/export/_mx_sys.py` | The per-thread record and the error classes. Five plain members of `BaseSpace`, which every export has (decisions 23 to 25): `_mx_clear_items()` in the form that empties the dictionary, `_mx_set_item_cap()` and `_mx_set_item_order()`, which only raise, `_mx_item_cap`, which is `None`, and `_mx_item_order`, which is `False`. With the option on, the members generated for a parameterized Space class take their place. |
 | Tests | The option is off by default, so the default output and the golden files of `test_default_output_matches_golden` in `modelx/tests/export/test_locked_spaces.py` do not change. The output with the option on, which differs for every model that has a parameterized Space, gets tests and golden files of its own. |
-| `export_model` docstring, release notes | The rules of section 5, in particular 5.4 and 5.6. |
+| `export_model` docstring, release notes | The rules of section 5, in particular 5.4 and 5.6, and the rule of decision 28 on assigning a Reference, which only the documentation states. |
 
 Decision 13. The export option `use_item_cap`, True or False, switches the cap code on for
 every parameterized Space and the Spaces below it, or leaves it out altogether:
@@ -1594,8 +1594,17 @@ and a formula that reads `_mx_cells` returns the dictionary of the generated Spa
 exported model where modelx returns the Reference. With a prototype of the check in
 `ModelImpl.set_attr`, the test suite of modelx gives the 2 failures it gives without it, and
 16 tests of `modelx/tests/core/base/test_extattrs.py` stop in fixtures that set such a
-Reference on purpose. The two routes of the table that neither decision covers are in
-section 11.
+Reference on purpose.
+
+The two routes of the table that neither decision covers are left as they are. The
+maintainer's reason is that the exported model does not support such a Reference:
+
+| A Reference made by | Its name | modelx | The exported model |
+| --- | --- | --- | --- |
+| `new_space(refs=)` | `k` | 30 | 30 |
+| `new_space(refs=)` | `_k` | 30 | `AttributeError`: the exporter leaves it out |
+| A Space formula that returns it | `fr` | 201 | `AttributeError`: not supported under any name |
+| A Space formula that returns it | `_fr` | 201 | `AttributeError` |
 
 No issue was filed for the conflict between parameter names and generated names in
 fumitoh/modelx before the session. The nearest records were fumitoh/modelx#271, case 2 (a
@@ -2217,7 +2226,8 @@ a capped Space in which everything was discarded behaves as a new one. This is w
 assignment is allowed only before any run for now, and the step is the first one that
 fumitoh/modelx#304 recommends.
 
-Nothing refuses an assignment today, whatever the state of the model. Who makes one:
+Nothing refuses an assignment today, whatever the state of the model, and by decision 28
+nothing will: the rule is stated in the documentation. Who makes one:
 
 - lifelib 0.17.5: no script that runs an exported model assigns anything on it.
 - modelx's export tests: `test_macro_cannot_create_a_reference_under_slots` has a macro that
@@ -2227,7 +2237,9 @@ Nothing refuses an assignment today, whatever the state of the model. Who makes 
 - The companion note tried its idea by assigning a stand-in over a Reference of a compiled
   model.
 
-Whether a model can refuse the assignment of a Reference was tried on `BasicTerm_SC`:
+Whether a model can refuse the assignment of a Reference was tried on `BasicTerm_SC`,
+before the maintainer decided for the documentation alone. fumitoh/modelx#304 has it as an
+optional step:
 
 | | Today | Tried |
 | --- | --- | --- |
@@ -2248,15 +2260,6 @@ Open:
   it gets the prefix. That changes every cache method of the default output, so it fits best
   with decision 16, which changes the text of every generated method anyway (step 1 of
   section 12), unless the wrong values are fixed earlier on their own.
-- Two more routes give a model a Reference whose name starts with an underscore:
-  `new_space(refs=)` and a Reference that a Space formula returns (section 10.10). Decisions
-  15 and 26 do not cover them. The exported model raises `AttributeError` where a formula
-  reads such a Reference. fumitoh/modelx#303 lists them as related.
-- Whether the exported and the compiled model refuse an assignment of a Reference that is
-  made after a run has begun, or decision 28 is a rule that the documentation states.
-  Catching the assignment was tried (section 10.15): free in the compiled model, about 2%
-  in the exported one. Knowing that no run has begun was not built. fumitoh/modelx#304 has
-  what it takes.
 - Whether "least recently used" is ever needed in place of "oldest created".
 - Where the cap of a nested Space is read from: its own object inside each outer ItemSpace,
   or the Space it was copied from. The logic prototype kept the cap per Space class. The
