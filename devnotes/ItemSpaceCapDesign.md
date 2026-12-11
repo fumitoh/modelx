@@ -157,6 +157,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 26 | A Reference of the model whose name starts with an underscore | modelx refuses it, with an error at once and no release that only warns, as for decision 15. It is a task of its own, fumitoh/modelx#303, outside the steps of section 12. The two other routes that take such a name, `new_space(refs=)` and a Reference that a Space formula returns, are left as they are, because the exported model does not support such a Reference anyway (section 10.10). |
 | 27 | `use_item_cap=True` together with `use_slots=False` | Allowed. The cap code is generated in the output without `__slots__` too (section 7). |
 | 28 | Assigning a Reference of an exported or a compiled model | A Reference of a Space may be assigned only before any run: before any Cells is calculated and before any ItemSpace is created. A Reference of the model is not changed. Any other change is made in the modelx model, which is then exported and compiled again. The rule is stated in the documentation; the models do not refuse an assignment. Allowing more is for later: fumitoh/modelx#304 for a Space, fumitoh/modelx#305 for the model (section 10.15). |
+| 29 | Turning the handle off | Not possible. A Space with a cap always returns the handle (section 5.4). |
 
 ## 5. Semantics
 
@@ -335,6 +336,17 @@ So `Space[args]` returns a handle that remembers which arguments it was issued f
   µs per call from outside; the generated one costs 0.02 µs (section 10.3).
 - **What it changes for users.** `Projection[i]` is a handle, not the Space object, so
   `type()` and `isinstance` checks on it give a different answer.
+- **No switch** (decision 29). A Space with a cap always returns the handle. The prototype
+  had a setting that turned it off, `_mx_checked`, for the measurements of section 10.3 and
+  to reach the object in tests. Turning it off saves 24 to 27 ns per Cells call from
+  outside a model point, which did not show end to end, and brings back the wrong values
+  of the table above. A script that wants the object itself runs without a cap:
+
+  | Export | Cap of the Space | `Space[args]` returns | Handle classes in the export |
+  | --- | --- | --- | --- |
+  | `use_item_cap=False` | No cap to set | The ItemSpace itself | None |
+  | `use_item_cap=True` | `None` | The ItemSpace itself | Generated, not used |
+  | `use_item_cap=True` | A number | The handle | Generated and used |
 - **Trees.** The handle has to cover child Spaces (section 5.9) and nested ItemSpaces
   (section 5.10) too.
 
@@ -678,7 +690,9 @@ placeholders, among them `_mx_cap`, the field that holds the cap as a number, wi
 `None`, and `_mx_ordered`, the field that says whether the ordering check is on, which is
 set to true when a Space object is made. The prototypes of sections 10.9 to 10.13 were run under earlier
 names for the three: `_mx_set_max_cache`, `_mx_max_cache` and `_mx_discard_all`. The last
-build has the names of this section and gives the same results (section 10.13).
+build has the names of this section and gives the same results (section 10.13). The
+prototypes also kept a setting that turns the handle off, which the listing does not have
+(decision 29); the listing is the prototype with the handle on.
 Local variables and the fields of the handle are written short here (`w`, `K`,
 `st`, `h`, `_w`) so that the sketches can be read; generated code has to give them the `_mx_`
 prefix (section 7, Names). The sketches also write the instance as `self`, as today's export
@@ -2254,12 +2268,10 @@ optional step:
 
 Open:
 
-- Names: the switch of the handle and the error classes. The prototype used `_mx_checked`,
-  `DiscardedError` and `ReentrantError`. None is taken, and with decision 15 nothing that a
-  model defines is exported under a name that starts with `_mx_` (sections 7 and 10.10).
-  Whether the handle needs a switch at all is part of this, and so is where a script gets
-  the error classes from. The names of the cap, of the discard-everything action and of the
-  ordering check are decided (decisions 24 and 25).
+- Names: the error classes, and where a script gets them from. The prototype used
+  `DiscardedError`, a `LookupError`, and `ReentrantError`, a `RuntimeError`, defined in the
+  `_mx_sys` module of the package. Neither name is taken. The other names are decided
+  (decisions 24 and 25), and the handle has no switch to name (decision 29).
 - The local variable `val` of the cache methods (fumitoh/modelx#298, section 7). Proposed:
   it gets the prefix. That changes every cache method of the default output, so it fits best
   with decision 16, which changes the text of every generated method anyway (step 1 of
