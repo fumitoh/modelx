@@ -2388,6 +2388,64 @@ makes them `<package>.ItemDiscardedError`. It works in both packages, because mx
   package has the two names in some exports and not in others, while `_mx_sys` has them in
   all.
 
+### 10.17 Where a nested Space keeps its cap
+
+A proposal, not a decision (section 11).
+
+The cap of a top-level Space is a field of the Space object, and that object is the one
+that answers `Space[args]`. A nested parameterized Space has no single such object. In
+today's exported model of the test model of section 10.8, `Proj[i]` with the nested
+`Inner[t0, shock]`:
+
+| Checked | Result |
+| --- | --- |
+| `Proj.Inner`, `Proj[1].Inner` and `Proj[2].Inner` | Three objects of the same generated class, each with its own dictionary of nested ItemSpaces |
+| A pointer from `Proj[1].Inner` to `Proj.Inner` | None is kept. The two are paired only while `Proj[1]` is created, in the loop that copies the References |
+| A field set on `Proj.Inner` | Not seen by `Proj[1].Inner`, created before, nor by `Proj[3].Inner`, created after |
+
+So the cap of `Inner` is either a field of each of these objects, copied from `Proj.Inner`
+when the outer ItemSpace is created, as a Reference is, or it is read from `Proj.Inner`
+through a pointer that each copy keeps.
+
+| | A field of each object | Read from the Space it was copied from |
+| --- | --- | --- |
+| Set on `Proj.Inner` before the run | Reaches the outer ItemSpaces created afterwards | Reaches all |
+| Changed between runs, which decision 19 allows | Does not reach the outer ItemSpaces that exist. Under an outer cap those are reused for the rest of the process, so they keep the old cap, as a reused ItemSpace keeps its References (section 10.15) | Reaches every outer ItemSpace of every thread at its next use, by the counter of decision 19 |
+| Different caps in two outer ItemSpaces | Possible. No use for it is known | Not possible |
+| What it takes | The field, copied in the loop that copies the References | A pointer in each Space object of the tree of an ItemSpace, set in that loop |
+
+What the second costs was measured on the prototype of section 6, with its request path
+reading the cap, the counter and the setting of the ordering check through such a pointer.
+Nanoseconds for `Projection[5]` when it is held under a cap of 3, best of 15 rounds on
+CPython 3.13.18 and of 7 on free-threaded CPython 3.14.10:
+
+| The settings are read | Python 3.13 | Free-threaded 3.14, one thread |
+| --- | ---: | ---: |
+| From the object itself, as in section 6 | 68.5 | 118.4 |
+| Through the pointer, directly: `self._mx_src._mx_cap` | 69.5 | 122.8 |
+| Through the pointer, bound to a local variable first | 71.2 | 133.3 |
+
+- A Space that never had a cap: 36.7 ns in all three, on Python 3.13.
+- A point with a cap of 1: 57 µs with the pointer and without, within the variation between
+  rounds.
+- With 4 threads asking at the same time on free-threaded 3.14, the direct read did not
+  differ from the object's own fields beyond the variation between runs.
+- Bound to a local variable, the pointer makes Cython take a reference on the Space at
+  every request. On a free-threaded build that is an update of a count that all threads
+  share. The generated code has to read through the pointer directly.
+
+Not built: the nested form itself. The measurement is on a single Space whose pointer
+points to itself, so it does not include reading from another object.
+
+Proposed: read from the Space it was copied from.
+
+- `Proj.Inner._mx_set_item_cap(cap)` is the one place where the cap of `Inner` is set, and
+  `_mx_item_cap` reads the same value on every copy. The method raises on a copy.
+- The counter of decision 19 and the setting of the ordering check (decision 25) are kept
+  in the same place.
+- After a change, each copy discards its nested ItemSpaces at its next use, as another
+  thread does (section 5.12): the Space does not know its copies.
+
 ## 11. Open questions and what was not tested
 
 Open:
@@ -2399,7 +2457,8 @@ Open:
 - Whether "least recently used" is ever needed in place of "oldest created".
 - Where the cap of a nested Space is read from: its own object inside each outer ItemSpace,
   or the Space it was copied from. The logic prototype kept the cap per Space class. The
-  counter of decision 19 lives where the cap does.
+  counter of decision 19 lives where the cap does. Proposed, with what was checked, in
+  section 10.17: from the Space it was copied from.
 - `del` of a nested ItemSpace whose Space has no cap. Today its object is dropped. Decision
   12 keeps the objects of such a Space for the next outer point, so the object could be kept
   here too.
