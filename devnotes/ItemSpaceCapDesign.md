@@ -2580,6 +2580,44 @@ As proposed:
 - Lifting the rule later needs what sections 5.12, 6 and 10.17 describe. It is
   fumitoh/modelx#307.
 
+### 10.19 `del` of a nested ItemSpace whose Space has no cap
+
+A proposal, not a decision (section 11).
+
+Two decisions meet here. For a Space without a cap, `del Space[args]` is today's code: the
+ItemSpace leaves the dictionary and its object is dropped (section 5.11). For a nested Space
+without a cap, the objects are kept when the outer ItemSpace moves to its next point, and
+the next point reuses them (decision 12, section 5.10). What `del` does with the object of a
+nested ItemSpace of such a Space is not settled by either.
+
+| | The object is dropped | The object is kept |
+| --- | --- | --- |
+| Like | `del` on a top-level Space without a cap | `del` on a capped Space (decision 18), and what the outer ItemSpace does to its nested ItemSpaces when it moves on (step 3 of section 5.10) |
+| The next request for a nested ItemSpace | Creates an object | Reuses that object first |
+| Memory | Returned at once | Kept until the outer ItemSpace itself is dropped. No more objects than were held at one time |
+| A reference kept to it | Still works, on an object that is no longer the Space's | A handle to it raises |
+
+The nested test model of section 10.8 on the logic prototype, outer cap 1, the nested Space
+without a cap, 200 outer points with 8 nested ItemSpaces each, deleted by the script:
+
+| The script | `del` | Wrong values | Nested objects created |
+| --- | --- | ---: | ---: |
+| Asks for one, uses it, deletes it | Dropped | 0 | 1,600 |
+| | Kept | 0 | 1 |
+| Asks for all 8, uses them, deletes all | Dropped | 0 | 1,600 |
+| | Kept | 0 | 8 |
+
+Without any `del` the same run creates 8. So a script that deletes nested ItemSpaces brings
+back, with "dropped", the creations that decision 12 removed. In the compiled model making
+and dropping one ItemSpace of `Projection` takes 28 µs, or 2.9 µs with the companion change
+of section 8.1, against 0.6 µs for a reuse (section 10.7).
+
+No script or notebook of lifelib 0.17.5 deletes a nested ItemSpace: all 26 `del` statements
+on an ItemSpace are `del model.Projection[...]`, on a top-level Space.
+
+Proposed: kept, and the first to be reused, as in decision 18. The values are cleared at
+once and a handle to it goes stale. Not built in generated code.
+
 ## 11. Open questions and what was not tested
 
 Open:
@@ -2591,7 +2629,7 @@ Open:
 - Whether "least recently used" is ever needed in place of "oldest created".
 - `del` of a nested ItemSpace whose Space has no cap. Today its object is dropped. Decision
   12 keeps the objects of such a Space for the next outer point, so the object could be kept
-  here too.
+  here too. Proposed, with what was run, in section 10.19: kept.
 
 Not tested:
 
