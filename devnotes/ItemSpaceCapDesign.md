@@ -166,6 +166,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 33 | What the two setters do, with decision 31 | `_mx_set_item_cap` and `_mx_set_item_order` check the value and store it. Nothing is discarded and no change is counted. The code of decisions 19 and 20, and the discarding of decision 25, are left out of the first implementation; they stay the design for a cap that can change between runs (sections 5.12, 6 and 10.18). |
 | 34 | The setting of the ordering check, with decision 31 | The rule covers it too: for the moment it is changed only before any calculation (section 5.3). |
 | 35 | How the rule of decision 31 is kept | It is stated in the documentation only, as decision 28 is. The two methods do not refuse a change that comes later. Lifting the rule is a task of its own, fumitoh/modelx#307, which records what happens when the rule is not kept and how a cap that changes between runs would be built (sections 5.12 and 10.18). |
+| 36 | `del` of a nested ItemSpace whose Space has no cap | The object is dropped, as today and as for any Space without a cap, whether or not the outer Space has a cap. A script that wants the objects of deleted nested ItemSpaces reused gives the nested Space a cap, and decision 18 applies (sections 5.11 and 10.19). |
 
 ## 5. Semantics
 
@@ -578,6 +579,10 @@ Leaving out either one gave wrong values with no error (section 10.8).
   In the pure-Python export, creating and dropping the 160 costs 1.6 ms of the 60.6 ms that a
   point takes. In the compiled model an ItemSpace is far larger and costlier to create
   (section 10.7), so it matters more there; that was not measured for this model.
+
+  `del` of one of these nested ItemSpaces drops its object, as for any Space without a cap
+  (decision 36, section 5.11). Only the move of the outer ItemSpace to its next point keeps
+  the objects.
 - **A nested cap that is too small recomputes silently** when the ordering check is off.
   `TradLife_A_EX1` asks for 10 nested ItemSpaces per valuation time and comes back to the base
   one for every risk. With a nested cap of 8 it returned identical results but calculated 176
@@ -626,6 +631,13 @@ the calling thread.
   are discarded at once (step 1 of section 5.9 and step 3 of section 5.10). Not prototyped.
 - **Cap `None`.** As today: the ItemSpace is taken out of the dictionary of the Space and
   its object is dropped. Asking again creates and calculates it again.
+- **A nested Space without a cap** is no exception (decision 36). Under an outer cap its
+  objects are kept when the outer ItemSpace moves to its next point (section 5.10), but
+  `del` of one of its ItemSpaces drops the object. Keeping it would need a flag that says
+  the outer ItemSpace is reused, a refusal for an ItemSpace in use and a handle that goes
+  stale, and with no cap anywhere it would let a reference kept by the script show another
+  ItemSpace (section 10.19). A script that wants the objects reused gives the nested Space
+  a cap.
 
 With a cap of 3, on the prototype (section 10.11):
 
@@ -1412,6 +1424,11 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   cap changed only
   before any calculation (decision 31), the copy made when the outer ItemSpace is created
   is enough (decision 32).
+- **`del` that keeps the object of a nested ItemSpace whose Space has no cap** (decision
+  36, section 10.19). Under an outer cap it would save the creation of an object for each
+  nested ItemSpace that a script deletes: 1,600 against 1 or 8 in the test. It needs more
+  code than today's line, no script of lifelib deletes a nested ItemSpace, and with no cap
+  anywhere it gives a wrong value to a reference that the script kept.
 - **A generic handle** that looks Cells up by name: 0.38 µs per call against 0.02 µs.
 - **Cython's fast instantiation techniques** for allocating ItemSpaces. A direct `__new__`
   call skips `__init__` and saves about 0.3 µs of 28. `@cython.freelist` cannot be applied to a
@@ -2582,7 +2599,7 @@ As proposed:
 
 ### 10.19 `del` of a nested ItemSpace whose Space has no cap
 
-A proposal, not a decision (section 11).
+Decision 36.
 
 If the nested Space has a cap, decision 18 applies and the object is kept. This section is
 about a nested Space without one. For a Space without a cap, `del Space[args]` is today's
@@ -2634,11 +2651,11 @@ deletes it, and asks for `Proj[1].Inner[3, 1]`.
 No script or notebook of lifelib 0.17.5 deletes a nested ItemSpace: all 26 `del` statements
 on an ItemSpace are `del model.Projection[...]`, on a top-level Space.
 
-Proposed: dropped, as today, wherever the Space has no cap. It is one rule for every Space,
+Decided: dropped, as today, wherever the Space has no cap. It is one rule for every Space,
 it needs no new code, and it is right in both cases. A script that wants the objects of
 deleted nested ItemSpaces reused gives the nested Space a cap, and decision 18 applies.
-An earlier form of this section proposed "kept" for every nested Space without a cap; the
-run with no cap anywhere shows that to be wrong.
+"Kept" for every nested Space without a cap was proposed first; the run with no cap
+anywhere shows that to be wrong.
 
 ## 11. Open questions and what was not tested
 
@@ -2649,10 +2666,6 @@ Open:
   with decision 16, which changes the text of every generated method anyway (step 1 of
   section 12), unless the wrong values are fixed earlier on their own.
 - Whether "least recently used" is ever needed in place of "oldest created".
-- `del` of a nested ItemSpace whose Space has no cap. Today its object is dropped. Decision
-  12 keeps the objects of such a Space for the next outer point, so under an outer cap the
-  object could be kept here too. Proposed, with what was run, in section 10.19: dropped, as
-  today.
 
 Not tested:
 
