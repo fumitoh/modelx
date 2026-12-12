@@ -89,7 +89,7 @@ A parameterized Space gets a cap.
 The cap is a setting of the run. It is chosen on the exported or compiled model at run time
 (section 7) and is not part of the model. The model has to be exported with the cap code,
 which the export option `use_item_cap` switches on and which is off by default (decision
-13). Changing the cap discards the ItemSpaces of the Space (section 5.12).
+13). For the moment the cap is changed only before any calculation (section 5.12).
 
 ```python
 m.export("BasicTerm_SC_nomx", use_item_cap=True)        # in modelx
@@ -147,19 +147,21 @@ The maintainer chose or agreed to every one of these in the session.
 | 16 | The instance parameter of a generated Space method | `_self` instead of `self`, so that the name `self` in a formula cannot meet it (section 7, fumitoh/modelx#299). |
 | 17 | A formula that binds `_self` | modelx refuses it where the formula is set. An edge case, so its priority is low (section 7, fumitoh/modelx#300). |
 | 18 | `del Space[args]` on a capped Space | It discards that ItemSpace now, in the set of the calling thread. Its object is kept and is the first to be reused (section 5.11). |
-| 19 | Changing the cap | It discards every ItemSpace of the Space. The cap is set through a method. What the calling thread holds and what was created without a cap goes at once; every other thread discards what it holds at its next use of the Space (section 5.12). |
-| 20 | When a thread looks for a change of cap | Before it chooses between the dictionary of the Space and its own set, if the Space has ever had a cap. So every thread discards at its next use whatever the new cap is, `None` included (section 5.12). |
+| 19 | Changing the cap | It discards every ItemSpace of the Space. The cap is set through a method. What the calling thread holds and what was created without a cap goes at once; every other thread discards what it holds at its next use of the Space (section 5.12). Not built for now (decision 33). |
+| 20 | When a thread looks for a change of cap | Before it chooses between the dictionary of the Space and its own set, if the Space has ever had a cap. So every thread discards at its next use whatever the new cap is, `None` included (section 5.12). Not built for now (decision 33). |
 | 21 | Discarding everything: an ItemSpace in use, and the handles | The action raises the error of section 5.4 when an ItemSpace of the thread is in use, and discards nothing. The handles issued for what it discards go stale at once. The action and a change of cap are then one routine (section 5.8). |
 | 22 | Discarding everything for a Space that has no cap | The action empties the dictionary of the Space, which all threads share. With a cap it stays the calling thread's own (section 5.8). |
 | 23 | A model exported without the cap code | Setting a cap raises an error that says the model was exported without the cap code. The discard-everything action exists and empties the dictionary of the Space. Both are plain methods of the hand-written base class, so the generated classes stay as they are today (sections 5.8 and 7). |
 | 24 | The run-time names | `Space._mx_set_item_cap(cap)` sets the cap and `Space._mx_item_cap` reads it. `Space._mx_clear_items()` is the discard-everything action, named after `clear_items()` of modelx. They keep the `_mx_` prefix because they are on the Space object beside the model's own names (sections 6 and 7). |
-| 25 | The ordering check: its default and its setting | It is on by default for a capped Space. `Space._mx_set_item_order(order)` sets it and `Space._mx_item_order` reads it. It takes `True` for every parameter in the declared order, `False` for no check, or a tuple of parameter names, most significant first. Changing it discards every ItemSpace of the Space, as a change of cap does. On a model exported without the cap code it reads `False`, and setting it raises (section 5.3). |
+| 25 | The ordering check: its default and its setting | It is on by default for a capped Space. `Space._mx_set_item_order(order)` sets it and `Space._mx_item_order` reads it. It takes `True` for every parameter in the declared order, `False` for no check, or a tuple of parameter names, most significant first. Changing it discards every ItemSpace of the Space, as a change of cap does; with decision 33 a change stores the value and discards nothing. On a model exported without the cap code it reads `False`, and setting it raises (section 5.3). |
 | 26 | A Reference of the model whose name starts with an underscore | modelx refuses it, with an error at once and no release that only warns, as for decision 15. It is a task of its own, fumitoh/modelx#303, outside the steps of section 12. The two other routes that take such a name, `new_space(refs=)` and a Reference that a Space formula returns, are left as they are, because the exported model does not support such a Reference anyway (section 10.10). |
 | 27 | `use_item_cap=True` together with `use_slots=False` | Allowed. The cap code is generated in the output without `__slots__` too (section 7). |
 | 28 | Assigning a Reference of an exported or a compiled model | A Reference of a Space may be assigned only before any run: before any Cells is calculated and before any ItemSpace is created. A Reference of the model is not changed. Any other change is made in the modelx model, which is then exported and compiled again. The rule is stated in the documentation; the models do not refuse an assignment. Allowing more is for later: fumitoh/modelx#304 for a Space, fumitoh/modelx#305 for the model (section 10.15). |
 | 29 | Turning the handle off | Not possible. A Space with a cap always returns the handle (section 5.4). |
 | 30 | The two errors of the cap | `ItemDiscardedError`, a `LookupError`: an ItemSpace that was discarded is asked for again, or is used through a handle. `ItemInUseError`, a `RuntimeError`: an ItemSpace that is being calculated would have to be discarded. Both are defined in `_mx_sys.py` of every export, and a script gets them from `<package>._mx_sys`. They are not imported into the package itself (sections 5.13 and 10.16). |
-| 31 | When the cap may be changed | For the moment, only before any calculation. It is read here as decision 28 is: before any Cells is calculated and before any ItemSpace is created. No ItemSpace then exists that a change could discard, so decisions 19 and 20 have nothing to do. Whether their code is left out for now is open (sections 10.18 and 11). |
+| 31 | When the cap may be changed | For the moment, only before any calculation. It is read here as decision 28 is: before any Cells is calculated and before any ItemSpace is created. No ItemSpace then exists that a change could discard, so decisions 19 and 20 have nothing to do, and their code is left out for now (decision 33). |
+| 32 | The cap of a nested Space | A field of each Space object, as for a top-level Space. It is set on the Space the modeler defined, such as `Proj.Inner`. The object inside an outer ItemSpace takes it from the Space it is copied from when the outer ItemSpace is created, in the step that copies the References (sections 5.10 and 10.18). |
+| 33 | What the two setters do, with decision 31 | `_mx_set_item_cap` and `_mx_set_item_order` check the value and store it. Nothing is discarded and no change is counted. The code of decisions 19 and 20, and the discarding of decision 25, are left out of the first implementation; they stay the design for a cap that can change between runs (sections 5.12, 6 and 10.18). |
 
 ## 5. Semantics
 
@@ -216,11 +218,13 @@ about order instead:
 
   It is a method for the reason the cap is: a mistyped name raises. `_mx_item_order` reads
   `False` or the tuple of names, and cannot be assigned.
-- **Changing the setting discards every ItemSpace of the Space**, as a change of cap does
-  (section 5.12) and by the same routine: the calling thread's at once, those created
-  without a cap at once, the other threads' at their next use. The check then always starts
-  afresh. Setting the value it has does nothing. Without a cap the check has no effect, but
-  the setting can be made beforehand.
+- **Changing the setting stores it** (decision 33), as setting the cap does (section 5.12).
+  Nothing is discarded, and the check goes on from the key the thread asked for last; the
+  discard-everything action starts it afresh. Whether the setting, like the cap, may be
+  changed only before any calculation is open (section 11). Without a cap the check has no
+  effect, but the setting can be made beforehand. As first decided, a change discarded
+  every ItemSpace of the Space by the routine of a change of cap; that is not built for
+  now.
 - **On a model exported without the cap code**, `_mx_item_order` reads `False` and
   `_mx_set_item_order()` raises the error that says so, as for the cap (decision 23).
 - **The direction is taken from the first step.** The second new key a thread asks for may
@@ -392,8 +396,9 @@ def total_cf_chunked():               # adds the chunks in order, on one thread
   first time a cap is set (section 6), so a Space that never had a cap has none.
 - **Totals do not depend on the number of threads**, because the chunks are added in chunk
   order. All thread runs gave bit-identical totals.
-- **A change of cap reaches every thread.** The thread that makes it discards at once, the
-  others at their next use of the Space (section 5.12).
+- **The cap is set before the threads start** (decision 31), and the method makes the
+  per-thread store then. A change of cap that reaches threads that are running is not built
+  for now (section 5.12).
 
 ### 5.6 Writing aggregates
 
@@ -438,7 +443,8 @@ Decision 21:
   the values are cleared only on reuse. Otherwise a handle taken before the discard would
   keep working until its object is reused, and for good if the object was dropped.
 
-With both, the action and a change of cap are one routine. Making the handles stale is one
+With both, the action is the routine that a change of cap would use (section 5.12; not
+built for now). Making the handles stale is one
 step per ItemSpace: discarding 1,000 took 155 µs, against 76 µs without it (section 10.12).
 
 Decision 22, for a Space that has no cap:
@@ -455,8 +461,9 @@ Decision 22, for a Space that has no cap:
   itself, as today, and nothing marks it as in use.
 - **A Space that never had a cap** gets no per-thread store from the action, and is no
   slower after it.
-- **A change of cap and a thread that catches up** discard the calling thread's own only.
-  The method that sets the cap empties the dictionary itself (section 6).
+- **A change of cap and a thread that catches up**, in the form that is not built for now
+  (section 5.12), discard the calling thread's own only. The method that sets the cap
+  empties the dictionary itself.
 
 Decision 23, for a model exported without the cap code (decision 13): the action exists
 there too. No Space of such a model has a cap, so it empties the dictionary of the Space,
@@ -542,6 +549,15 @@ Leaving out either one gave wrong values with no error (section 10.8).
   10.8).
 - **Caps multiply.** Outer cap 4 and nested cap 2 hold 8 nested ItemSpaces. Caps are therefore
   set per Space.
+- **Where the cap of a nested Space is kept** (decision 32). It is a field of each Space
+  object, as for a top-level Space. The script sets it on the Space the modeler defined,
+  `Projection.InnerProj._mx_set_item_cap(10)`, before any calculation (decision 31). The
+  `InnerProj` object inside each outer ItemSpace takes the value from the Space it is copied
+  from when the outer ItemSpace is created, in the step that copies the References, and
+  keeps it when the outer ItemSpace is reused. On the test model, 8 combinations of an
+  outer and a nested cap gave the same values and the same numbers of objects as a cap kept
+  per class (section 10.18). The setting of the ordering check has to be copied in the same
+  way; that was not run.
 - **Reuse nested objects even without a cap.** A nested Space without a cap holds all the
   nested ItemSpaces of the current outer point. When the outer ItemSpace moves to the next
   point they are discarded (step 3), and there are two things that can happen to the objects:
@@ -628,13 +644,9 @@ alternatives.
 
 ### 5.12 Changing the cap
 
-Decision 19. Changing the cap of a parameterized Space discards every ItemSpace of that
-Space.
-
-Decision 31, taken later: for the moment the cap may be changed only before any
-calculation. This section describes what a change does to ItemSpaces that exist, which
-under that rule are none. Section 10.18 has the simpler form that the rule allows; it is a
-proposal.
+Decisions 31 to 33. For the moment the cap may be changed only before any calculation:
+before any Cells is calculated and before any ItemSpace is created. The method that sets it
+stores the value and does nothing else.
 
 - **How it is set.** By `Space._mx_set_item_cap(cap)` (decision 24), a method that takes
   `None` or a positive integer. Any other value raises `ValueError`, and a mistyped name
@@ -642,6 +654,22 @@ proposal.
   number, and cannot be assigned. A model exported without the cap code has no cap to set
   (decision 13): there the method raises an error that says so, and it does the same on a
   Space that has no parameters (decision 23). `_mx_item_cap` is `None` in both cases.
+- **What the method does** (decision 33). It checks the value and stores it. The first time
+  a cap is set it makes the per-thread store of the Space, so the store exists before any
+  thread starts. It discards nothing and counts nothing.
+- **A nested Space** (decision 32). The cap is set on the Space the modeler defined. Each
+  object inside an outer ItemSpace takes it when that ItemSpace is created (section 5.10).
+- **If the rule is broken.** Nothing in the method refuses a change made after ItemSpaces
+  exist; whether it should is open (section 11). Such a change discards nothing. On the
+  prototype no value was wrong in 30,000 random steps, on one thread. What it costs is
+  memory: a thread keeps as many objects as the largest cap it has had, ItemSpaces created
+  without a cap stay in the dictionary of the Space while a cap is set, and a nested cap
+  does not reach the outer ItemSpaces that exist (section 10.18).
+
+**Not built for now: a cap that changes between runs.** Decisions 19 and 20 describe it,
+and lifting the rule of decision 31 needs it. A change of cap then discards every ItemSpace
+of the Space:
+
 - **The value it already has.** Nothing happens, and nothing is discarded.
 - **The calling thread.** Everything it holds is discarded at once, as by the action of
   section 5.8. The handles issued for them go stale at once, the ordering check starts
@@ -668,8 +696,8 @@ proposal.
   whose cap was removed still makes it, and looks up the thread's set to do so: 36 ns at a
   request. A Space that never had a cap makes none (section 10.12).
 - **With child Spaces or nested ItemSpaces.** Each tree is discarded as in sections 5.9 and
-  5.10. Not prototyped. Where the cap and the counter of a nested Space live is open
-  (section 11).
+  5.10. Not prototyped. The cap and the counter of a nested Space would then be read from
+  the Space the object was copied from (section 10.17).
 
 With a cap of 5, on the prototype (section 10.12):
 
@@ -695,7 +723,7 @@ Decision 30. The cap raises two errors of its own.
 | Error | Base class | Raised when |
 | --- | --- | --- |
 | `ItemDiscardedError` | `LookupError` | `Space[args]` is refused by the ordering check (5.3), or a handle is used after its ItemSpace was discarded (5.4) |
-| `ItemInUseError` | `RuntimeError` | An ItemSpace that is being calculated would have to be discarded: by the cap, by `del` (5.11), by `_mx_clear_items()` (5.8), by a change of the cap (5.12) or of the order (5.3), or by a thread that catches up with such a change |
+| `ItemInUseError` | `RuntimeError` | An ItemSpace that is being calculated would have to be discarded: by the cap, by `del` (5.11), by `_mx_clear_items()` (5.8), and, in the form that is not built for now, by a change of the cap or of the order (5.12) |
 
 - **Where a script gets them.** From the `_mx_sys` module of the package, which is loaded
   when the package is imported:
@@ -738,7 +766,9 @@ prototypes up to section 10.15 called the two error classes `DiscardedError` and
 `ReentrantError` and defined them in the generated module; the build of section 10.16 has
 them as listed here, in `_mx_sys.py`, and gives the same results. The
 prototypes also kept a setting that turns the handle off, which the listing does not have
-(decision 29); the listing is the prototype with the handle on.
+(decision 29); the listing is the prototype with the handle on. It is the build of section
+10.18, in which the two setters store the value (decision 33). The builds before it counted
+the changes of cap and discarded on a change; that code is at the end of this section.
 Local variables and the fields of the handle are written short here (`w`, `K`,
 `st`, `h`, `_w`) so that the sketches can be read; generated code has to give them the `_mx_`
 prefix (section 7, Names). The sketches also write the instance as `self`, as today's export
@@ -763,7 +793,6 @@ class _TState:                  # what one thread holds for one capped Space
     high: cython.longlong       # the key asked for last
     seen: cython.bint           # a key has been asked for since everything was discarded
     way: cython.int             # the way the keys run: 1 upwards, -1 downwards, 0 not known yet
-    epoch: cython.longlong      # the count of changes of cap that the thread saw last
 
 def unlink(st, w):              # take w out of the creation order
     o, n = w._mx_older, w._mx_newer
@@ -804,10 +833,10 @@ def _mx_clear(self):
     self._v_cashflows = None                            # cached Python objects are dropped
 ```
 
-The capped `__call__` of `Projection`, `del`, discarding everything and the method that sets
-the cap, as in the last prototype of section 10.14 (decisions 8 and 18 to 22). `Projection`
+The capped `__call__` of `Projection`, `del`, discarding everything and the two setters, as
+in the prototype of section 10.18 (decisions 8, 18, 21, 22, 25 and 31 to 33). `Projection`
 has one integer parameter, so the ordering check compares with the key asked for last;
-section 5.3 gives the form for several parameters. The Space counts the changes of its cap in `_mx_epoch`.
+section 5.3 gives the form for several parameters.
 
 The measurements of sections 10.1 to 10.9 were made with an earlier form, in which the
 record kept the objects in a ring. That form cannot take an ItemSpace out of the middle of
@@ -817,19 +846,14 @@ all" variants for the comparison in section 10.5.
 ```python
 def __call__(self, idx: cython.longlong):
     w: _c_Projection
-    st: _TState = None
-    K: cython.longlong = 0
-    if self._mx_tls is not None:                        # the Space has, or has had, a cap
-        st = self._mx_state()                           # the calling thread's record
-        if st.epoch != self._mx_epoch:                  # the cap was changed by another thread
-            self._mx_catch_up(st)
-        K = self._mx_cap
+    K: cython.longlong = self._mx_cap
     if K <= 0:                                          # no cap
         root = self._mx_itemspaces.get(idx)             # one lookup
         if root is None:
             root = self._mx_new_item(idx)               # today's creation code, as a method
             self._mx_itemspaces[idx] = root
         return root
+    st: _TState = self._mx_state()                      # the calling thread's record
     found = st.cache.get(idx)
     if found is not None:
         w = found
@@ -866,16 +890,11 @@ def __call__(self, idx: cython.longlong):
     return h
 
 def __delitem__(self, item):
-    st: _TState = None
-    K: cython.longlong = 0
-    if self._mx_tls is not None:                        # as in __call__
-        st = self._mx_state()
-        if st.epoch != self._mx_epoch:
-            self._mx_catch_up(st)
-        K = self._mx_cap
+    K: cython.longlong = self._mx_cap
     if K <= 0:                                          # no cap: today's code
         del self._mx_itemspaces[item]
         return
+    st: _TState = self._mx_state()
     found = st.cache.get(item)
     if found is None:
         raise KeyError(item)                            # not held by this thread
@@ -932,14 +951,7 @@ def _mx_set_item_order(self, order):                    # the method that sets t
         if not order or len(set(order)) != len(order) or not set(order) <= set(names):
             raise ValueError("the order must be True, False or a tuple of parameters out of %r, not %r"
                              % (names, given))
-    if order == self._mx_item_order:
-        return                                          # the value it has: nothing happens
-    self._mx_discard_own()                              # as a change of cap does
-    self._mx_itemspaces.clear()
-    self._mx_ordered = order is not False
-    self._mx_epoch += 1
-    if self._mx_tls is not None:                        # no store is made for a Space that never had a cap
-        self._mx_state().epoch = self._mx_epoch
+    self._mx_ordered = order is not False               # stored: nothing is discarded
 
 def _mx_set_item_cap(self, cap):                        # the method that sets the cap
     if cap is None:
@@ -948,45 +960,30 @@ def _mx_set_item_cap(self, cap):                        # the method that sets t
         K = cap
     else:
         raise ValueError("the cap must be None or a positive integer, not %r" % (cap,))
-    if K == self._mx_cap:
-        return                                          # the value it has: nothing happens
-    self._mx_discard_own()                              # the calling thread's, at once
-    self._mx_itemspaces.clear()                         # those created without a cap
-    self._mx_cap = K
-    self._mx_epoch += 1                                 # the other threads find it at their next use
-    st: _TState = self._mx_state()
-    st.epoch = self._mx_epoch
-    del st.free[K:]                                     # no more objects than the cap
-
-def _mx_catch_up(self, st):                             # the cap was changed by another thread
-    self._mx_discard_own()                              # raises if one of this thread's is in use
-    st.epoch = self._mx_epoch
-    del st.free[self._mx_cap:]
+    if K > 0 and self._mx_tls is None:
+        self._mx_tls = threading.local()                # the per-thread store, before any thread starts
+    self._mx_cap = K                                    # stored: nothing is discarded
 ```
 
 Points of order:
 
-- **The comparison comes before the choice of path** (decision 20). A Space that never had
-  a cap has no per-thread store, so it makes one test of a pointer and then takes the path
-  without a cap. The store is made when a cap is first set, not by the discard action.
+- **The cap decides the path.** A Space without a cap reads the field and takes today's
+  path. It has no per-thread store: the store is made when a cap is first set, not by the
+  discard action.
 - **Without a cap the key is looked up once.** Today's code tests the dictionary and then
   reads it, and a `del` made by another thread between the two raises `KeyError`. The
-  discard action and a change of cap empty the dictionary, so they can fall between the two
-  as well. With one lookup they cannot, and a request for an ItemSpace that exists is no
+  discard action empties the dictionary, so it can fall between the two
+  as well. With one lookup it cannot, and a request for an ItemSpace that exists is no
   slower: 38 ns against 42 ns for today's code (section 10.13). The exporter's template for
   locked Spaces has a single lookup for the same reason.
-- **The cap is written before the counter, and read after the comparison.** A thread that
-  has seen the new count then reads the new cap. The prototype relied on the two writes
-  being seen in the order they are made, which plain assignments do not promise on a
-  free-threaded build. A lock held by the method while it writes, and taken in
-  `_mx_catch_up`, gives that order and is off the path of an ordinary request. Not built.
-- **The cap is tested before the free objects are looked at.** That mattered while a lowered
-  cap left the free objects of a thread in place. With decision 19 a thread never has more
-  objects than the cap, and either order gives the same result.
+- **The cap is tested before the free objects are looked at.** With the rule of decision 31
+  a thread never has more objects than the cap, and either order gives the same result. If
+  the rule is broken and the cap lowered, this order keeps the number held from growing.
 - **The ordering check raises for the key asked for last**, which is what a key is after its
   own `del`.
 - **The cap is for the script to read, not to assign.** A direct assignment would skip the
-  discard. `_mx_item_cap` is a property without a setter, and the field `_mx_cap` is not
+  check of the value and the making of the per-thread store. `_mx_item_cap` is a property
+  without a setter, and the field `_mx_cap` is not
   reachable from a script in the compiled model. The same holds for `_mx_item_order` and
   `_mx_ordered`.
 - **`Projection` has one parameter**, so its only order is `("idx",)`. For a Space with
@@ -1067,6 +1064,62 @@ def reuse(root, pspace, args):          # root: the ItemSpace, pspace: its param
             r._mx_copy_params(s)                        # step 4
         pspace._mx_assign_params(s, *args)              # step 2
 ```
+
+Not built for now (decisions 19 and 20): the code of a cap that changes between runs, as in
+the builds of sections 10.12 to 10.16. The Space counts the changes in `_mx_epoch`, and each
+thread's record keeps the count it saw last in `epoch`. `__call__` and `__delitem__` begin
+with the comparison, and the two setters discard:
+
+```python
+def __call__(self, idx: cython.longlong):               # __delitem__ begins in the same way
+    st: _TState = None
+    K: cython.longlong = 0
+    if self._mx_tls is not None:                        # the Space has, or has had, a cap
+        st = self._mx_state()                           # the calling thread's record
+        if st.epoch != self._mx_epoch:                  # the cap was changed by another thread
+            self._mx_catch_up(st)
+        K = self._mx_cap
+    ...
+
+def _mx_set_item_cap(self, cap):
+    ...                                                 # the check of the value, as above
+    if K == self._mx_cap:
+        return                                          # the value it has: nothing happens
+    self._mx_discard_own()                              # the calling thread's, at once
+    self._mx_itemspaces.clear()                         # those created without a cap
+    self._mx_cap = K
+    self._mx_epoch += 1                                 # the other threads find it at their next use
+    st: _TState = self._mx_state()
+    st.epoch = self._mx_epoch
+    del st.free[K:]                                     # no more objects than the cap
+
+def _mx_set_item_order(self, order):
+    ...                                                 # the check of the value, as above
+    if order == self._mx_item_order:
+        return
+    self._mx_discard_own()                              # as a change of cap does
+    self._mx_itemspaces.clear()
+    self._mx_ordered = order is not False
+    self._mx_epoch += 1
+    if self._mx_tls is not None:                        # no store is made for a Space that never had a cap
+        self._mx_state().epoch = self._mx_epoch
+
+def _mx_catch_up(self, st):                             # the cap was changed by another thread
+    self._mx_discard_own()                              # raises if one of this thread's is in use
+    st.epoch = self._mx_epoch
+    del st.free[self._mx_cap:]
+```
+
+- **The comparison comes before the choice of path** (decision 20). A Space that never had
+  a cap has no per-thread store, so it makes one test of a pointer and then takes the path
+  without a cap.
+- **The cap is written before the counter, and read after the comparison.** A thread that
+  has seen the new count then reads the new cap. The prototype relied on the two writes
+  being seen in the order they are made, which plain assignments do not promise on a
+  free-threaded build. A lock held by the method while it writes, and taken in
+  `_mx_catch_up`, gives that order and is off the path of an ordinary request. Not built.
+- **A nested Space** would read the cap and the counter from the Space it was copied from
+  (section 10.17).
 
 ## 7. Where the code goes
 
@@ -1348,6 +1401,10 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   catch it. `IndexError` or `AttributeError` as the base class of the first: Python takes
   them for the end of a sequence and for a missing attribute, so the error would become a
   wrong answer. `KeyError`: it prints its message in quotes.
+- **A cap of a nested Space read from the Space it was copied from**, for now (section
+  10.17). It is what a cap that changes between runs needs. With the cap changed only
+  before any calculation (decision 31), the copy made when the outer ItemSpace is created
+  is enough (decision 32).
 - **A generic handle** that looks Cells up by name: 0.38 µs per call against 0.02 µs.
 - **Cython's fast instantiation techniques** for allocating ItemSpaces. A direct `__new__`
   call skips `__init__` and saves about 0.3 µs of 28. `@cython.freelist` cannot be applied to a
@@ -2456,7 +2513,8 @@ changed only before any calculation, the first column of the table is enough (se
 
 ### 10.18 The cap changed only before any calculation: the simplest form
 
-A proposal, not a decision (section 11). Decision 31 is the rule; this is what it allows.
+Decision 31 is the rule; this is what it allows. The maintainer agreed to the first two
+points of the list at the end (decisions 32 and 33); the others are open (section 11).
 
 Under the rule every ItemSpace, of every thread and at every level of nesting, is created
 after the cap was set. So nothing has to be discarded by a change, no thread has to find
@@ -2502,14 +2560,15 @@ With the rule broken, nothing is discarded by a change:
 So breaking the rule costs memory and never a value, in what was run. It was run on one
 thread only.
 
-Proposed:
+As proposed:
 
-- The cap is a field of each Space object, copied for a nested Space as above.
+- The cap is a field of each Space object, copied for a nested Space as above. Decision 32.
 - The two setters store the value. The code of decisions 19 and 20 is left out for now, and
   with it the clause of decision 25 that a change of the ordering setting discards.
-- The rule covers the ordering setting too: it shares the routine that is left out.
-- The rule is stated in the documentation only, as decision 28 is.
-- Lifting the rule later needs what sections 5.12 and 10.17 describe.
+  Decision 33.
+- The rule covers the ordering setting too: it shares the routine that is left out. Open.
+- The rule is stated in the documentation only, as decision 28 is. Open.
+- Lifting the rule later needs what sections 5.12, 6 and 10.17 describe.
 
 ## 11. Open questions and what was not tested
 
@@ -2520,13 +2579,11 @@ Open:
   with decision 16, which changes the text of every generated method anyway (step 1 of
   section 12), unless the wrong values are fixed earlier on their own.
 - Whether "least recently used" is ever needed in place of "oldest created".
-- Where the cap of a nested Space is read from: its own object inside each outer ItemSpace,
-  or the Space it was copied from. The logic prototype kept the cap per Space class. With
-  decision 31, proposed in section 10.18: its own object, with the cap copied when the outer
-  ItemSpace is created. Section 10.17 has what a cap that can change between runs would need.
-- What decision 31 does to the rest (section 10.18). Proposed: the code of decisions 19 and
-  20 is left out for now; the rule covers the ordering setting of decision 25 too; and the
-  rule is stated in the documentation only.
+- Whether the rule of decision 31 covers the setting of the ordering check too (decision
+  25). Proposed: yes (section 10.18).
+- Whether the rule of decision 31 is stated in the documentation only, as decision 28 is,
+  or the method refuses a change that it can see is late. Proposed: the documentation only
+  (section 10.18).
 - `del` of a nested ItemSpace whose Space has no cap. Today its object is dropped. Decision
   12 keeps the objects of such a Space for the next outer point, so the object could be kept
   here too.
@@ -2546,7 +2603,9 @@ Not tested:
 - `del` on a capped Space (decision 18) for an ItemSpace with child Spaces or nested
   ItemSpaces, in the pure-Python export, and while other threads are running.
 - A change of cap (decision 19) for a Space with child Spaces or nested ItemSpaces, and in
-  the pure-Python export.
+  the pure-Python export. It is not built for now (decision 33).
+- The cap of a nested Space copied when the outer ItemSpace is created (decision 32) in
+  generated code. Only the logic was run, in pure Python.
 
 ## 12. Suggested order of work
 
@@ -2577,11 +2636,11 @@ underscore.
    `use_item_cap` (decision 13), clearing, the capped
    `__call__` and `__delitem__`, the per-thread record, the ordering check and its setting
    (decisions 8 and 25), the method that
-   sets the cap (decision 19), the discard-everything action (decisions 11, 21 and 22), the
+   sets the cap (decisions 24, 31 and 33), the discard-everything action (decisions 11, 21 and 22), the
    generated handle, the two error classes in `_mx_sys.py` (decision 30), and the two methods
    of the base class for a model exported without the cap code (decision 23).
 4. Child Spaces: steps 1 and 2 of 5.9, and the handle over the child Spaces.
-5. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps, and the handle over them.
+5. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps (decision 32), and the handle over them.
 
 Low priority, at any time: modelx refuses a formula that binds `_self` (decision 17,
 fumitoh/modelx#300). It is an edge case, and it protects nothing in the exported model
