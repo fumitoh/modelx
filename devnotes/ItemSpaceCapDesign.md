@@ -1,6 +1,6 @@
 # Capped ItemSpaces: many model points in bounded memory
 
-Design record of a session with the maintainer, 2026-11-29 to 2026-12-11. Self-contained.
+Design record of a session with the maintainer, 2026-11-29 to 2026-12-12. Self-contained.
 
 **Status:** design only. Nothing here is implemented in modelx or in modelx-cython. Every
 figure was measured in the session, most of them on prototypes made by patching exported and
@@ -104,7 +104,7 @@ Projection._mx_clear_items()                            # discard everything (se
 
 When a thread asks for an ItemSpace it does not hold and the cap is reached, the oldest one it
 holds is discarded, cleared and rebound to the new arguments. No memory is allocated after the
-first `K`. Asking again for a discarded ItemSpace raises an error.
+first `K`. Asking again for a discarded ItemSpace raises an error, `ItemDiscardedError`.
 
 Formulas do not change, and no member is added to the user's namespace of a Space. An aggregate
 is an ordinary Cells:
@@ -158,6 +158,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 27 | `use_item_cap=True` together with `use_slots=False` | Allowed. The cap code is generated in the output without `__slots__` too (section 7). |
 | 28 | Assigning a Reference of an exported or a compiled model | A Reference of a Space may be assigned only before any run: before any Cells is calculated and before any ItemSpace is created. A Reference of the model is not changed. Any other change is made in the modelx model, which is then exported and compiled again. The rule is stated in the documentation; the models do not refuse an assignment. Allowing more is for later: fumitoh/modelx#304 for a Space, fumitoh/modelx#305 for the model (section 10.15). |
 | 29 | Turning the handle off | Not possible. A Space with a cap always returns the handle (section 5.4). |
+| 30 | The two errors of the cap | `ItemDiscardedError`, a `LookupError`: an ItemSpace that was discarded is asked for again, or is used through a handle. `ItemInUseError`, a `RuntimeError`: an ItemSpace that is being calculated would have to be discarded. Both are defined in `_mx_sys.py` of every export, and a script gets them from `<package>._mx_sys`. They are not imported into the package itself (sections 5.13 and 10.16). |
 
 ## 5. Semantics
 
@@ -198,8 +199,8 @@ about order instead:
 > downwards, whichever way it starts. A key that is not held and does not lie beyond the key
 > the thread asked for last raises.
 
-- With the check on, the error is `Projection[1] is discarded`, in every discarding approach
-  that was tried.
+- With the check on, the error is an `ItemDiscardedError` (section 5.13) that says
+  `Projection[1] is discarded`, in every discarding approach that was tried.
 - With the check off, the point is calculated again from scratch and the right value is
   returned. This is correct but can be very slow (section 5.6).
 - The check cannot tell "discarded" from "never asked for": after asking for 1, 2 and 10,
@@ -292,14 +293,14 @@ if not moved:
         if a != b:                                  # the first ordered parameter that differs
             d = 1 if a > b else -1
             if st.way[j] == -d:                     # it has been running the other way
-                raise DiscardedError(...)
+                raise ItemDiscardedError(...)
             st.way[j] = d                           # 0 until its first step
             st.way[j + 1:] = [0] * (len(st.way) - j - 1)    # the loops inside it start again
             moved = True
             break
     else:                                           # the same ordered arguments
         if not partial or key in st.group:
-            raise DiscardedError(...)
+            raise ItemDiscardedError(...)
 if moved:
     st.high = part
     st.group = set()                                # the keys remembered for the previous values go
@@ -323,12 +324,12 @@ the prototype, each of these returned a wrong value with no error:
 So `Space[args]` returns a handle that remembers which arguments it was issued for.
 
 - **Stale use.** Each ItemSpace has a generation number that goes up when it is cleared. The
-  handle records the generation and raises when it no longer matches.
+  handle records the generation and raises `ItemDiscardedError` when it no longer matches.
 - **In use.** A call made through a handle marks the ItemSpace as in use until it returns. An
-  ItemSpace in use cannot be reused; the request that would do so raises. This catches a
-  formula of one point asking for more points than the cap can hold. A formula that touched 9
-  other points under a cap of 7 gave 30 wrong values out of 30 without the handle, and stopped
-  with an error 30 times out of 30 with it.
+  ItemSpace in use cannot be reused; the request that would do so raises `ItemInUseError`.
+  This catches a formula of one point asking for more points than the cap can hold. A formula
+  that touched 9 other points under a cap of 7 gave 30 wrong values out of 30 without the
+  handle, and stopped with an error 30 times out of 30 with it.
 - **Calls inside a point do not go through the handle.** Cells calling Cells on `self` are as
   fast as today.
 - **Generated, not generic.** The handle class has one checked forwarding method per Cells,
@@ -681,16 +682,55 @@ thread pool alive would have to discard in each of its threads first. Keeping th
 ItemSpaces takes about as much code as this design but has more cases. Section 9 has the
 three others.
 
+### 5.13 The two errors
+
+Decision 30. The cap raises two errors of its own.
+
+| Error | Base class | Raised when |
+| --- | --- | --- |
+| `ItemDiscardedError` | `LookupError` | `Space[args]` is refused by the ordering check (5.3), or a handle is used after its ItemSpace was discarded (5.4) |
+| `ItemInUseError` | `RuntimeError` | An ItemSpace that is being calculated would have to be discarded: by the cap, by `del` (5.11), by `_mx_clear_items()` (5.8), by a change of the cap (5.12) or of the order (5.3), or by a thread that catches up with such a change |
+
+- **Where a script gets them.** From the `_mx_sys` module of the package, which is loaded
+  when the package is imported:
+
+  ```python
+  from BasicTerm_SC_nomx import mx_model
+  from BasicTerm_SC_nomx._mx_sys import ItemDiscardedError, ItemInUseError
+  ```
+
+  `_mx_sys.py` is the same hand-written file in every export, so the two classes are there
+  with or without the cap code, like the members of decision 23. Without the cap code they
+  are never raised.
+- **Not in the package itself.** `from BasicTerm_SC_nomx import ItemInUseError` does not
+  work. The namespace of the package holds the name of the model and the names of its
+  macros, which the modeler chooses, and a macro of the same name would take the place of
+  the class (section 10.16).
+- **No `_mx_` prefix.** They are in a module, not on a Space object beside the model's own
+  names.
+- **Without an import.** `except LookupError` and `except RuntimeError` catch them. Each
+  exported package, and each compiled one, has its own two classes, so this is also how a
+  script that runs several packages catches them all.
+- **The base class of the first** is `LookupError` itself. As an `IndexError` the error
+  would end `list(Space)` and `x in Space` at the refused key with no error, and as an
+  `AttributeError` it would make `hasattr` on a stale handle answer `False` (section 10.16).
+- **The error of decision 23**, raised where a cap is set on a model exported without the
+  cap code, is a plain `RuntimeError` and is not one of the two.
+
 ## 6. Generated code, as prototyped
 
-The prototype patched the mx2cy output of `BasicTerm_SC` (Cython pure Python mode). Five
-names are decided (decisions 24 and 25): `_mx_set_item_cap`, `_mx_item_cap`,
-`_mx_clear_items`, `_mx_set_item_order` and `_mx_item_order`. The other names are
+The prototype patched the mx2cy output of `BasicTerm_SC` (Cython pure Python mode). Seven
+names are decided (decisions 24, 25 and 30): `_mx_set_item_cap`, `_mx_item_cap`,
+`_mx_clear_items`, `_mx_set_item_order`, `_mx_item_order`, `ItemDiscardedError` and
+`ItemInUseError`. The other names are
 placeholders, among them `_mx_cap`, the field that holds the cap as a number, with 0 for
 `None`, and `_mx_ordered`, the field that says whether the ordering check is on, which is
 set to true when a Space object is made. The prototypes of sections 10.9 to 10.13 were run under earlier
 names for the three: `_mx_set_max_cache`, `_mx_max_cache` and `_mx_discard_all`. The last
 build has the names of this section and gives the same results (section 10.13). The
+prototypes up to section 10.15 called the two error classes `DiscardedError` and
+`ReentrantError` and defined them in the generated module; the build of section 10.16 has
+them as listed here, in `_mx_sys.py`, and gives the same results. The
 prototypes also kept a setting that turns the handle off, which the listing does not have
 (decision 29); the listing is the prototype with the handle on.
 Local variables and the fields of the handle are written short here (`w`, `K`,
@@ -699,12 +739,14 @@ prefix (section 7, Names). The sketches also write the instance as `self`, as to
 does; by decision 16 generated code names it `_self`. The pure-Python export would carry the
 same logic with attribute assignments in place of `memset`.
 
-Per-thread record and the errors, in `_mx_sys`. The ItemSpaces a thread holds are kept in
+Per-thread record and the errors, in `_mx_sys`. The generated code reaches the errors as
+`_mx_sys.ItemDiscardedError` and `_mx_sys.ItemInUseError`, the way it reaches
+`_mx_sys.import_module` today. The ItemSpaces a thread holds are kept in
 creation order as a list linked through them: each has `_mx_older` and `_mx_newer`.
 
 ```python
-class DiscardedError(LookupError): pass
-class ReentrantError(RuntimeError): pass
+class ItemDiscardedError(LookupError): pass
+class ItemInUseError(RuntimeError): pass
 
 @cython.cclass
 class _TState:                  # what one thread holds for one capped Space
@@ -790,11 +832,11 @@ def __call__(self, idx: cython.longlong):
         if st.seen:                                     # which way from the key asked for last
             d = 1 if idx > st.high else -1 if idx < st.high else 0
             if self._mx_ordered and (d == 0 or d == -st.way):
-                raise DiscardedError("Projection[%d] is discarded" % idx)
+                raise _mx_sys.ItemDiscardedError("Projection[%d] is discarded" % idx)
         if len(st.cache) >= K:                          # the cap is reached: the oldest goes
             w = st.first
             if w._mx_busy:
-                raise ReentrantError(
+                raise _mx_sys.ItemInUseError(
                     "Projection[%d] would be discarded while it is being calculated" % w.idx)
             unlink(st, w)
             del st.cache[w.idx]                         # discard
@@ -833,7 +875,7 @@ def __delitem__(self, item):
         raise KeyError(item)                            # not held by this thread
     w: _c_Projection = found
     if w._mx_busy:
-        raise ReentrantError(
+        raise _mx_sys.ItemInUseError(
             "Projection[%d] cannot be deleted while it is being calculated" % w.idx)
     del st.cache[item]
     unlink(st, w)
@@ -851,7 +893,7 @@ def _mx_discard_own(self):                              # what the calling threa
     st: _TState = self._mx_state()
     for w in st.cache.values():
         if w._mx_busy:                                  # in use: nothing is discarded
-            raise ReentrantError(
+            raise _mx_sys.ItemInUseError(
                 "Projection[%d] would be discarded while it is being calculated" % w.idx)
     for w in st.cache.values():                         # cleared when they are reused, not now
         w._mx_gen += 1                                  # but their handles are stale at once
@@ -988,13 +1030,13 @@ class _GHandle:
     def __getattr__(self, name):                        # References, anything not generated
         w: _c_Projection = self._w
         if w._mx_gen != self._gen:
-            raise DiscardedError("Projection[%d] is discarded" % self._key)
+            raise _mx_sys.ItemDiscardedError("Projection[%d] is discarded" % self._key)
         return getattr(w, name)
 
     def pv_net_cf(self):
         w: _c_Projection = self._w
         if w._mx_gen != self._gen:
-            raise DiscardedError("Projection[%d] is discarded" % self._key)
+            raise _mx_sys.ItemDiscardedError("Projection[%d] is discarded" % self._key)
         if w._mx_busy:
             return w.pv_net_cf()
         w._mx_busy = True
@@ -1029,7 +1071,7 @@ modelx:
 | `modelx/core/space.py`, `modelx/core/cells.py` | The check of decision 15, where a formula of a Space or of a Cells is made (Names, below). Not part of the exporter, and a task of its own (fumitoh/modelx#302). |
 | `Exporter.__init__`, `export_model`, `Model.export` | One new parameter, `use_item_cap`, True or False and off by default: whether the cap code is generated (decision 13). No new check. |
 | `SpaceTranslator` templates | With the option on, for every parameterized Space class: the capped `__call__` and `__delitem__` in place of today's, the method that sets the cap, the discard-everything action, and the tree reuse. For it and for the class of every Space below it: `_mx_clear` from the cache variables, the handle class, and `__slots__` entries for the new attributes, collected next to the statements that assign them. A Space that is neither parameterized nor below a parameterized Space is generated as today. With the option off, every class is generated without any of this. |
-| `modelx/export/_mx_sys.py` | The per-thread record and the error classes. Five plain members of `BaseSpace`, which every export has (decisions 23 to 25): `_mx_clear_items()` in the form that empties the dictionary, `_mx_set_item_cap()` and `_mx_set_item_order()`, which only raise, `_mx_item_cap`, which is `None`, and `_mx_item_order`, which is `False`. With the option on, the members generated for a parameterized Space class take their place. |
+| `modelx/export/_mx_sys.py` | The per-thread record and the two error classes, `ItemDiscardedError` and `ItemInUseError`, which every export has (decision 30). Five plain members of `BaseSpace`, which every export has (decisions 23 to 25): `_mx_clear_items()` in the form that empties the dictionary, `_mx_set_item_cap()` and `_mx_set_item_order()`, which only raise, `_mx_item_cap`, which is `None`, and `_mx_item_order`, which is `False`. With the option on, the members generated for a parameterized Space class take their place. |
 | Tests | The option is off by default, so the default output and the golden files of `test_default_output_matches_golden` in `modelx/tests/export/test_locked_spaces.py` do not change. The output with the option on, which differs for every model that has a parameterized Space, gets tests and golden files of its own. |
 | `export_model` docstring, release notes | The rules of section 5, in particular 5.4 and 5.6, and the rule of decision 28 on assigning a Reference, which only the documentation states. |
 
@@ -1084,7 +1126,7 @@ modelx-cython:
 
 | Place | Change |
 | --- | --- |
-| `_mx_sys.pxd` | The new fields and the record class. This file is the hand-written mirror of `_mx_sys.py` and the tightest coupling between the two repositories (`devnotes/DependentPackages.md`). |
+| `_mx_sys.pxd` | The new fields and the record class. The two error classes need no entry: they are plain Python classes, and mx2cy compiled them unchanged (section 10.16). This file is the hand-written mirror of `_mx_sys.py` and the tightest coupling between the two repositories (`devnotes/DependentPackages.md`). |
 | `parser.py`, `builder.py` | Take in the new members of the generated classes. No class has to be recognised as cappable: with the option on every parameterized Space class is, and the translator sees from the exported package whether the cap code is there. A setting that the driving script assigns is a C field of the compiled class, so it is declared `public`, as the prototype did. The cap is set through a method (decision 19), so its field is declared `readonly`. |
 | `transformer.py` | Regenerate `_mx_clear` from the compiled cache layout (`memset` for flag arrays, nothing for uncached Cells); type the handle methods so that they call the compiled Cells directly; keep the capped `__call__`. |
 | `cli.py` | No new option. mx2cy compiles the cap code when the exported package has it, and the compiled model then takes the cap at run time. |
@@ -1292,6 +1334,14 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   would let a Reference be assigned after a run under a cap (section 10.15). The maintainer
   chose to allow the assignment only before any run, which avoids the question. The step is
   the first one recommended in fumitoh/modelx#304. It cost 43 ns per reuse.
+- **Other homes and other names for the two errors** (decision 30, section 10.16).
+  Importing them into the package's `__init__.py`: that namespace holds the names of the
+  model's macros, so a macro of the same name would take the place of a class.
+  `DeletedObjectError`, the name modelx has for a deleted ItemSpace that is still used: it
+  would be another class in another module, and a script that imports modelx's would not
+  catch it. `IndexError` or `AttributeError` as the base class of the first: Python takes
+  them for the end of a sequence and for a missing attribute, so the error would become a
+  wrong answer. `KeyError`: it prints its message in quotes.
 - **A generic handle** that looks Cells up by name: 0.38 µs per call against 0.02 µs.
 - **Cython's fast instantiation techniques** for allocating ItemSpaces. A direct `__new__`
   call skips `__init__` and saves about 0.3 µs of 28. `@cython.freelist` cannot be applied to a
@@ -1750,10 +1800,10 @@ objects that hold no ItemSpace in a free list.
 | Tried | Result |
 | --- | --- |
 | Cap 3: ask for 1, 2, 3, then `del` 2, then ask for 4, 5 and 6 | Held: `[1, 3]`, then `[1, 3, 4]`, `[3, 4, 5]`, `[4, 5, 6]`. 3 objects throughout. The values equal the uncapped ones. |
-| A handle kept from before the `del` | `DiscardedError` |
-| Asking again for the deleted ItemSpace | `DiscardedError` with the ordering check on. With it off, calculated again, right value. |
+| A handle kept from before the `del` | `ItemDiscardedError` |
+| Asking again for the deleted ItemSpace | `ItemDiscardedError` with the ordering check on. With it off, calculated again, right value. |
 | `del` of a key the thread does not hold, and of one the cap has discarded | `KeyError` for both |
-| `del` of an ItemSpace marked as in use | `ReentrantError` |
+| `del` of an ItemSpace marked as in use | `ItemInUseError` |
 | Another thread deletes a key that the first thread holds | `KeyError`. It then creates and deletes its own, and the first thread's ItemSpace is untouched. |
 | "Ask, use, `del`" for 40 points under a cap of 1000, in a thread of its own | 1 object allocated |
 | 30,000 random steps of asking, `del` and discarding everything, with caps from 1 to 40, the ordering check on and off | After every step the keys held, their order, the number of objects, the values and the handles agree with a plain specification of "the `K` most recently created that still exist". |
@@ -1806,7 +1856,7 @@ section 9 has the others.
 | Cap 1 raised to 4, then 2 to 6 asked for | 3, 4, 5, 6 held, in 4 objects |
 | Cap set to `None`, an ItemSpace created, cap 4 again | Under `None` it is created as today. The thread's set is untouched and is found again under cap 4, with nothing calculated again. Under `None` again, the ItemSpace created before is still there. |
 | A second thread holds 4; the first thread sets the cap to 2 | The second thread still holds 4 until its own next request, and 2 after it |
-| The cap is lowered while the oldest ItemSpace is marked as in use | The next request raises `ReentrantError` and discards nothing. The request after the ItemSpace is free applies the cap. |
+| The cap is lowered while the oldest ItemSpace is marked as in use | The next request raises `ItemInUseError` and discards nothing. The request after the ItemSpace is free applies the cap. |
 | `del` of an ItemSpace that the lowered cap discards | `KeyError`: the cap is applied first |
 | 30,000 random steps of asking, `del`, discarding everything and changing the cap between 1 and 8 (raised 2,045 times, lowered 2,085 times) | After every request the keys held, their order and the number of objects agree with a specification in which a thread applies a changed cap at its next request. No more is held, and no more objects exist, than the cap. |
 
@@ -1843,11 +1893,11 @@ thread remembers the count it has seen.
 | `0`, `-1`, `2.5`, `"3"` and `True` as the cap | `ValueError` for each |
 | A second thread holds 4; the first thread sets the cap to 2 | The second thread still holds 4 until its own next request. That request discards them and holds 1, in at most 2 objects. |
 | A second thread holds 4; the first thread sets the cap to `None` | The second thread's 4 ItemSpaces stay in its record, unused, while there is no cap: its requests then go to the dictionary of the Space and make no comparison. They are discarded at its first request after a cap is set again, or when the thread ends. |
-| The cap set, or everything discarded, while an ItemSpace is marked as in use | `ReentrantError`, and nothing is changed |
+| The cap set, or everything discarded, while an ItemSpace is marked as in use | `ItemInUseError`, and nothing is changed |
 | Handles taken before the change, in the first build | They kept working until their object was reused, and those whose object was dropped kept working for good. They never returned a wrong value. |
-| The same, once discarding makes the handles stale | `DiscardedError` for all of them at once |
+| The same, once discarding makes the handles stale | `ItemDiscardedError` for all of them at once |
 | 30,000 random steps of asking, `del`, discarding everything and setting the cap between 1 and 8 (changed about 4,300 times) | After every step the keys held, their order and the number of objects agree with a specification of this design. No more is ever held, and no more objects exist, than the cap. 232,147 uses of kept handles: each worked exactly while its ItemSpace was held. |
-| A second thread is using one of its 3 ItemSpaces when the first thread sets the cap from 4 to 2 | A request that the second thread makes from inside that calculation raises `ReentrantError` and discards nothing, and the value in use stays right. Its first request after the calculation discards the 3 and applies the cap. |
+| A second thread is using one of its 3 ItemSpaces when the first thread sets the cap from 4 to 2 | A request that the second thread makes from inside that calculation raises `ItemInUseError` and discards nothing, and the value in use stays right. Its first request after the calculation discards the 3 and applies the cap. |
 | All of the above on free-threaded Python 3.14 | The same results |
 | Free-threaded Python 3.14: the first thread changes the cap between 1 and 8 as fast as it can for 10 s while 4 other threads calculate, which is not a supported use | About 6 million changes: no fault, no wrong value. Once the changes stop, each thread holds no more than the cap, in no more objects, after its next 2 requests. |
 | The same between `None` and 3, about 20,000 changes in 30 s | No fault, no wrong value. After 37% of the changes from `None` to 3 at least one ItemSpace was in the dictionary of the Space under the cap: a thread that was creating it when the cap was set put it there. It stays until the next change of cap. |
@@ -1922,7 +1972,7 @@ else is added: `__call__` and `__delitem__` are the same text as in the prototyp
 | The cap set before anything exists | Set |
 | The cap lowered or raised while the thread holds 5 | `CapChangeError`, and nothing is changed |
 | The cap set to the value it has | Nothing happens |
-| Everything discarded, then the cap set from 5 to 2 | Set. 2 objects kept. A handle taken before the discard raises `DiscardedError`. |
+| Everything discarded, then the cap set from 5 to 2 | Set. 2 objects kept. A handle taken before the discard raises `ItemDiscardedError`. |
 | The cap set to `None` after everything was discarded | Set. No objects kept. |
 | A cap set while an ItemSpace created without a cap exists | `CapChangeError`. After discard-everything, which empties the dictionary when there is no cap, it is set. |
 | A second thread holds 4, the first thread holds none and sets the cap from 4 to 2 | Set, because this build does not look at the second thread's record. The second thread then held 4 under the cap of 2, and after asking for two more still 4. After it discarded everything itself it held 2, with its 4 objects still allocated. |
@@ -2157,10 +2207,10 @@ It is 30 lines in the classes module and 6 in the base class.
 | `True`, `False`, `("idx",)`, `["idx"]` | Accepted. It then reads `("idx",)`, `False`, `("idx",)`, `("idx",)`. |
 | `("x",)`, `()`, `"idx"`, `1`, `None`, `("idx", "idx")` | `ValueError` for each |
 | `Projection._mx_item_order = False` | `AttributeError`: not writable |
-| Cap 3 with 1, 2, 3 held, the check switched off | Nothing held. A handle taken before raises `DiscardedError`. 3, 1, 2, 1 can then be asked for in that order. |
+| Cap 3 with 1, 2, 3 held, the check switched off | Nothing held. A handle taken before raises `ItemDiscardedError`. 3, 1, 2, 1 can then be asked for in that order. |
 | Switched on again | Nothing held. Then 5 and 4 are accepted and 6 is refused. |
 | Set to the value it has | Nothing is discarded |
-| Changed while an ItemSpace is in use | `ReentrantError`, and nothing is changed |
+| Changed while an ItemSpace is in use | `ItemInUseError`, and nothing is changed |
 | Changed while an ItemSpace created without a cap exists | That ItemSpace is gone |
 | Another thread holds 11, 12, 13, going upwards; the first thread changes the setting and changes it back | The other thread's next request, for 5, is accepted: its ItemSpaces were discarded and its check started again |
 | On `Data`, which has no parameters | `_mx_item_order` is `False`, and `_mx_set_item_order(True)` raises the error of the base class |
@@ -2266,9 +2316,9 @@ optional step:
 
 ### 10.16 The error classes: names, base classes and where they are defined
 
-A proposal, not a decision (section 11). The cap raises two errors of its own:
+Decision 30. The cap raises two errors of its own:
 
-| Proposed | In the prototype | Base class | Raised when |
+| Decided | In the prototypes before | Base class | Raised when |
 | --- | --- | --- | --- |
 | `ItemDiscardedError` | `DiscardedError` | `LookupError` | `Space[args]` is refused by the ordering check (section 5.3), or a handle is used after its ItemSpace was discarded (section 5.4) |
 | `ItemInUseError` | `ReentrantError` | `RuntimeError` | An ItemSpace that is being calculated would have to be discarded: by the cap, by `del`, by `_mx_clear_items()`, by a change of the cap or of the order, or by a thread that catches up with such a change |
@@ -2280,7 +2330,7 @@ name is used in modelx, modelx-cython or lifelib 0.17.5.
 
 modelx itself has one error for the second case of the first row: a deleted ItemSpace that a
 script kept and uses raises `modelx.core.errors.DeletedObjectError`, an `Exception`. The same
-name was not proposed: it would be another class in another module, so a script that
+name was not taken: it would be another class in another module, so a script that
 imports modelx's would not catch it, and under a cap the object is not deleted but reused.
 
 **The base class of the first.** Tried in plain Python, with a stand-in that refuses key 3
@@ -2304,7 +2354,8 @@ and free-threaded CPython 3.14.10, with Cython 3.3.2:
 
 - The prototype of section 6, with its 45 `raise` statements written as
   `raise _mx_sys.ItemDiscardedError(...)` and `raise _mx_sys.ItemInUseError(...)`: every
-  earlier test gives the same results on both Pythons. The generated module needs no new
+  earlier test, the stress runs of sections 10.12 and 10.13 among them, gives the same
+  results on both Pythons. The generated module needs no new
   import and no new name: it reads `_mx_sys.import_module` in the same way today.
 - A stock export of `BasicTerm_SC` with the two classes added to `_mx_sys.py` and a method
   added to the generated class that raises them, compiled by modelx-cython as it is
@@ -2322,7 +2373,7 @@ and free-threaded CPython 3.14.10, with Cython 3.3.2:
 **The package's own namespace was tried too.** A line
 `from ._mx_sys import (ItemDiscardedError, ItemInUseError)` in the generated `__init__.py`
 makes them `<package>.ItemDiscardedError`. It works in both packages, because mx2cy copies
-`__init__.py`. It is not proposed, for two reasons:
+`__init__.py`. It was not taken, for two reasons:
 
 - That namespace holds names chosen by the modeler: the model's name and the name of every
   macro (`from ._mx_macros import (...)`). modelx accepts a macro of any valid name that is
@@ -2330,7 +2381,8 @@ makes them `<package>.ItemDiscardedError`. It works in both packages, because mx
   would take the place of the class. `_mx_sys` holds no name chosen by the modeler. The
   same gap exists today for `mx_model`: a macro of that name is accepted, the other macros
   of the model then fail in modelx itself, and the exported package's `mx_model` is the
-  macro. That is an edge case of modelx and not part of this design.
+  macro. That is an edge case of modelx and not part of this design
+  (fumitoh/modelx#306).
 - Written for every export, the line changes the generated `__init__.py`, which decision
   13 leaves as it is for an export without the cap code. Written only with the option, the
   package has the two names in some exports and not in others, while `_mx_sys` has them in
@@ -2340,12 +2392,6 @@ makes them `<package>.ItemDiscardedError`. It works in both packages, because mx
 
 Open:
 
-- Names: the error classes, and where a script gets them from. Proposed, with what was
-  checked, in section 10.16: `ItemDiscardedError`, a `LookupError`, and `ItemInUseError`, a
-  `RuntimeError`, defined in `_mx_sys.py` of every export and reached by a script as
-  `<package>._mx_sys.<name>`. The prototype used `DiscardedError` and `ReentrantError`.
-  The other names are decided (decisions 24 and 25), and the handle has no switch to name
-  (decision 29).
 - The local variable `val` of the cache methods (fumitoh/modelx#298, section 7). Proposed:
   it gets the prefix. That changes every cache method of the default output, so it fits best
   with decision 16, which changes the text of every generated method anyway (step 1 of
@@ -2405,8 +2451,8 @@ underscore.
    `__call__` and `__delitem__`, the per-thread record, the ordering check and its setting
    (decisions 8 and 25), the method that
    sets the cap (decision 19), the discard-everything action (decisions 11, 21 and 22), the
-   generated handle, and the two methods of the base class for a model exported without the
-   cap code (decision 23).
+   generated handle, the two error classes in `_mx_sys.py` (decision 30), and the two methods
+   of the base class for a model exported without the cap code (decision 23).
 4. Child Spaces: steps 1 and 2 of 5.9, and the handle over the child Spaces.
 5. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps, and the handle over them.
 
