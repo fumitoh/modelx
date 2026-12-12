@@ -21,7 +21,9 @@ fumitoh/modelx#299 (the name `self`, section 7), fumitoh/modelx#300 (a formula t
 fumitoh/modelx#303 (a Reference of the model that starts with an underscore, section 10.10).
 fumitoh/modelx#304 (assigning a Reference of a Space after a run) and fumitoh/modelx#305 (a
 Reference of the model) follow from decision 28 (section 10.15). fumitoh/modelx#116 asks for
-a way to clear the values of an exported model.
+a way to clear the values of an exported model. fumitoh/modelx#306 (a macro named
+`mx_model`, section 10.16) is an edge case found on the way. fumitoh/modelx#307 (changing
+the cap after a run) follows from decision 31 (sections 5.12 and 10.18).
 **Companion note:** `devnotes/ModelPointInputDesign.md`, on loading the model point table.
 
 Section 4 lists the decisions, all of which the maintainer made or agreed to. Section 11 lists
@@ -162,6 +164,8 @@ The maintainer chose or agreed to every one of these in the session.
 | 31 | When the cap may be changed | For the moment, only before any calculation. It is read here as decision 28 is: before any Cells is calculated and before any ItemSpace is created. No ItemSpace then exists that a change could discard, so decisions 19 and 20 have nothing to do, and their code is left out for now (decision 33). |
 | 32 | The cap of a nested Space | A field of each Space object, as for a top-level Space. It is set on the Space the modeler defined, such as `Proj.Inner`. The object inside an outer ItemSpace takes it from the Space it is copied from when the outer ItemSpace is created, in the step that copies the References (sections 5.10 and 10.18). |
 | 33 | What the two setters do, with decision 31 | `_mx_set_item_cap` and `_mx_set_item_order` check the value and store it. Nothing is discarded and no change is counted. The code of decisions 19 and 20, and the discarding of decision 25, are left out of the first implementation; they stay the design for a cap that can change between runs (sections 5.12, 6 and 10.18). |
+| 34 | The setting of the ordering check, with decision 31 | The rule covers it too: for the moment it is changed only before any calculation (section 5.3). |
+| 35 | How the rule of decision 31 is kept | It is stated in the documentation only, as decision 28 is. The two methods do not refuse a change that comes later. Lifting the rule is a task of its own, fumitoh/modelx#307, which records what happens when the rule is not kept and how a cap that changes between runs would be built (sections 5.12 and 10.18). |
 
 ## 5. Semantics
 
@@ -220,8 +224,8 @@ about order instead:
   `False` or the tuple of names, and cannot be assigned.
 - **Changing the setting stores it** (decision 33), as setting the cap does (section 5.12).
   Nothing is discarded, and the check goes on from the key the thread asked for last; the
-  discard-everything action starts it afresh. Whether the setting, like the cap, may be
-  changed only before any calculation is open (section 11). Without a cap the check has no
+  discard-everything action starts it afresh. Like the cap, the setting may be changed
+  only before any calculation (decision 34). Without a cap the check has no
   effect, but the setting can be made beforehand. As first decided, a change discarded
   every ItemSpace of the Space by the routine of a change of cap; that is not built for
   now.
@@ -644,7 +648,7 @@ alternatives.
 
 ### 5.12 Changing the cap
 
-Decisions 31 to 33. For the moment the cap may be changed only before any calculation:
+Decisions 31 to 35. For the moment the cap may be changed only before any calculation:
 before any Cells is calculated and before any ItemSpace is created. The method that sets it
 stores the value and does nothing else.
 
@@ -659,16 +663,17 @@ stores the value and does nothing else.
   thread starts. It discards nothing and counts nothing.
 - **A nested Space** (decision 32). The cap is set on the Space the modeler defined. Each
   object inside an outer ItemSpace takes it when that ItemSpace is created (section 5.10).
-- **If the rule is broken.** Nothing in the method refuses a change made after ItemSpaces
-  exist; whether it should is open (section 11). Such a change discards nothing. On the
+- **If the rule is broken.** The rule is stated in the documentation only (decision 35):
+  nothing in the method refuses a change made after ItemSpaces exist. Such a change
+  discards nothing. On the
   prototype no value was wrong in 30,000 random steps, on one thread. What it costs is
   memory: a thread keeps as many objects as the largest cap it has had, ItemSpaces created
   without a cap stay in the dictionary of the Space while a cap is set, and a nested cap
   does not reach the outer ItemSpaces that exist (section 10.18).
 
 **Not built for now: a cap that changes between runs.** Decisions 19 and 20 describe it,
-and lifting the rule of decision 31 needs it. A change of cap then discards every ItemSpace
-of the Space:
+and lifting the rule of decision 31 needs it (fumitoh/modelx#307). A change of cap then
+discards every ItemSpace of the Space:
 
 - **The value it already has.** Nothing happens, and nothing is discarded.
 - **The calling thread.** Everything it holds is discarded at once, as by the action of
@@ -1065,8 +1070,9 @@ def reuse(root, pspace, args):          # root: the ItemSpace, pspace: its param
         pspace._mx_assign_params(s, *args)              # step 2
 ```
 
-Not built for now (decisions 19 and 20): the code of a cap that changes between runs, as in
-the builds of sections 10.12 to 10.16. The Space counts the changes in `_mx_epoch`, and each
+Not built for now (decisions 19 and 20, fumitoh/modelx#307): the code of a cap that changes
+between runs, as in the builds of sections 10.12 to 10.16. The Space counts the changes in
+`_mx_epoch`, and each
 thread's record keeps the count it saw last in `epoch`. `__call__` and `__delitem__` begin
 with the comparison, and the two setters discard:
 
@@ -1402,7 +1408,8 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   them for the end of a sequence and for a missing attribute, so the error would become a
   wrong answer. `KeyError`: it prints its message in quotes.
 - **A cap of a nested Space read from the Space it was copied from**, for now (section
-  10.17). It is what a cap that changes between runs needs. With the cap changed only
+  10.17). It is what a cap that changes between runs needs (fumitoh/modelx#307). With the
+  cap changed only
   before any calculation (decision 31), the copy made when the outer ItemSpace is created
   is enough (decision 32).
 - **A generic handle** that looks Cells up by name: 0.38 µs per call against 0.02 µs.
@@ -2513,8 +2520,8 @@ changed only before any calculation, the first column of the table is enough (se
 
 ### 10.18 The cap changed only before any calculation: the simplest form
 
-Decision 31 is the rule; this is what it allows. The maintainer agreed to the first two
-points of the list at the end (decisions 32 and 33); the others are open (section 11).
+Decision 31 is the rule; this is what it allows. The maintainer agreed to the list at the
+end (decisions 32 to 35).
 
 Under the rule every ItemSpace, of every thread and at every level of nesting, is created
 after the cap was set. So nothing has to be discarded by a change, no thread has to find
@@ -2555,6 +2562,7 @@ With the rule broken, nothing is discarded by a change:
 | --- | --- |
 | The cap and the ordering setting changed at random moments, 30,000 steps with 4,491 calls that set the cap and 2,892 that set the ordering, on both Pythons | No wrong value in 30,000 steps and 231,574 uses of kept handles and objects |
 | What stays in memory | The thread held more objects than the cap at 20,062 of the 30,000 moments, up to 8, the largest cap it had been given. Up to 26 ItemSpaces created without a cap stayed in the dictionary of the Space while a cap was set |
+| Cap 5 with 1 to 5 held, then the cap set to 2, then 6, 7 and 8 asked for | The 5 objects stay: 4 to 8 are held, and a handle taken for 1 before the change still worked after it. In the build where a change discards, 7 and 8 are held in 2 objects and the handle raises |
 | The nested cap changed on `Proj.Inner` after 100 of 200 points, outer cap 3 | No wrong value. The copies inside the 3 outer ItemSpaces kept the old cap |
 
 So breaking the rule costs memory and never a value, in what was run. It was run on one
@@ -2566,9 +2574,11 @@ As proposed:
 - The two setters store the value. The code of decisions 19 and 20 is left out for now, and
   with it the clause of decision 25 that a change of the ordering setting discards.
   Decision 33.
-- The rule covers the ordering setting too: it shares the routine that is left out. Open.
-- The rule is stated in the documentation only, as decision 28 is. Open.
-- Lifting the rule later needs what sections 5.12, 6 and 10.17 describe.
+- The rule covers the ordering setting too: it shares the routine that is left out.
+  Decision 34.
+- The rule is stated in the documentation only, as decision 28 is. Decision 35.
+- Lifting the rule later needs what sections 5.12, 6 and 10.17 describe. It is
+  fumitoh/modelx#307.
 
 ## 11. Open questions and what was not tested
 
@@ -2579,11 +2589,6 @@ Open:
   with decision 16, which changes the text of every generated method anyway (step 1 of
   section 12), unless the wrong values are fixed earlier on their own.
 - Whether "least recently used" is ever needed in place of "oldest created".
-- Whether the rule of decision 31 covers the setting of the ordering check too (decision
-  25). Proposed: yes (section 10.18).
-- Whether the rule of decision 31 is stated in the documentation only, as decision 28 is,
-  or the method refuses a change that it can see is late. Proposed: the documentation only
-  (section 10.18).
 - `del` of a nested ItemSpace whose Space has no cap. Today its object is dropped. Decision
   12 keeps the objects of such a Space for the next outer point, so the object could be kept
   here too.
@@ -2645,3 +2650,6 @@ underscore.
 Low priority, at any time: modelx refuses a formula that binds `_self` (decision 17,
 fumitoh/modelx#300). It is an edge case, and it protects nothing in the exported model
 before step 1 is in.
+
+Later, each a task of its own: a cap that can change between runs (fumitoh/modelx#307) and
+a Reference that can be assigned after a run (fumitoh/modelx#304).
