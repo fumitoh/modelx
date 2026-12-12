@@ -159,6 +159,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 28 | Assigning a Reference of an exported or a compiled model | A Reference of a Space may be assigned only before any run: before any Cells is calculated and before any ItemSpace is created. A Reference of the model is not changed. Any other change is made in the modelx model, which is then exported and compiled again. The rule is stated in the documentation; the models do not refuse an assignment. Allowing more is for later: fumitoh/modelx#304 for a Space, fumitoh/modelx#305 for the model (section 10.15). |
 | 29 | Turning the handle off | Not possible. A Space with a cap always returns the handle (section 5.4). |
 | 30 | The two errors of the cap | `ItemDiscardedError`, a `LookupError`: an ItemSpace that was discarded is asked for again, or is used through a handle. `ItemInUseError`, a `RuntimeError`: an ItemSpace that is being calculated would have to be discarded. Both are defined in `_mx_sys.py` of every export, and a script gets them from `<package>._mx_sys`. They are not imported into the package itself (sections 5.13 and 10.16). |
+| 31 | When the cap may be changed | For the moment, only before any calculation. It is read here as decision 28 is: before any Cells is calculated and before any ItemSpace is created. No ItemSpace then exists that a change could discard, so decisions 19 and 20 have nothing to do. Whether their code is left out for now is open (sections 10.18 and 11). |
 
 ## 5. Semantics
 
@@ -629,6 +630,11 @@ alternatives.
 
 Decision 19. Changing the cap of a parameterized Space discards every ItemSpace of that
 Space.
+
+Decision 31, taken later: for the moment the cap may be changed only before any
+calculation. This section describes what a change does to ItemSpaces that exist, which
+under that rule are none. Section 10.18 has the simpler form that the rule allows; it is a
+proposal.
 
 - **How it is set.** By `Space._mx_set_item_cap(cap)` (decision 24), a method that takes
   `None` or a positive integer. Any other value raises `ValueError`, and a mistyped name
@@ -2437,7 +2443,9 @@ CPython 3.13.18 and of 7 on free-threaded CPython 3.14.10:
 Not built: the nested form itself. The measurement is on a single Space whose pointer
 points to itself, so it does not include reading from another object.
 
-Proposed: read from the Space it was copied from.
+Proposed before decision 31: read from the Space it was copied from. With the cap
+changed only before any calculation, the first column of the table is enough (section
+10.18). What follows is what a cap that can change between runs would need.
 
 - `Proj.Inner._mx_set_item_cap(cap)` is the one place where the cap of `Inner` is set, and
   `_mx_item_cap` reads the same value on every copy. The method raises on a copy.
@@ -2445,6 +2453,63 @@ Proposed: read from the Space it was copied from.
   in the same place.
 - After a change, each copy discards its nested ItemSpaces at its next use, as another
   thread does (section 5.12): the Space does not know its copies.
+
+### 10.18 The cap changed only before any calculation: the simplest form
+
+A proposal, not a decision (section 11). Decision 31 is the rule; this is what it allows.
+
+Under the rule every ItemSpace, of every thread and at every level of nesting, is created
+after the cap was set. So nothing has to be discarded by a change, no thread has to find
+out about one, and a nested Space object can take its cap when it is created.
+
+| Part | As decided before the rule | The simplest form under the rule |
+| --- | --- | --- |
+| `_mx_set_item_cap(cap)` | Discards the calling thread's ItemSpaces, empties the dictionary, counts the change (decision 19) | Checks the value and stores it. The first time a cap is set it makes the per-thread store |
+| `_mx_set_item_order(order)` | The same discarding and counting (decision 25) | Checks the value and stores it |
+| A request, `del` | Compares the thread's counter with the Space's and catches up (decisions 19 and 20) | Reads the cap. No counter, no catching up |
+| The cap of a nested Space | Open: section 10.17 | A field of each Space object. The copy inside an outer ItemSpace takes it from the Space it is copied from, in the step that copies the References |
+| The discard-everything action, `del`, the handle, the ordering check, the two errors | | Unchanged |
+
+Built on the prototype of section 6 (CPython 3.13.18 and free-threaded CPython 3.14.10):
+
+| Measured | As decided | The simplest form |
+| --- | ---: | ---: |
+| Non-blank lines that the cap code adds to the generated module and its declarations, one capped Space | 749 | 713 |
+| `Projection[5]` for one that exists, no cap, ns | 36.6 | 35.7 |
+| `Projection[5]` for one that is held, cap 3, ns | 69.2 | 67.5 |
+| A new point each time, cap 1, µs per point | 55.7 | 56.0 |
+
+The 36 lines are 5% of the cap code. What the rule removes is mostly rules: the counter,
+what another thread does at its next use, the error from a setter while an ItemSpace is in
+use, and the 36 ns that a Space pays after its cap was removed (section 5.12).
+
+With the rule kept, the cap and the ordering setting set once in a new process:
+
+| Test | Result |
+| --- | --- |
+| Random requests, `del` and discard-everything against the specification, caps `None`, 1, 2, 3, 5 and 8, the ordering check on and off: 24 runs of 4,000 steps on Python 3.13, and 8 runs on free-threaded 3.14 with the caps `None`, 1, 3 and 8 | Every step as the specification says, the kept handles included |
+| 4 threads on free-threaded 3.14, caps 1 and 3, 4,800 points each run | No wrong value, no error, each thread holds no more than the cap |
+| The nested test model of section 10.8 on the logic prototype, the cap a field of each object copied when the outer ItemSpace is created: 8 combinations of an outer and a nested cap, 200 points each | The same values and the same numbers of objects as with the cap a constant of the class. Every copy has the cap of `Proj.Inner` |
+
+With the rule broken, nothing is discarded by a change:
+
+| Test | Result |
+| --- | --- |
+| The cap and the ordering setting changed at random moments, 30,000 steps with 4,491 calls that set the cap and 2,892 that set the ordering, on both Pythons | No wrong value in 30,000 steps and 231,574 uses of kept handles and objects |
+| What stays in memory | The thread held more objects than the cap at 20,062 of the 30,000 moments, up to 8, the largest cap it had been given. Up to 26 ItemSpaces created without a cap stayed in the dictionary of the Space while a cap was set |
+| The nested cap changed on `Proj.Inner` after 100 of 200 points, outer cap 3 | No wrong value. The copies inside the 3 outer ItemSpaces kept the old cap |
+
+So breaking the rule costs memory and never a value, in what was run. It was run on one
+thread only.
+
+Proposed:
+
+- The cap is a field of each Space object, copied for a nested Space as above.
+- The two setters store the value. The code of decisions 19 and 20 is left out for now, and
+  with it the clause of decision 25 that a change of the ordering setting discards.
+- The rule covers the ordering setting too: it shares the routine that is left out.
+- The rule is stated in the documentation only, as decision 28 is.
+- Lifting the rule later needs what sections 5.12 and 10.17 describe.
 
 ## 11. Open questions and what was not tested
 
@@ -2456,9 +2521,12 @@ Open:
   section 12), unless the wrong values are fixed earlier on their own.
 - Whether "least recently used" is ever needed in place of "oldest created".
 - Where the cap of a nested Space is read from: its own object inside each outer ItemSpace,
-  or the Space it was copied from. The logic prototype kept the cap per Space class. The
-  counter of decision 19 lives where the cap does. Proposed, with what was checked, in
-  section 10.17: from the Space it was copied from.
+  or the Space it was copied from. The logic prototype kept the cap per Space class. With
+  decision 31, proposed in section 10.18: its own object, with the cap copied when the outer
+  ItemSpace is created. Section 10.17 has what a cap that can change between runs would need.
+- What decision 31 does to the rest (section 10.18). Proposed: the code of decisions 19 and
+  20 is left out for now; the rule covers the ordering setting of decision 25 too; and the
+  rule is stated in the documentation only.
 - `del` of a nested ItemSpace whose Space has no cap. Today its object is dropped. Decision
   12 keeps the objects of such a Space for the next outer point, so the object could be kept
   here too.
