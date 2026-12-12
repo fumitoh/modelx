@@ -2688,6 +2688,83 @@ deleted nested ItemSpaces reused gives the nested Space a cap, and decision 18 a
 "Kept" for every nested Space without a cap was proposed first; the run with no cap
 anywhere shows that to be wrong.
 
+### 10.20 The companion changes of section 8, built for their size
+
+The maintainer asked how much code each of the three takes. Two were built. The third is an
+estimate. Tests are not counted in any of them.
+
+| Change | Code | Where |
+| --- | --- | --- |
+| `del` frees the ItemSpace at once (8.1) | 20 lines: a method of 19 lines on `BaseSpace` in `_mx_sys.py`, and one changed line in the `__delitem__` template | modelx. mx2cy at `d22426f` compiled the result unchanged |
+| One byte per flag (8.2) | 11 lines: 9 changed and 2 added | modelx-cython: `typedefs.py`, `transformer.py` and `_mx_sys.pxd` |
+| No cache for a Cells with a single caller (8.2) | Not built. Estimated at 100 to 150 lines | modelx-cython: `usage.py`, the rewrite of the Cells, and a key of the spec |
+
+**`del` frees at once.** The generated `__delitem__` becomes
+`self._mx_itemspaces.pop(item)._mx_release()`, and the method is:
+
+```python
+def _mx_release(self):
+    space: BaseSpace                            # typed for the compiled model
+    item: BaseSpace
+    for space in list(self._mx_walk()):
+        try:
+            items = space._mx_itemspaces
+        except AttributeError:                  # exported: a Space without parameters has none
+            items = None
+        if items:                               # nested ItemSpaces first
+            for item in list(items.values()):
+                item._mx_release()
+            items.clear()
+        space._space = None
+        space._parent = None
+        space._mx_roots.clear()
+        space._mx_cells.clear()
+        space._mx_is_cells_set = False
+```
+
+Objects of the generated classes that are alive, with the garbage collector switched off,
+after 20 points were calculated and deleted:
+
+| Model | Made | Left right after `del`, today | With the change |
+| --- | ---: | ---: | ---: |
+| `BasicTerm_SC`, exported | 20 | 20 | 0 |
+| `BasicTerm_SC`, compiled by mx2cy at `d22426f` | 20 | 20 | 0 |
+| The nested test model of section 10.8, exported | 400 | 400 | 0 |
+| A test model whose nested Space has References into its own tree (section 5.10), exported | 220 | 220 | 60 |
+
+- **The 60 that are left** are the outer ItemSpace, its child Space and its nested Space of
+  each point. The References between them still hold them together until the collector
+  runs. Clearing those needs the names of the References of each class, which the exporter
+  knows: a few more lines, not built.
+- **One text for both forms.** In the compiled model `_space`, `_mx_cells` and
+  `_mx_itemspaces` are C fields that plain Python code cannot reach. The two loop variables
+  are therefore declared as `BaseSpace`, which the exported model ignores.
+- **A reference that the script kept.** A value calculated before the `del` is still
+  returned. In the nested test model a Cells not yet calculated then raises
+  `AttributeError`, where it calculates today, because its formula goes through `_space`
+  and `_parent`. In `BasicTerm_SC` it still calculates.
+- **Not run:** the compiled form of a model with child Spaces or nested ItemSpaces.
+
+**One byte per flag.** Built in a copy of modelx-cython: a constant for the type of a flag,
+the four places that declare a flag, and the two accessors of the flags of locked Spaces.
+
+- `BasicTerm_SC`, compiled: an ItemSpace goes from 49,728 to 37,488 bytes; 59.7 µs per
+  point against 61.1 µs; the same values.
+- Locked Spaces: Python has no acquire and release pair for one byte, so the accessors use
+  `_Py_atomic_load_uint8` and `_Py_atomic_store_uint8`. On free-threaded 3.14, 8 threads over
+  300 shared ItemSpaces of a locked Space gave no wrong value in 5 rounds.
+- Four lines of the tests of modelx-cython name `bint` and may have to follow.
+
+**No cache for a Cells with a single caller.** What the estimate rests on:
+
+- The analysis: a second classifier beside the one in `usage.py`, on the same visitor and
+  resolver. It counts the call sites of each Cells and leaves out a Cells that is called in
+  a loop or a comprehension, that calls itself, whose caller has no cache, or that is in a
+  locked Space.
+- The rewrite: the Cells is put into the form that the exporter writes for a Cells without
+  a cache, which the pipeline already handles (`has_formula_def`, in eleven places).
+- A key of the spec to keep the cache of a Cells that a script calls directly.
+
 ## 11. Open questions and what was not tested
 
 Open: nothing. Every question raised in the session is decided (section 4).
@@ -2874,30 +2951,35 @@ Proposed in section 8 and not among the decisions. Each is independent of the ca
 the others.
 
 **C1 (modelx): `del` frees the ItemSpace at once** (section 8.1). *Golden*
-- The generated `__delitem__` breaks the ItemSpace's references to itself, `_space` and its
-  own entry in `_mx_roots`, in every Space of its tree, before it takes the ItemSpace out
-  of the dictionary. The walk can be one method of `BaseSpace`, so that the generated text
-  gains one line.
+- The generated `__delitem__` breaks the ItemSpace's references to itself in every Space
+  of its tree, as it takes the ItemSpace out of the dictionary. Built for its size in
+  section 10.20: a method of 19 lines on `BaseSpace` and one changed line of the template.
 - Tests: with the garbage collector switched off, a weak reference to the ItemSpace is
   dead right after `del`; the same for an ItemSpace with child Spaces and with nested
   ItemSpaces, which was not tried in the session; values unchanged.
 - To settle in the PR: a reference that a script kept to the deleted ItemSpace. Today it
-  still calculates. With `_space` broken, a Cells of it that reads `_space` no longer can.
-- modelx-cython: the PR checks that mx2cy compiles the new text. The session made the
-  change by hand in compiled code (section 10.7).
+  still calculates. With the change, a Cells of it that was not yet calculated raises
+  `AttributeError` where its formula goes through `_space` or `_parent` (section 10.20).
+- To settle in the PR: a model whose nested Space has References into its own tree. The
+  method of section 10.20 frees 160 of 220 objects at once there; the rest need the
+  References cleared too.
+- modelx-cython needs no change: mx2cy at `d22426f` compiled the result (section 10.20).
+  The compiled form of a tree was not run.
 - After B3 only because both regenerate the same golden file.
 
 **C2 (modelx-cython): One byte per flag** (section 8.2)
-- The `_has_` arrays as `unsigned char` in place of C `int`: 49,728 to 37,488 bytes for an
-  ItemSpace of `BasicTerm_SC`, at the same speed.
-- To settle in the PR: the flags of locked Spaces are read and written through
-  `_mx_load_flag` and `_mx_store_flag`, which are declared for `int`.
+- The `_has_` flags as `unsigned char` in place of C `int`: 49,728 to 37,488 bytes for an
+  ItemSpace of `BasicTerm_SC`, at the same speed. Built in a copy of modelx-cython in
+  section 10.20: 11 lines in `typedefs.py`, `transformer.py` and `_mx_sys.pxd`.
+- The flags of locked Spaces are read and written through `_mx_load_flag` and
+  `_mx_store_flag`, which become the one-byte accessors `_Py_atomic_load_uint8` and
+  `_Py_atomic_store_uint8`. Run under 8 threads on free-threaded 3.14.
 
 **C3 (modelx-cython): No cache for a Cells with a single caller** (section 8.2)
 - A Cells with exactly one call site in the model, outside any loop, gets no cache.
   `usage.py` already resolves the call sites. The session only emulated it, by switching
-  the cache off by hand on 9 Cells. The largest of the three, and the one that changes what
-  a compiled model keeps.
+  the cache off by hand on 9 Cells. The largest of the three, estimated at 100 to 150 lines
+  (section 10.20), and the one that changes what a compiled model keeps.
 
 ### 12.6 Phase D: the cap for a single Space, in the exported model
 
