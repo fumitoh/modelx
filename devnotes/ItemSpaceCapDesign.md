@@ -23,7 +23,9 @@ fumitoh/modelx#304 (assigning a Reference of a Space after a run) and fumitoh/mo
 Reference of the model) follow from decision 28 (section 10.15). fumitoh/modelx#116 asks for
 a way to clear the values of an exported model. fumitoh/modelx#306 (a macro named
 `mx_model`, section 10.16) is an edge case found on the way. fumitoh/modelx#307 (changing
-the cap after a run) follows from decision 31 (sections 5.12 and 10.18).
+the cap after a run) follows from decision 31 (sections 5.12 and 10.18). fumitoh/modelx#308
+(organizing the prefixes and the fixed names of both packages) is a task of its own
+(section 7).
 **Companion note:** `devnotes/ModelPointInputDesign.md`, on loading the model point table.
 
 Section 4 lists the decisions, all of which the maintainer made or agreed to. Section 11 lists
@@ -167,6 +169,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 34 | The setting of the ordering check, with decision 31 | The rule covers it too: for the moment it is changed only before any calculation (section 5.3). |
 | 35 | How the rule of decision 31 is kept | It is stated in the documentation only, as decision 28 is. The two methods do not refuse a change that comes later. Lifting the rule is a task of its own, fumitoh/modelx#307, which records what happens when the rule is not kept and how a cap that changes between runs would be built (sections 5.12 and 10.18). |
 | 36 | `del` of a nested ItemSpace whose Space has no cap | The object is dropped, as today and as for any Space without a cap, whether or not the outer Space has a cap. A script that wants the objects of deleted nested ItemSpaces reused gives the nested Space a cap, and decision 18 applies (sections 5.11 and 10.19). |
+| 37 | The local variable `val` of the generated cache methods | It gets the `_mx_` prefix: `_mx_val` (fumitoh/modelx#298). modelx-cython writes the name in two templates of its own, which change in step (section 7). Organizing the prefixes as a whole is a task of its own, fumitoh/modelx#308. |
 
 ## 5. Semantics
 
@@ -1307,8 +1310,23 @@ methods.
     parameter, hides the instance as `self` does today. Decision 17: modelx refuses such a
     formula where the formula is set, beside the check of decision 15
     (fumitoh/modelx#300). It is an edge case, so its priority is low.
-- **`val`.** A parameter of that name gives wrong values (fumitoh/modelx#298). What to do is
-  open (section 11).
+- **`val`.** Decision 37: the local variable is named `_mx_val`. A parameter named `val`
+  gives wrong values today (fumitoh/modelx#298).
+  - With `_mx_val` in the generated module of the reproduction, the exported model is
+    right: 2, 4, 8 for `lambda val: 2 * val` asked for 1, 2, 4, where it gives 2, 2, 8
+    today.
+  - modelx-cython builds the cache methods of the compiled model from two templates of its
+    own, in `modelx_cython/transformer.py`, and they use `val` too. With only the exported
+    model fixed, the model compiled by mx2cy at `d22426f` still gives 2, 2, 8. The two
+    change together.
+  - It relies on decision 15, as `_self` does.
+
+The prefixes as a whole. Organizing the prefixes and the fixed names of exported and
+compiled models is a task of its own, fumitoh/modelx#308: the same definitions in modelx
+and in modelx-cython without either depending on the other, nothing hard-coded except
+modelx's own names, and no prefix shared by different components. Until it is decided, the
+names of this design follow today's convention, in which `_mx_` covers attributes, methods
+and local variables alike.
 
 The Tool API plan. Decision 9 of `devnotes/ToolAPIDesign.md` proposes a narrower form of
 this rule: for Space-formula parameters only, a warning in 0.34 and an error in 0.36, and no
@@ -2661,10 +2679,6 @@ anywhere shows that to be wrong.
 
 Open:
 
-- The local variable `val` of the cache methods (fumitoh/modelx#298, section 7). Proposed:
-  it gets the prefix. That changes every cache method of the default output, so it fits best
-  with decision 16, which changes the text of every generated method anyway (step 1 of
-  section 12), unless the wrong values are fixed earlier on their own.
 - Whether "least recently used" is ever needed in place of "oldest created".
 
 Not tested:
@@ -2706,10 +2720,12 @@ The steps below rely on it. What is exposed while it is not in:
 No model of lifelib 0.17.5 or of modelx's tests has a parameter that starts with an
 underscore.
 
-1. The instance parameter `_self` (decision 16, fumitoh/modelx#299), with the prefix for
-   `val` (fumitoh/modelx#298) if that is not fixed earlier. Both change the text of every
-   generated Space class, so the golden files are regenerated once and modelx-cython changes
-   in step. The cap code of steps 3 to 5 is then written with `_self` from the start.
+1. The instance parameter `_self` (decision 16, fumitoh/modelx#299), with `_mx_val` for
+   the local variable `val` (decision 37, fumitoh/modelx#298) if that is not fixed earlier.
+   Both change the text of every generated Space class, so the golden files are regenerated
+   once and modelx-cython changes in step. The cap code of steps 3 to 5 is then written with
+   `_self` from the start. Organizing the prefixes (fumitoh/modelx#308) changes the same
+   text again, so it saves a regeneration if it is done in the same round.
 2. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
 3. The cap for a single Space in the exporter and in modelx-cython: the export option
    `use_item_cap` (decision 13), clearing, the capped
