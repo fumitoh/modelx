@@ -417,6 +417,8 @@ def total_cf_chunked():               # adds the chunks in order, on one thread
 - **The cap is set before the threads start** (decision 31), and the method makes the
   per-thread store then. A change of cap that reaches threads that are running is not built
   for now (section 5.12).
+- **Sample scripts.** Section 5.14 has two: a total over the model points calculated on a
+  thread pool, as a function of the driving script and as a Cells of the model.
 
 ### 5.6 Writing aggregates
 
@@ -780,6 +782,115 @@ Decision 30. The cap raises two errors of its own.
   `AttributeError` it would make `hasattr` on a stale handle answer `False` (section 10.16).
 - **The error of decision 23**, raised where a cap is set on a model exported without the
   cap code, is a plain `RuntimeError` and is not one of the two.
+
+### 5.14 Sample scripts: a capped model on a thread pool
+
+Two forms of the same run: the total of `pv_net_cf()` over the model points of lifelib's
+`BasicTerm_SC`, with the points calculated on a pool of threads under a cap. Both use the
+names of decisions 13 and 24, which are not implemented yet. Section 10.21 has what was run
+on the prototype.
+
+**As a function of the driving script.**
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+# The model was exported in modelx with
+#     m.export("BasicTerm_SC_nomx", use_item_cap=True, locked_spaces=["Data"])
+# and compiled with mx2cy.
+from BasicTerm_SC_nomx_cy import mx_model
+
+proj = mx_model.Projection
+proj._mx_set_item_cap(1)                      # before any calculation: one ItemSpace per thread
+
+
+def total_pv(proj, n_points, threads=4, block=64):
+
+    def values(start):                        # runs on a pool thread
+        stop = min(start + block, n_points)
+        return [proj[i].pv_net_cf() for i in range(start, stop)]
+
+    tot = 0
+    with ThreadPoolExecutor(threads) as pool:
+        blocks = pool.map(values, range(0, n_points, block), buffersize=2 * threads)
+        for block_values in blocks:           # blocks come back in the order of the points
+            for v in block_values:
+                tot += v
+    return tot
+
+
+print(total_pv(proj, 10_000))
+```
+
+**As a Cells of the model.** In modelx, the Cells is defined and the model is exported:
+
+```python
+import modelx as mx
+from concurrent.futures import ThreadPoolExecutor
+
+m = mx.read_model("BasicTerm_SC")             # lifelib's model
+
+S = m.new_space("Summary")
+S.proj = m.Projection                         # References of the Space
+S.n_points = 10_000
+S.threads = 4
+S.block = 64
+S.ThreadPoolExecutor = ThreadPoolExecutor
+
+
+@mx.defcells(space=S)
+def total_pv():
+
+    def values(start):                        # runs on a pool thread
+        stop = min(start + block, n_points)
+        return [proj[i].pv_net_cf() for i in range(start, stop)]
+
+    tot = 0
+    with ThreadPoolExecutor(threads) as pool:
+        blocks = pool.map(values, range(0, n_points, block), buffersize=2 * threads)
+        for block_values in blocks:           # blocks come back in the order of the points
+            for v in block_values:
+                tot += v
+    return tot
+
+
+m.export("BasicTerm_SC_nomx", use_item_cap=True, locked_spaces=["Data"])
+```
+
+Then the compiled model is run:
+
+```python
+from BasicTerm_SC_nomx_cy import mx_model as m
+
+m.Projection._mx_set_item_cap(1)              # before any calculation: one ItemSpace per thread
+print(m.Summary.total_pv())
+```
+
+Why they are written this way:
+
+- **The pool calculates, the caller adds.** `map` returns the blocks in the order of the
+  points, so the additions happen in the order of a one-thread loop and the total is the
+  same, bit for bit (section 10.21).
+- **Blocks, not single points.** Handing over one point at a time costs too much. On
+  free-threaded Python 3.14, over 10,000 points of the compiled model with its shared
+  arrays read in place (fumitoh/modelx-cython#69), 4 threads reached 2.21 times the speed
+  of the one-thread loop with one task per point, and 3.49 times with blocks of 64.
+- **`buffersize` limits how far ahead the pool runs**, so the results that wait to be added
+  stay few. It exists from Python 3.14. Without it `map` hands every block to the pool at
+  once; the formula then also runs on Python 3.13.
+- **Added in a loop, not with `sum()`.** Since Python 3.12 `sum()` rounds floats in another
+  way, and its total differed from the loop's by 1.4e-09.
+- **The cap is set first** (decision 31) and is per thread (decision 3). With a cap of 1 and
+  4 threads, 4 ItemSpaces exist at a time. The sets of the pool threads are released when
+  the pool ends, and the garbage collector frees them at its next run.
+- **The ordering check passes.** Each pool thread takes its blocks in rising order, so its
+  keys ascend (section 5.3).
+- **`Data` is locked, `Summary` is not** (section 5.5). Every thread reads `Data`. The
+  Cells of `Summary` runs on the calling thread and waits for the pool.
+- **The Cells is not for modelx itself.** modelx is not safe to use from several threads,
+  so `total_pv()` is calculated in the exported or the compiled model only.
+- **The References of `Summary`**, such as `n_points`, are those of the modelx model. In
+  the exported model they are assigned only before any run (decision 28).
 
 ## 6. Generated code, as prototyped
 
@@ -2771,6 +2882,44 @@ the four places that declare a flag, and the two accessors of the flags of locke
 With these sizes the maintainer kept one byte per flag in the plan and took the other two
 out (decision 41).
 
+### 10.21 The sample scripts of section 5.14, run
+
+Free-threaded CPython 3.14.10, the compiled prototype of section 10.18, 4 threads, blocks of
+64. In the prototype the handle has to be switched on by hand; the rest is as in section
+5.14. "Held" counts the ItemSpace objects alive when the run ends, and "left" those alive
+after the pool has ended and the garbage collector has run.
+
+As a function of the driving script, 4,000 points. The total is 5857806.1292305505 in every
+row:
+
+| Cap | Run | Held | Left |
+| --- | --- | ---: | ---: |
+| 1 | A one-thread loop | 1 | 1 |
+| 1 | `total_pv()` | 4 | 0 |
+| 64 | A one-thread loop | 64 | 64 |
+| 64 | `total_pv()` | 256 | 0 |
+| `None` | A one-thread loop | 4,000 | 4,000 |
+| `None` | `total_pv()` | 4,000 | 4,000 |
+
+As a Cells of the model, 2,000 points. The prototype was built for this on a `BasicTerm_SC`
+that has the `Summary` Space, exported with `locked_spaces=["Data"]`. The total is
+2880846.3990904107 in every row:
+
+| Cap | Cells | Held | Left |
+| --- | --- | ---: | ---: |
+| 1 | The one-thread loop as a Cells | 1 | 1 |
+| 1 | `total_pv()` | 4 | 0 |
+| 64 | The one-thread loop as a Cells | 64 | 64 |
+| 64 | `total_pv()` | 256 | 0 |
+| `None` | The one-thread loop as a Cells | 2,000 | 2,000 |
+| `None` | `total_pv()` | 2,000 | 2,000 |
+
+- Under a cap each pool thread holds no more than the cap, and nothing is left once the
+  pool has ended. The one-thread loop runs on the main thread, whose set stays.
+- Without a cap the ItemSpaces are in the dictionary of the Space and stay there.
+- How the time falls with the number of threads is not the subject here. With mx2cy as it
+  is, it is held back by the reading of the shared arrays, fumitoh/modelx-cython#69.
+
 ## 11. Open questions and what was not tested
 
 Open: nothing. Every question raised in the session is decided (section 4).
@@ -3117,6 +3266,7 @@ where modelx does not have it.
   changed, and the cap and the setting of the ordering check are changed only before any
   calculation.
 - Golden files for the output with the option on, beside those of the default output.
+- A sample for threads in the documentation, after section 5.14.
 - The release notes.
 - Decision 40: it merges once E3 is in. A model whose only parameterized Space has no
   child Space, such as `BasicTerm_SC`, is then served in both forms. The two refusals for
