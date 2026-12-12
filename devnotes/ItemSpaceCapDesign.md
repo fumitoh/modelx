@@ -170,6 +170,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 35 | How the rule of decision 31 is kept | It is stated in the documentation only, as decision 28 is. The two methods do not refuse a change that comes later. Lifting the rule is a task of its own, fumitoh/modelx#307, which records what happens when the rule is not kept and how a cap that changes between runs would be built (sections 5.12 and 10.18). |
 | 36 | `del` of a nested ItemSpace whose Space has no cap | The object is dropped, as today and as for any Space without a cap, whether or not the outer Space has a cap. A script that wants the objects of deleted nested ItemSpaces reused gives the nested Space a cap, and decision 18 applies (sections 5.11 and 10.19). |
 | 37 | The local variable `val` of the generated cache methods | It gets the `_mx_` prefix: `_mx_val` (fumitoh/modelx#298). modelx-cython writes the name in two templates of its own, which change in step (section 7). Organizing the prefixes as a whole is a task of its own, fumitoh/modelx#308. |
+| 38 | Discarding the least recently used ItemSpace | Not needed. The oldest created stays the one that is discarded when the cap is reached (decision 7, section 5.1). |
 
 ## 5. Semantics
 
@@ -189,7 +190,8 @@ The maintainer chose or agreed to every one of these in the session.
 5. Return the handle.
 
 "Oldest created" was chosen over "least recently used" because it costs nothing when the
-requested ItemSpace is already held. Least recently used was not measured.
+requested ItemSpace is already held. Least recently used was not measured, and the
+maintainer decided that it is not needed (decision 38).
 
 Clearing leaves References and the structure of the ItemSpace alone. This is safe in an
 exported model because it has no dependency graph: as long as formulas are deterministic,
@@ -1447,6 +1449,10 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   nested ItemSpace that a script deletes: 1,600 against 1 or 8 in the test. It needs more
   code than today's line, no script of lifelib deletes a nested ItemSpace, and with no cap
   anywhere it gives a wrong value to a reference that the script kept.
+- **Discarding the least recently used ItemSpace** in place of the oldest created (decision
+  38). It is not needed. It would move an ItemSpace to the end of the order at every request
+  for one that is held, where the oldest-created rule does nothing there. It was not
+  measured.
 - **A generic handle** that looks Cells up by name: 0.38 µs per call against 0.02 µs.
 - **Cython's fast instantiation techniques** for allocating ItemSpaces. A direct `__new__`
   call skips `__init__` and saves about 0.3 µs of 28. `@cython.freelist` cannot be applied to a
@@ -2677,9 +2683,7 @@ anywhere shows that to be wrong.
 
 ## 11. Open questions and what was not tested
 
-Open:
-
-- Whether "least recently used" is ever needed in place of "oldest created".
+Open: nothing. Every question raised in the session is decided (section 4).
 
 Not tested:
 
