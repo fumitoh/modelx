@@ -3152,8 +3152,9 @@ the CI, which runs `modelx/tests/export`.
     Space has no parameters, or that it is locked; `_mx_item_order`, which is `False`; `_mx_set_item_order(order)`,
     which raises the same; `_mx_clear_items()`, which empties the dictionary of a
     parameterized Space and does nothing on a Space without parameters.
-- No generated text changes. `INHERITED_ATTRS` in the exporter is computed from
-  `BaseSpace`, so the new members are kept out of `__slots__` without a change.
+- No generated text changes. Every new member starts with an underscore, and no slot
+  that is not generated can (decision 15), so no slot shadows one. A1 removed the
+  exporter's `INHERITED_ATTRS`, which only a parameter could reach.
 - Tests, on a default export: the five members; `_mx_clear_items()` deletes every
   ItemSpace, asking again creates and calculates again, and an object that the script kept
   keeps its values; the errors are found in `<package>._mx_sys` and survive pickling.
