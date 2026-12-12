@@ -1,0 +1,3393 @@
+# Capped ItemSpaces: many model points in bounded memory
+
+Design record of a session with the maintainer, 2026-11-29 to 2026-12-12. Self-contained.
+
+**Status:** design only. Nothing here is implemented in modelx or in modelx-cython. Every
+figure was measured in the session, most of them on prototypes made by patching exported and
+mx2cy-generated code. The prototype scripts lived in the session's scratchpad and are not in
+the repository, so section 6 reproduces the code that matters.
+
+**Scope:** the model exported by `Model.export` and its version compiled by modelx-cython.
+Live modelx models are not supported.
+
+**Repos at the time:** modelx `fec516d` (`main`, 0.34.0 in development), modelx-cython
+`d22426f` (`main`), lifelib 0.17.5.
+**Interpreters:** CPython 3.13.18 with Cython 3.3.2, numpy 2.5.3 and pandas 3.0.5; CPython
+3.14.10 free-threaded for the thread tests. Linux, 4 virtual CPUs.
+**Origin:** fumitoh/modelx#276. Related: fumitoh/modelx#290 (the `collect` proposal, section 9),
+fumitoh/modelx#297 (section 5.10), fumitoh/modelx#298 (the `val` fault, section 10.10),
+fumitoh/modelx#299 (the name `self`, section 7), fumitoh/modelx#300 (a formula that binds
+`_self`, section 7), fumitoh/modelx#302 (the rule on parameter names, section 7) and
+fumitoh/modelx#303 (a Reference of the model that starts with an underscore, section 10.10).
+fumitoh/modelx#304 (assigning a Reference of a Space after a run) and fumitoh/modelx#305 (a
+Reference of the model) follow from decision 28 (section 10.15). fumitoh/modelx#116 asks for
+a way to clear the values of an exported model. fumitoh/modelx#306 (a macro named
+`mx_model`, section 10.16) is an edge case found on the way. fumitoh/modelx#307 (changing
+the cap after a run) follows from decision 31 (sections 5.12 and 10.18). fumitoh/modelx#308
+(organizing the prefixes and the fixed names of both packages) is a task of its own
+(section 7).
+**Companion note:** `devnotes/ModelPointInputDesign.md`, on loading the model point table.
+
+Section 4 lists the decisions, all of which the maintainer made or agreed to. Section 11 lists
+what is still open and what was not tested.
+
+---
+
+## 1. Why
+
+modelx keeps every value it calculates, as a spreadsheet does. For a run over many model points
+that causes two memory problems:
+
+1. The whole model point table is loaded before the run.
+2. One projection ItemSpace is created per model point, and all of its values are kept.
+
+They matter most for the exported model and its compiled version, which are the ones meant for
+production runs, and this design is for those two only.
+
+This note is about the second problem. The first is a separate matter and has its own note,
+`devnotes/ModelPointInputDesign.md`.
+
+What a kept model point costs today, on lifelib `BasicTerm_SC` (39 Cells in `Projection`, up to
+241 monthly steps, 10,000 model points):
+
+| Model | Kept per model point | Time per point |
+| --- | ---: | ---: |
+| exported package | 199 KB | 1.06 ms |
+| compiled (mx2cy) | 49 KB | 0.11 ms |
+
+The compiled figure is 17 Cells of `t` × 241 × (8-byte value + 4-byte flag); the object is
+49,728 bytes. One million points kept this way need about 49 GB.
+
+One property of the generated code shapes the design: **deleting relies on the garbage
+collector.** `del Projection[i]` frees nothing until the cyclic collector runs: with
+`gc.disable()` the memory grew exactly as if nothing had been deleted (+1,941 MB exported,
++474 MB compiled, for 10,000 points). Every exported Space refers to itself
+(`self._space = self` in `SpaceTranslator.class_template`), and an ItemSpace is appended to its
+own `_mx_roots` (`itemspace_methods`).
+
+## 2. Vocabulary
+
+| Term | Meaning in this note |
+| --- | --- |
+| cap | The largest number of ItemSpaces of one parameterized Space that a thread holds at a time. |
+| held | An ItemSpace is held while `Space[args]` finds it. |
+| discard | Forget that an ItemSpace holds given arguments: remove it from the lookup table. Its memory and values are untouched. |
+| clear | Wipe the calculated values of an ItemSpace (reset the "has a value" flags of its Cells, drop cached Python objects). |
+| rebind | Assign new arguments to an ItemSpace. |
+| reuse | Discard, clear and rebind an existing ItemSpace instead of creating a new one. |
+| handle | The small object that `Space[args]` returns for a capped Space. It stands for one ItemSpace bound to one set of arguments. |
+| ordering check | The rule that turns "asked for a discarded ItemSpace" into an error (section 5.3). |
+| outer / nested ItemSpace | `Projection[i]` and `Projection[i].InnerProj[t0]`. |
+| child Space | A Space below an ItemSpace that is created with it, such as `Projection[i].Assumptions`. A parameterized child Space, such as `Projection[i].InnerProj`, is one too. |
+
+## 3. The design in brief
+
+A parameterized Space gets a cap.
+
+| Cap | Meaning |
+| --- | --- |
+| `None` | No limit. Today's behaviour, on today's code path. |
+| `1` | One ItemSpace per thread, reused for each new model point (a "stream"). |
+| `K` | The `K` most recently created ItemSpaces are held, per thread. |
+
+The cap is a setting of the run. It is chosen on the exported or compiled model at run time
+(section 7) and is not part of the model. The model has to be exported with the cap code,
+which the export option `use_item_cap` switches on and which is off by default (decision
+13). For the moment the cap is changed only before any calculation (section 5.12).
+
+```python
+m.export("BasicTerm_SC_nomx", use_item_cap=True)        # in modelx
+
+from BasicTerm_SC_nomx import mx_model                  # the exported or compiled model
+Projection = mx_model.Projection
+Projection._mx_set_item_cap(1)                          # one ItemSpace per thread
+Projection._mx_item_cap                                 # 1
+Projection._mx_item_order                               # ("idx",): the ordering check is on (section 5.3)
+Projection._mx_clear_items()                            # discard everything (section 5.8)
+```
+
+When a thread asks for an ItemSpace it does not hold and the cap is reached, the oldest one it
+holds is discarded, cleared and rebound to the new arguments. No memory is allocated after the
+first `K`. Asking again for a discarded ItemSpace raises an error, `ItemDiscardedError`.
+
+Formulas do not change, and no member is added to the user's namespace of a Space. An aggregate
+is an ordinary Cells:
+
+```python
+def total_cf():                       # in a Space that refers to Projection
+    tot = np.zeros((5, 241))
+    for i in range(n_points):
+        tot += Projection[i].cashflows()
+    return tot
+```
+
+End to end on the compiled prototype of `BasicTerm_SC`, with cap 1, the checked handle, the
+ordering check, this aggregate, and the model point columns memory-mapped as the companion
+note describes: 1,000,000 model points in 92.3 s on one thread, one ItemSpace held, process at
+143 MB, no growth of the process's own memory during the run. The total equals the unmodified
+compiled model's to 3e-14.
+
+## 4. Decisions
+
+The maintainer chose or agreed to every one of these in the session.
+
+| # | Decision | Choice |
+| --- | --- | --- |
+| 1 | How memory is bounded | A setting of the run, not a new operation in formulas. No `collect` (section 9). |
+| 2 | The setting | A cap per parameterized Space: `None`, `1` or `K` (section 3). |
+| 3 | Scope of the cap | Per thread: with N threads, N sets of ItemSpaces. |
+| 4 | Asking for a discarded ItemSpace | An error. |
+| 5 | When the cap can be chosen | At run time if possible. The prototype does it at run time at no measurable cost. |
+| 6 | Nesting | Nested ItemSpaces, and ItemSpaces that contain nested ItemSpaces, support the cap. |
+| 7 | Which ItemSpace is discarded | The oldest created. Not all at once (sections 9, 10.5). |
+| 8 | How "discarded" is known | The ordering check: each thread asks for the keys of a Space in one direction, upwards or downwards, which the check takes from the thread's first step. With several parameters the keys move like nested loops, each parameter in its own direction. The maintainer first agreed to ascending keys only and then took the automatic direction (sections 5.3 and 10.14). |
+| 9 | What `Space[args]` returns | A checked handle, generated per Space class (section 5.4). |
+| 10 | Whose set an ItemSpace goes into | The set of the thread that makes the `Space[args]` call. modelx keeps no table that assigns keys to threads (section 5.5). |
+| 11 | Discarding everything | A separate action for the driving script, not the overflow rule (section 5.8). |
+| 12 | What reuse does to a tree | For child Spaces, steps 1 and 2 of section 5.9. For nested ItemSpaces, steps 3 and 4 of section 5.10, with the nested objects reused even without a cap. |
+| 13 | Where the generated code is switched on | By an export option, `use_item_cap`, that is True or False. True: the cap code is generated for every parameterized Space and the Spaces below it, and the cap is a run-time setting whose default, `None`, takes the path without a cap. False: no cap code is generated at all. The maintainer first decided against an option and then reversed that, because of what the cap code adds to the generated code (sections 7 and 10.9). The option is off by default. |
+| 14 | Which models | The exported model and its compiled version only. Live modelx models are not supported. |
+| 15 | Names of parameters | No parameter of a Space or of a Cells may start with an underscore. modelx itself refuses such a parameter where a formula is set. The exporter does not check it, as it does not check other names. This keeps the names that the exporter generates apart from the model's own (section 7). It is a task of its own, fumitoh/modelx#302, and PR A1 of section 12: the maintainer first made it the first step of the cap work and then took it out. The other PRs rely on it. It merges before the Tool API plan. |
+| 16 | The instance parameter of a generated Space method | `_self` instead of `self`, so that the name `self` in a formula cannot meet it (section 7, fumitoh/modelx#299). |
+| 17 | A formula that binds `_self` | modelx refuses it where the formula is set. An edge case, so its priority is low (section 7, fumitoh/modelx#300). |
+| 18 | `del Space[args]` on a capped Space | It discards that ItemSpace now, in the set of the calling thread. Its object is kept and is the first to be reused (section 5.11). |
+| 19 | Changing the cap | It discards every ItemSpace of the Space. The cap is set through a method. What the calling thread holds and what was created without a cap goes at once; every other thread discards what it holds at its next use of the Space (section 5.12). Not built for now (decision 33). |
+| 20 | When a thread looks for a change of cap | Before it chooses between the dictionary of the Space and its own set, if the Space has ever had a cap. So every thread discards at its next use whatever the new cap is, `None` included (section 5.12). Not built for now (decision 33). |
+| 21 | Discarding everything: an ItemSpace in use, and the handles | The action raises the error of section 5.4 when an ItemSpace of the thread is in use, and discards nothing. The handles issued for what it discards go stale at once. The action and a change of cap are then one routine (section 5.8). |
+| 22 | Discarding everything for a Space that has no cap | The action empties the dictionary of the Space, which all threads share. With a cap it stays the calling thread's own (section 5.8). |
+| 23 | A model exported without the cap code | Setting a cap raises an error that says the model was exported without the cap code. The discard-everything action exists and empties the dictionary of the Space. Both are plain methods of the hand-written base class, so the generated classes stay as they are today (sections 5.8 and 7). |
+| 24 | The run-time names | `Space._mx_set_item_cap(cap)` sets the cap and `Space._mx_item_cap` reads it. `Space._mx_clear_items()` is the discard-everything action, named after `clear_items()` of modelx. They keep the `_mx_` prefix because they are on the Space object beside the model's own names (sections 6 and 7). |
+| 25 | The ordering check: its default and its setting | It is on by default for a capped Space. `Space._mx_set_item_order(order)` sets it and `Space._mx_item_order` reads it. It takes `True` for every parameter in the declared order, `False` for no check, or a tuple of parameter names, most significant first. Changing it discards every ItemSpace of the Space, as a change of cap does; with decision 33 a change stores the value and discards nothing. On a model exported without the cap code it reads `False`, and setting it raises (section 5.3). |
+| 26 | A Reference of the model whose name starts with an underscore | modelx refuses it, with an error at once and no release that only warns, as for decision 15. It is a task of its own, fumitoh/modelx#303, and PR A2 of section 12. The two other routes that take such a name, `new_space(refs=)` and a Reference that a Space formula returns, are left as they are, because the exported model does not support such a Reference anyway (section 10.10). |
+| 27 | `use_item_cap=True` together with `use_slots=False` | Allowed. The cap code is generated in the output without `__slots__` too (section 7). |
+| 28 | Assigning a Reference of an exported or a compiled model | A Reference of a Space may be assigned only before any run: before any Cells is calculated and before any ItemSpace is created. A Reference of the model is not changed. Any other change is made in the modelx model, which is then exported and compiled again. The rule is stated in the documentation; the models do not refuse an assignment. Allowing more is for later: fumitoh/modelx#304 for a Space, fumitoh/modelx#305 for the model (section 10.15). |
+| 29 | Turning the handle off | Not possible. A Space with a cap always returns the handle (section 5.4). |
+| 30 | The two errors of the cap | `ItemDiscardedError`, a `LookupError`: an ItemSpace that was discarded is asked for again, or is used through a handle. `ItemInUseError`, a `RuntimeError`: an ItemSpace that is being calculated would have to be discarded. Both are defined in `_mx_sys.py` of every export, and a script gets them from `<package>._mx_sys`. They are not imported into the package itself (sections 5.13 and 10.16). |
+| 31 | When the cap may be changed | For the moment, only before any calculation. It is read here as decision 28 is: before any Cells is calculated and before any ItemSpace is created. No ItemSpace then exists that a change could discard, so decisions 19 and 20 have nothing to do, and their code is left out for now (decision 33). |
+| 32 | The cap of a nested Space | A field of each Space object, as for a top-level Space. It is set on the Space the modeler defined, such as `Proj.Inner`. The object inside an outer ItemSpace takes it from the Space it is copied from when the outer ItemSpace is created, in the step that copies the References (sections 5.10 and 10.18). |
+| 33 | What the two setters do, with decision 31 | `_mx_set_item_cap` and `_mx_set_item_order` check the value and store it. Nothing is discarded and no change is counted. The code of decisions 19 and 20, and the discarding of decision 25, are left out of the first implementation; they stay the design for a cap that can change between runs (sections 5.12, 6 and 10.18). |
+| 34 | The setting of the ordering check, with decision 31 | The rule covers it too: for the moment it is changed only before any calculation (section 5.3). |
+| 35 | How the rule of decision 31 is kept | It is stated in the documentation only, as decision 28 is. The two methods do not refuse a change that comes later. Lifting the rule is a task of its own, fumitoh/modelx#307, which records what happens when the rule is not kept and how a cap that changes between runs would be built (sections 5.12 and 10.18). |
+| 36 | `del` of a nested ItemSpace whose Space has no cap | The object is dropped, as today and as for any Space without a cap, whether or not the outer Space has a cap. A script that wants the objects of deleted nested ItemSpaces reused gives the nested Space a cap, and decision 18 applies (sections 5.11 and 10.19). |
+| 37 | The local variable `val` of the generated cache methods | It gets the `_mx_` prefix: `_mx_val` (fumitoh/modelx#298). modelx-cython writes the name in two templates of its own, which change in step (section 7). Organizing the prefixes as a whole is a task of its own, fumitoh/modelx#308. |
+| 38 | Discarding the least recently used ItemSpace | Not needed. The oldest created stays the one that is discarded when the cap is reached (decision 7, section 5.1). |
+| 39 | A locked Space and the cap | A locked Space can be a parameterized Space, as today, and can have ItemSpaces without a cap. It cannot have a cap. With the option on, a locked Space and every Space below it are generated without the cap code, as today, and `_mx_set_item_cap()` raises on it (sections 5.5 and 7). |
+| 40 | When the option becomes public | Once the cap for a single Space works in the exported and in the compiled model: PR F1 of section 12, after E3. Until the PRs for trees are in, a model whose parameterized Space has a child Space or a nested parameterized Space is refused at export with the option on. |
+| 41 | The companion changes of section 8 | One byte per flag is in the plan: PR C1 of section 12. `del` that frees the ItemSpace at once and no cache for a Cells with a single caller are left out of it and stay proposals. Section 10.20 has the size of each. |
+
+## 5. Semantics
+
+### 5.1 What `Space[args]` does
+
+1. Build the key from the arguments with the defaults applied, as today.
+2. If the cap is `None`, take today's path.
+3. Look the key up among the ItemSpaces the calling thread holds. If found, return its handle.
+4. Otherwise:
+   1. If the ordering check is on and the key does not lie beyond the key this thread asked
+      for last, in the direction the thread runs, raise the "discarded" error (section 5.3
+      says how keys are compared).
+   2. If the thread holds fewer than `K`, hold a new one: in an object that holds no
+      ItemSpace if the thread has one (sections 5.8 and 5.11), else in one created as today.
+   3. Otherwise take the oldest created one. If it is in use (section 5.4), raise. Discard it,
+      clear it and rebind it to the new arguments.
+5. Return the handle.
+
+"Oldest created" was chosen over "least recently used" because it costs nothing when the
+requested ItemSpace is already held. Least recently used was not measured, and the
+maintainer decided that it is not needed (decision 38).
+
+Clearing leaves References and the structure of the ItemSpace alone. This is safe in an
+exported model because it has no dependency graph: as long as formulas are deterministic,
+dropping a value costs time and never changes a result.
+
+### 5.2 What stays available
+
+The `K` ItemSpaces a thread created most recently and has not deleted (section 5.11).
+Everything older is discarded.
+
+### 5.3 Asking again for a discarded ItemSpace
+
+The error needs a way to know that a key was held before. Remembering every key costs 562 MB
+per 10 million keys, which defeats the purpose. The rule, which the maintainer agreed to, is
+about order instead:
+
+> Each thread asks for the ItemSpaces of a capped Space in one direction, upwards or
+> downwards, whichever way it starts. A key that is not held and does not lie beyond the key
+> the thread asked for last raises.
+
+- With the check on, the error is an `ItemDiscardedError` (section 5.13) that says
+  `Projection[1] is discarded`, in every discarding approach that was tried.
+- With the check off, the point is calculated again from scratch and the right value is
+  returned. This is correct but can be very slow (section 5.6).
+- The check cannot tell "discarded" from "never asked for": after asking for 1, 2 and 10,
+  asking for 5 raises as well. The message covers both: `InnerProj[0, 0, 0] is discarded or
+  was skipped: this thread has moved on to [0, 6, 0]`.
+- **The check is on by default, and each Space has its own setting** (decision 25), because
+  some Spaces are not visited in order. `Space._mx_set_item_order(order)` sets it and
+  `Space._mx_item_order` reads it:
+  - `True`, the default: every parameter is ordered, in the order the Space declares them.
+  - `False`: no check.
+  - A tuple of parameter names, most significant first (items 3 and 4 below).
+
+  It is a method for the reason the cap is: a mistyped name raises. `_mx_item_order` reads
+  `False` or the tuple of names, and cannot be assigned.
+- **Changing the setting stores it** (decision 33), as setting the cap does (section 5.12).
+  Nothing is discarded, and the check goes on from the key the thread asked for last; the
+  discard-everything action starts it afresh. Like the cap, the setting may be changed
+  only before any calculation (decision 34). Without a cap the check has no
+  effect, but the setting can be made beforehand. As first decided, a change discarded
+  every ItemSpace of the Space by the routine of a change of cap; that is not built for
+  now.
+- **On a model exported without the cap code**, `_mx_item_order` reads `False` and
+  `_mx_set_item_order()` raises the error that says so, as for the cap (decision 23).
+- **The direction is taken from the first step.** The second new key a thread asks for may
+  lie either way from the first, and that sets the direction until everything is discarded.
+  After `Projection[5]`, asking for `Projection[3]` is accepted, and `Projection[4]` is then
+  refused. The run does not say which way it goes, because the modeller often cannot know: a
+  recursive formula asks for nested ItemSpaces upwards or downwards depending on the order
+  of its operands (section 10.14). The first form of this rule had ascending keys only.
+- **The order is per thread, not across threads.** Each thread has its own last key and its
+  own direction, and the keys of different threads may interleave in any way. With cap 3,
+  thread 1 asking for 1, 3, 5 and thread 2 asking for 2, 4, 6 raise nothing, whatever the
+  order between the two threads, and neither do one thread going upwards and another going
+  downwards. A thread asking again for one it holds gets the handle it got before, with
+  nothing calculated (section 10.6).
+- **A thread finds only the ItemSpaces it holds itself.** Thread 1 asking for 2, which thread 2
+  holds, gets the error: 2 is not held by thread 1 and does not lie beyond its last key. A
+  thread that has not gone past a key yet creates its own ItemSpace for it and calculates it
+  again. The driving script therefore gives each key to one thread, and the message of the
+  error speaks of "this thread".
+- The check starts again, and the direction with it, when everything is discarded (section
+  5.8) and, for a nested Space, when the enclosing ItemSpace is reused.
+- To look at one point after a run, set the cap of that Space back to `None`, or discard
+  everything.
+
+**How keys are ordered when a Space has several parameters.**
+
+1. **The key** is the tuple of all arguments in the order of the parameters of the Space
+   formula, with the defaults applied, as the exporter builds `_mx_key` today.
+   `InnerProj[t]` and `InnerProj[t, 0, 0]` are the same key `(t, 0, 0)`. With one parameter
+   the key is the argument itself.
+2. **The keys move like nested loops**: the first parameter is the outermost loop, then the
+   second, and so on. Each argument is compared with its own `<`. Each loop runs one way,
+   upwards or downwards, taken from the first step it makes. When an outer parameter moves,
+   the parameters inside it start again and may then run either way.
+3. **The run can name the ordered parameters, most significant first**, per Space. Which
+   parameter is the outer loop belongs to the run, not to the model: `Projection[idx, scen_id]`
+   driven with the scenarios as the outer loop needs
+   `Projection._mx_set_item_order(("scen_id", "idx"))`.
+4. **A parameter left out of that list is not ordered.** ItemSpaces that agree on the ordered
+   parameters may then be asked for in any order. To keep the error exact among them, the
+   thread remembers the keys it has created for the current values of the ordered parameters,
+   and forgets them when those values move on. The memory is one such group of keys. Leaving
+   every parameter out would mean remembering every key, which is the 562 MB per 10 million
+   keys above.
+5. **The arguments of an ordered parameter must be comparable with each other.** If comparing
+   them raises `TypeError`, the check reports which Space and arguments, and that parameter
+   has to be left out of the order.
+6. **The order is that of the argument values**, not the order in which a table lists them.
+   Model points identified by an unsorted ID are asked for by position, as `BasicTerm_SC`
+   does with `idx`, or with the check off.
+7. **Either direction, found by the check.** The run does not say which way a parameter runs.
+   Where the declaration of the Space does not, it still says which parameter is the outer
+   loop (item 3).
+
+Checked on the logic prototype (sections 10.8 and 10.14):
+
+- lifelib's `TradLife_A_EX1` first asks for its ItemSpaces in ascending tuple order, so the
+  default works for it: `Projection[idx, scen_id]` as `(0, 1), (1, 1), (2, 1)`, and
+  `InnerProj[t0, risk, shock]` as `(0, 0, 0), (0, 1, 0), ... (0, 7, 0), (1, 0, 0)`.
+- For `Inner[t0, shock]` driven with `shock` as the outer loop, the default order raises at
+  `Inner[0, 1]`; the orders `("shock", "t0")` and `("shock",)` run.
+
+The check in general form, as prototyped (`pos` holds the positions of the ordered parameters,
+`partial` says that some parameter is not ordered):
+
+```python
+part = tuple(args[p] for p in pos)                  # the ordered arguments of the key asked for
+moved = st.high is None                             # st.high: those of the key asked for last
+if not moved:
+    for j, (a, b) in enumerate(zip(part, st.high)):
+        if a != b:                                  # the first ordered parameter that differs
+            d = 1 if a > b else -1
+            if st.way[j] == -d:                     # it has been running the other way
+                raise ItemDiscardedError(...)
+            st.way[j] = d                           # 0 until its first step
+            st.way[j + 1:] = [0] * (len(st.way) - j - 1)    # the loops inside it start again
+            moved = True
+            break
+    else:                                           # the same ordered arguments
+        if not partial or key in st.group:
+            raise ItemDiscardedError(...)
+if moved:
+    st.high = part
+    st.group = set()                                # the keys remembered for the previous values go
+if partial:
+    st.group.add(key)
+```
+
+### 5.4 The handle
+
+With reuse, `Projection[1]` and `Projection[2]` are the same object. The rule of 5.3 covers
+asking for `Projection[1]` again. It does not cover a reference obtained before the move. On
+the prototype, each of these returned a wrong value with no error:
+
+| Misuse | Got | Correct |
+| --- | ---: | ---: |
+| `a = Projection[1]`, then `Projection[2]`, then `a.pv_net_cf()` | 2026.12 | 1181.55 |
+| `[Projection[i] for i in range(5)]`, summed afterwards | 1188.47 | 4731.43 |
+| A method kept from point 1, called after point 2 | 0.00 | -844.58 |
+| A `Projection` formula that asks for another point | 2097.33 | 1228.12 |
+
+So `Space[args]` returns a handle that remembers which arguments it was issued for.
+
+- **Stale use.** Each ItemSpace has a generation number that goes up when it is cleared. The
+  handle records the generation and raises `ItemDiscardedError` when it no longer matches.
+- **In use.** A call made through a handle marks the ItemSpace as in use until it returns. An
+  ItemSpace in use cannot be reused; the request that would do so raises `ItemInUseError`.
+  This catches a formula of one point asking for more points than the cap can hold. A formula
+  that touched 9 other points under a cap of 7 gave 30 wrong values out of 30 without the
+  handle, and stopped with an error 30 times out of 30 with it.
+- **Calls inside a point do not go through the handle.** Cells calling Cells on `self` are as
+  fast as today.
+- **Generated, not generic.** The handle class has one checked forwarding method per Cells,
+  generated with the Space class. A generic handle that looks each Cells up by name costs 0.38
+  µs per call from outside; the generated one costs 0.02 µs (section 10.3).
+- **What it changes for users.** `Projection[i]` is a handle, not the Space object, so
+  `type()` and `isinstance` checks on it give a different answer.
+- **No switch** (decision 29). A Space with a cap always returns the handle. The prototype
+  had a setting that turned it off, `_mx_checked`, for the measurements of section 10.3 and
+  to reach the object in tests. Turning it off saves 24 to 27 ns per Cells call from
+  outside a model point, which did not show end to end, and brings back the wrong values
+  of the table above. A script that wants the object itself runs without a cap:
+
+  | Export | Cap of the Space | `Space[args]` returns | Handle classes in the export |
+  | --- | --- | --- | --- |
+  | `use_item_cap=False` | No cap to set | The ItemSpace itself | None |
+  | `use_item_cap=True` | `None` | The ItemSpace itself | Generated, not used |
+  | `use_item_cap=True` | A number | The handle | Generated and used |
+- **Trees.** The handle has to cover child Spaces (section 5.9) and nested ItemSpaces
+  (section 5.10) too.
+
+### 5.5 Threads
+
+- **`Space[args]` uses the set of the thread that makes the call.** Each thread has its own
+  set of ItemSpaces, up to the cap. `Space[args]` looks the key up in the calling thread's set
+  and, if it is not there, creates or reuses an ItemSpace in that set. Nothing is configured:
+  the driving script allocates model points to threads simply by which thread asks for them.
+  Two threads can then never use the same ItemSpace by mistake. The number of threads can
+  still be given as a limit.
+- **The alternative was a table of key ranges**, set up beforehand, with `Space[args]`
+  choosing the set by the key and not by the calling thread. The table would have to match
+  what the script does, and a thread that asked for a key in another thread's range would
+  work on that thread's ItemSpaces at the same time as it does. It was not prototyped.
+- **A formula runs on one thread.** N sets of ItemSpaces only help when the driving script
+  starts N threads. Each thread's partial total then needs somewhere to live. Ordinary Cells
+  can hold it:
+
+```python
+def chunk_cf(k):                      # one chunk of model points; each thread takes other chunks
+    tot = np.zeros((5, 241))
+    for i in range(k * chunk_size, min((k + 1) * chunk_size, n_points)):
+        tot += Projection[i].cashflows()
+    return tot
+
+def total_cf_chunked():               # adds the chunks in order, on one thread
+    tot = np.zeros((5, 241))
+    for k in range(-(-n_points // chunk_size)):
+        tot += chunk_cf(k)
+    return tot
+```
+
+- **The Space holding the chunk Cells must stay out of `locked_spaces`.** That lock makes the
+  formulas of a locked Space run one at a time, which would serialize the chunks.
+- **A locked Space cannot have a cap** (decision 39). The ItemSpaces of a capped Space are
+  private to a thread, and the lock is for Spaces that threads share. A locked Space can
+  still be a parameterized Space and have ItemSpaces without a cap, as today. With the
+  option on, a locked Space and every Space below it are generated as today, without the
+  cap code: its ItemSpaces are in the dictionary of the Space, under the lock,
+  `_mx_item_cap` is `None`, and `_mx_set_item_cap()` raises.
+- **Create shared state before the threads start.** The per-thread store of a capped Space and
+  the dict caches of a Space written by several threads were created up front in the tests;
+  generated code should not create them at the first use by a formula. The dict caches
+  belong in `__init__`. The per-thread store is made by the method that sets the cap, the
+  first time a cap is set (section 6), so a Space that never had a cap has none.
+- **Totals do not depend on the number of threads**, because the chunks are added in chunk
+  order. All thread runs gave bit-identical totals.
+- **The cap is set before the threads start** (decision 31), and the method makes the
+  per-thread store then. A change of cap that reaches threads that are running is not built
+  for now (section 5.12).
+- **Sample scripts.** Section 5.14 has two: a total over the model points calculated on a
+  thread pool, as a function of the driving script and as a Cells of the model.
+
+### 5.6 Writing aggregates
+
+- **Each point must hand over everything in one visit.** The natural aggregate per `t`,
+  `sum(Projection[i].net_cf(t) for i in ids)`, visits every point again for every `t`. With
+  cap 1 and the ordering check it raises. Without the check it ran 100 times slower than one
+  pass over the points.
+- **Use a Cells per point that returns all outputs**, such as `cashflows()` above, and sum
+  those.
+- **Or raise the cap to the chunk size.** Then `for t: for i in chunk: Projection[i].net_cf(t)`
+  works chunk by chunk: with cap 1 it computed 180,000 points in 11.5 s, with the cap equal to
+  the chunk size of 500 it computed 3,000 in 0.3 s.
+- **A chunk larger than the cap** recomputes every point for every `t`, as cap 1 does.
+- **The array per point has a cost.** `total_cf()` took about 30 µs per point more than an
+  aggregate of one number per point, about half of it numpy converting Python lists into the
+  array. mx2cy could reduce that; it is not a property of the design.
+
+### 5.7 Choosing the cap
+
+- **Memory** is cap × threads × size of one ItemSpace tree. For a nested Space the caps
+  multiply (section 5.10).
+- **Speed falls as the cap grows**: 69 µs per point at cap 1 and 10, 77 µs at 100, 82 µs at
+  1,000 (section 10.5). The likely reason is that the ItemSpace being worked on is no longer
+  in the CPU's fast cache.
+- So the default for a stream run is cap 1, raised only as far as the formulas need.
+
+### 5.8 Discarding everything at a boundary
+
+A separate action, `Space._mx_clear_items()` (decision 24), that discards all ItemSpaces
+the calling thread holds for a Space and restarts the ordering check. For a Space that has
+no cap it empties the dictionary of the Space (decision 22, below). The driving script
+calls it where it knows a chunk is finished.
+It is cheap, because the ItemSpaces are cleared when they are reused, not at once. It is also
+what reuse does to nested ItemSpaces (section 5.10), and what a change of cap does in every
+thread (section 5.12).
+
+Decision 21:
+
+- **In use.** If an ItemSpace of the thread is being calculated, the action raises the error
+  of section 5.4 and discards nothing.
+- **Handles.** The handles issued for the discarded ItemSpaces go stale at once, although
+  the values are cleared only on reuse. Otherwise a handle taken before the discard would
+  keep working until its object is reused, and for good if the object was dropped.
+
+With both, the action is the routine that a change of cap would use (section 5.12; not
+built for now). Making the handles stale is one
+step per ItemSpace: discarding 1,000 took 155 µs, against 76 µs without it (section 10.12).
+
+Decision 22, for a Space that has no cap:
+
+- **The action empties the dictionary of the Space.** The dictionary is shared, so the
+  ItemSpaces are gone for every thread. A thread that is using one keeps its object, and
+  the values in it stay right. Asked for again, an ItemSpace is created and calculated
+  again.
+- **Why.** Nothing else deletes every ItemSpace of such a Space. An exported model has only
+  `del Space[args]`, and a compiled one cannot even list what exists (section 10.13).
+  `del Space[args]` is split in the same way: the calling thread's set under a cap, the
+  dictionary without one (decision 18).
+- **No error for an ItemSpace in use.** Without a cap `Space[args]` returns the ItemSpace
+  itself, as today, and nothing marks it as in use.
+- **A Space that never had a cap** gets no per-thread store from the action, and is no
+  slower after it.
+- **A change of cap and a thread that catches up**, in the form that is not built for now
+  (section 5.12), discard the calling thread's own only. The method that sets the cap
+  empties the dictionary itself.
+
+Decision 23, for a model exported without the cap code (decision 13): the action exists
+there too. No Space of such a model has a cap, so it empties the dictionary of the Space,
+as in decision 22. On a Space without parameters it does nothing. A script that calls the
+action at its boundaries therefore runs on either kind of export, and an export without the
+cap code has a way to delete every ItemSpace of a Space, which it lacks today (section
+10.13).
+
+It is deliberately not the rule for what happens when the cap is reached; see section 9.
+
+### 5.9 An ItemSpace with child Spaces
+
+Two kinds of Space can sit below an ItemSpace. This section is about the first, section 5.10
+about the second.
+
+```text
+Projection[i]                 an ItemSpace
+├── Assumptions               a child Space: it has no parameters            this section
+└── InnerProj                 a parameterized child Space                    this section
+    └── InnerProj[t0]         a nested ItemSpace                             section 5.10
+```
+
+A child Space is part of its ItemSpace. It is created with it and its Cells are calculated from
+the ItemSpace's arguments. One without parameters has no ItemSpaces, no cap and no ordering
+check of its own.
+
+When the ItemSpace is reused for new arguments, two things have to be done for each child
+Space, at every depth below it:
+
+1. **Clear the child Space.** Its Cells hold values of the old arguments.
+2. **Assign the new arguments on the child Space.** The exporter stores a copy of every
+   enclosing argument on each Space of the tree (`inherited_param_names`), and the formulas of
+   the child Space read that copy.
+
+Leaving out either one gave wrong values with no error (section 10.8).
+
+- **The References are not copied again.** A new ItemSpace copies the References of its
+  Space when it is created, and a reused one keeps those it had. By decision 28 a Reference
+  is assigned only before any run, when no ItemSpace exists yet, so an ItemSpace, new or
+  reused, always has the References its Space had when the run began. Copying them again at
+  reuse is what assigning a Reference after a run would need first (fumitoh/modelx#304,
+  section 10.15).
+- **A parameterized child Space is also a child Space.** `Projection[i].InnerProj` has Cells of
+  its own, which a formula can call without creating an ItemSpace, and its own copies of the
+  arguments. Steps 1 and 2 apply to it. Section 5.10 is about the ItemSpaces created from it.
+- **The handle has to cover the child Spaces.** A reference kept to a child Space returned
+  0.03 for 0.02 after its ItemSpace was reused. `handle.Assumptions` therefore has to be a
+  handle as well, invalid once the ItemSpace has been reused.
+- **Size and time.** The cap counts ItemSpaces, and each one has the size of its whole tree.
+  Clearing takes time in proportion to the tree. Generated code should clear the child Spaces
+  by direct calls, which the exporter can emit because it knows the static tree, and could skip
+  a child Space in which nothing was calculated.
+
+### 5.10 An ItemSpace with nested ItemSpaces
+
+A nested ItemSpace is an ItemSpace of a parameterized child Space, such as
+`Projection[i].InnerProj[t0]`. It is created on demand, and it has arguments of its own besides
+those of the ItemSpaces that enclose it. Its parameterized Space can be given a cap of its own.
+
+Two things are needed, at two different moments:
+
+3. **When the outer ItemSpace is reused, discard its nested ItemSpaces.** They were calculated
+   for the old arguments of the outer ItemSpace. This is the discarding of everything of
+   section 5.8, applied to every parameterized Space in the tree of the outer ItemSpace. The
+   objects are kept and reused.
+4. **When a nested ItemSpace is reused, copy the enclosing ItemSpaces' arguments onto it
+   again.** This comes on top of clearing it and assigning its own arguments, which every
+   reuse does. Its copies of the outer arguments may be those of an earlier outer point.
+
+Leaving out either one gave wrong values with no error (section 10.8).
+
+- **A nested ItemSpace can have child Spaces of its own.** Section 5.9 then applies to it:
+  steps 1 and 2 for its child Spaces when it is reused, and step 4 for them as well.
+- **Deeper nesting follows the same rules.** A nested ItemSpace that contains a parameterized
+  Space is the outer ItemSpace for it. Only two levels were tested.
+- **Where nested ItemSpaces are held.** On the parameterized child Space object inside each
+  outer ItemSpace. Only a top-level Space needs a per-thread store; a nested one already
+  belongs to one thread's ItemSpace when the outer Space is capped.
+- **Nested objects stay with their outer ItemSpace.** They are reused only when that outer
+  ItemSpace is reused, and never pass from one outer ItemSpace to another. With an outer cap of
+  3, the first three model points each get a new outer ItemSpace with nested ItemSpaces of its
+  own, and those of the earlier points stay held; reuse starts with the fourth point (section
+  10.8).
+- **Caps multiply.** Outer cap 4 and nested cap 2 hold 8 nested ItemSpaces. Caps are therefore
+  set per Space.
+- **Where the cap of a nested Space is kept** (decision 32). It is a field of each Space
+  object, as for a top-level Space. The script sets it on the Space the modeler defined,
+  `Projection.InnerProj._mx_set_item_cap(10)`, before any calculation (decision 31). The
+  `InnerProj` object inside each outer ItemSpace takes the value from the Space it is copied
+  from when the outer ItemSpace is created, in the step that copies the References, and
+  keeps it when the outer ItemSpace is reused. On the test model, 8 combinations of an
+  outer and a nested cap gave the same values and the same numbers of objects as a cap kept
+  per class (section 10.18). The setting of the ordering check has to be copied in the same
+  way; that was not run.
+- **Reuse nested objects even without a cap.** A nested Space without a cap holds all the
+  nested ItemSpaces of the current outer point. When the outer ItemSpace moves to the next
+  point they are discarded (step 3), and there are two things that can happen to the objects:
+  - *They are dropped.* The next outer point then creates all of its nested ItemSpaces anew.
+  - *They are kept.* The next outer point takes them one by one, clearing and rebinding each,
+    and creates a new one only if it needs more than any point before it.
+
+  `TradLife_A_EX1` asks for 160 nested ItemSpaces per model point for `risk_margin(0)`: 16
+  values of `t0` times 10 projections. Over 12 model points, dropping created 1,921 objects
+  and left 30 MB waiting for the garbage collector; keeping created 161, all for the first
+  point, and grew by 1.8 MB, with the same results (section 10.8). So for a nested Space "no
+  cap" means no limit within one outer point, with the objects kept for the next.
+
+  In the pure-Python export, creating and dropping the 160 costs 1.6 ms of the 60.6 ms that a
+  point takes. In the compiled model an ItemSpace is far larger and costlier to create
+  (section 10.7), so it matters more there; that was not measured for this model.
+
+  `del` of one of these nested ItemSpaces drops its object, as for any Space without a cap
+  (decision 36, section 5.11). Only the move of the outer ItemSpace to its next point keeps
+  the objects.
+- **A nested cap that is too small recomputes silently** when the ordering check is off.
+  `TradLife_A_EX1` asks for 10 nested ItemSpaces per valuation time and comes back to the base
+  one for every risk. With a nested cap of 8 it returned identical results but calculated 176
+  nested ItemSpaces per point instead of 160, and 256 with a cap of 1. With the ordering check
+  on, both raise at once. The cap it needs is 10.
+- **The ordering check of a nested Space** restarts when its outer ItemSpace is reused. Its
+  keys are tuples of several arguments; section 5.3 says how they are ordered.
+- **The handle has to cover the nested ItemSpaces.** A reference kept to a nested ItemSpace, to
+  a child Space of one, or to the parameterized child Space itself returned wrong values after
+  the outer ItemSpace was reused (for example 311.69 for 305.89). Such a handle is invalid once
+  any enclosing ItemSpace has been reused, which is one comparison per level of nesting.
+- **In use, up the tree.** A call into a nested ItemSpace has to mark its enclosing ItemSpaces
+  as in use as well. Not tested.
+- **References returned by a Space formula** (as lifelib's `nestedlife.InnerProj` does) are
+  not exported today: the exported model raises `AttributeError`. If the exporter supports
+  them later, they depend on the arguments and must be set again on reuse.
+- **References from a nested Space to its enclosing Space** (fumitoh/modelx#297). In the
+  exported model, a Reference from a nested parameterized Space to its enclosing Space, or to a
+  child Space or a Cells of it, is bound to the enclosing ItemSpace. That is the intended
+  behaviour, and the exported model needs no change. modelx itself binds such a Reference to
+  the static Space; that is the bug of #297, to be fixed in modelx.
+  - The cap needs nothing for these References. They point into the outer ItemSpace that the
+    nested ItemSpace belongs to, and nested objects stay with their outer ItemSpace. With
+    reuse, five combinations of caps gave the same results as the unmodified export (section
+    10.8).
+  - Until modelx is fixed, a model with such a Reference gives different results in modelx and
+    in its export, so its export cannot be checked against modelx. lifelib's `TradLife_A_EX1`
+    does not use one: it reaches the outer projection with `_space._parent._parent`.
+
+### 5.11 `del Space[args]`
+
+Decision 18. On a capped Space, `del Space[args]` discards that ItemSpace now, in the set of
+the calling thread.
+
+- **Held by the thread.** Its values are cleared at once, the handles issued for it go stale,
+  and its place is free. The object is kept and is the first to be reused. So "ask, use,
+  `del`" runs on one object whatever the cap.
+- **Not held by the thread.** `KeyError`, as today, whether it was never created, was
+  discarded, or is held by another thread.
+- **In use.** The error of section 5.4, and nothing is deleted.
+- **Asking for it again** is asking for a discarded ItemSpace (section 5.3): an error with
+  the ordering check on, a new calculation with it off.
+- **The others keep their order.** The next to go is still the oldest created.
+- **Threads.** It touches only the set of the calling thread.
+- **With child Spaces or nested ItemSpaces.** The tree is cleared and the nested ItemSpaces
+  are discarded at once (step 1 of section 5.9 and step 3 of section 5.10). Not prototyped.
+- **Cap `None`.** As today: the ItemSpace is taken out of the dictionary of the Space and
+  its object is dropped. Asking again creates and calculates it again.
+- **A nested Space without a cap** is no exception (decision 36). Under an outer cap its
+  objects are kept when the outer ItemSpace moves to its next point (section 5.10), but
+  `del` of one of its ItemSpaces drops the object. Keeping it would need a flag that says
+  the outer ItemSpace is reused, a refusal for an ItemSpace in use and a handle that goes
+  stale, and with no cap anywhere it would let a reference kept by the script show another
+  ItemSpace (section 10.19). A script that wants the objects reused gives the nested Space
+  a cap.
+
+With a cap of 3, on the prototype (section 10.11):
+
+| Step | Held | Objects |
+| --- | --- | --- |
+| Create 1, 2, 3 | 1, 2, 3 | 3 |
+| `del Projection[2]` | 1, 3 | 3, one of them free |
+| Ask for 4 | 1, 3, 4 | 3. `Projection[4]` is the object that was `Projection[2]`. |
+| Ask for 5 | 3, 4, 5 | 3. The oldest created, 1, went. |
+| Ask for 6 | 4, 5, 6 | 3 |
+
+`Projection[1]` and `Projection[3]` are untouched by the `del`: the same objects, nothing
+calculated again, and a handle taken for 1 before it still works. A handle taken for 2 before
+it raises `Projection[2] is discarded`, although its object now serves 4.
+
+Why `del` has to mean this. It was added to the exported model to free the memory of an
+ItemSpace, and lifelib's run scripts use it after each point (section 10.11). The cap is a
+setting of the run, so those scripts have to keep working when a cap is set. Section 9 has the
+alternatives.
+
+### 5.12 Changing the cap
+
+Decisions 31 to 35. For the moment the cap may be changed only before any calculation:
+before any Cells is calculated and before any ItemSpace is created. The method that sets it
+stores the value and does nothing else.
+
+- **How it is set.** By `Space._mx_set_item_cap(cap)` (decision 24), a method that takes
+  `None` or a positive integer. Any other value raises `ValueError`, and a mistyped name
+  raises as any missing method does. `Space._mx_item_cap` reads the cap, as `None` or the
+  number, and cannot be assigned. A model exported without the cap code has no cap to set
+  (decision 13): there the method raises an error that says so, and it does the same on a
+  Space that has no parameters (decision 23). `_mx_item_cap` is `None` in both cases.
+- **What the method does** (decision 33). It checks the value and stores it. The first time
+  a cap is set it makes the per-thread store of the Space, so the store exists before any
+  thread starts. It discards nothing and counts nothing.
+- **A nested Space** (decision 32). The cap is set on the Space the modeler defined. Each
+  object inside an outer ItemSpace takes it when that ItemSpace is created (section 5.10).
+- **If the rule is broken.** The rule is stated in the documentation only (decision 35):
+  nothing in the method refuses a change made after ItemSpaces exist. Such a change
+  discards nothing. On the
+  prototype no value was wrong in 30,000 random steps, on one thread. What it costs is
+  memory: a thread keeps as many objects as the largest cap it has had, ItemSpaces created
+  without a cap stay in the dictionary of the Space while a cap is set, and a nested cap
+  does not reach the outer ItemSpaces that exist (section 10.18).
+
+**Not built for now: a cap that changes between runs.** Decisions 19 and 20 describe it,
+and lifting the rule of decision 31 needs it (fumitoh/modelx#307). A change of cap then
+discards every ItemSpace of the Space:
+
+- **The value it already has.** Nothing happens, and nothing is discarded.
+- **The calling thread.** Everything it holds is discarded at once, as by the action of
+  section 5.8. The handles issued for them go stale at once, the ordering check starts
+  again, and the thread keeps no more objects than the new cap: none when the new cap is
+  `None`.
+- **ItemSpaces created without a cap.** The dictionary of the Space is emptied at once,
+  whichever thread created them.
+- **Other threads.** Each discards what it holds, in the same way, at its next
+  `Space[args]` or `del Space[args]`, whatever the new cap is. It finds the change by
+  comparing a counter that the Space keeps with the value it saw last. It does so before it
+  chooses between the dictionary of the Space and its own set (decision 20), so a cap set
+  to `None` reaches it too. Until then its ItemSpaces stay in memory and its handles work.
+- **In use.** An ItemSpace that is being calculated is not discarded (section 5.4). The
+  method raises that error and changes nothing. A thread that finds the change while it is
+  using one of its ItemSpaces raises it at that request and discards nothing; its first
+  request after the calculation applies the change.
+- **Asking again.** An ItemSpace discarded this way can be asked for again. It is created
+  and calculated again.
+- **When.** Between runs, while no other thread is calculating. A thread that is in the
+  middle of a request when the cap changes finishes that request under the old setting. An
+  ItemSpace that it was creating without a cap is then left in the dictionary of the Space
+  until the next change of cap (section 10.12).
+- **What the comparison costs.** About 3 ns at a request for a Space with a cap. A Space
+  whose cap was removed still makes it, and looks up the thread's set to do so: 36 ns at a
+  request. A Space that never had a cap makes none (section 10.12).
+- **With child Spaces or nested ItemSpaces.** Each tree is discarded as in sections 5.9 and
+  5.10. Not prototyped. The cap and the counter of a nested Space would then be read from
+  the Space the object was copied from (section 10.17).
+
+With a cap of 5, on the prototype (section 10.12):
+
+| Step | Held by the thread | Objects |
+| --- | --- | --- |
+| Ask for 1 to 5 | 1, 2, 3, 4, 5 | 5 |
+| Set the cap to 2 | Nothing. The handles taken for 1 to 5 raise. | 2 |
+| Ask for 1, 2 and 3 | 2, 3 | 2 |
+| Set the cap to 2 again | 2, 3 | 2 |
+| Set the cap to `None` | Nothing | 0 |
+
+Why this one. A change of cap is rare, so what it keeps matters less than a rule that is
+simple to state and to build and that holds in every thread. Refusing the change while
+ItemSpaces exist takes more code once every thread is checked, and a script that keeps a
+thread pool alive would have to discard in each of its threads first. Keeping the newest
+ItemSpaces takes about as much code as this design but has more cases. Section 9 has the
+three others.
+
+### 5.13 The two errors
+
+Decision 30. The cap raises two errors of its own.
+
+| Error | Base class | Raised when |
+| --- | --- | --- |
+| `ItemDiscardedError` | `LookupError` | `Space[args]` is refused by the ordering check (5.3), or a handle is used after its ItemSpace was discarded (5.4) |
+| `ItemInUseError` | `RuntimeError` | An ItemSpace that is being calculated would have to be discarded: by the cap, by `del` (5.11), by `_mx_clear_items()` (5.8), and, in the form that is not built for now, by a change of the cap or of the order (5.12) |
+
+- **Where a script gets them.** From the `_mx_sys` module of the package, which is loaded
+  when the package is imported:
+
+  ```python
+  from BasicTerm_SC_nomx import mx_model
+  from BasicTerm_SC_nomx._mx_sys import ItemDiscardedError, ItemInUseError
+  ```
+
+  `_mx_sys.py` is the same hand-written file in every export, so the two classes are there
+  with or without the cap code, like the members of decision 23. Without the cap code they
+  are never raised.
+- **Not in the package itself.** `from BasicTerm_SC_nomx import ItemInUseError` does not
+  work. The namespace of the package holds the name of the model and the names of its
+  macros, which the modeler chooses, and a macro of the same name would take the place of
+  the class (section 10.16).
+- **No `_mx_` prefix.** They are in a module, not on a Space object beside the model's own
+  names.
+- **Without an import.** `except LookupError` and `except RuntimeError` catch them. Each
+  exported package, and each compiled one, has its own two classes, so this is also how a
+  script that runs several packages catches them all.
+- **The base class of the first** is `LookupError` itself. As an `IndexError` the error
+  would end `list(Space)` and `x in Space` at the refused key with no error, and as an
+  `AttributeError` it would make `hasattr` on a stale handle answer `False` (section 10.16).
+- **The error of decision 23**, raised where a cap is set on a model exported without the
+  cap code, is a plain `RuntimeError` and is not one of the two.
+
+### 5.14 Sample scripts: a capped model on a thread pool
+
+Two forms of the same run: the total of `pv_net_cf()` over the model points of lifelib's
+`BasicTerm_SC`, with the points calculated on a pool of threads under a cap. Both use the
+names of decisions 13 and 24, which are not implemented yet. Section 10.21 has what was run
+on the prototype.
+
+**As a function of the driving script.**
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+# The model was exported in modelx with
+#     m.export("BasicTerm_SC_nomx", use_item_cap=True, locked_spaces=["Data"])
+# and compiled with mx2cy.
+from BasicTerm_SC_nomx_cy import mx_model
+
+proj = mx_model.Projection
+proj._mx_set_item_cap(1)                      # before any calculation: one ItemSpace per thread
+
+
+def total_pv(proj, n_points, threads=4, block=64):
+
+    def values(start):                        # runs on a pool thread
+        stop = min(start + block, n_points)
+        return [proj[i].pv_net_cf() for i in range(start, stop)]
+
+    tot = 0
+    with ThreadPoolExecutor(threads) as pool:
+        blocks = pool.map(values, range(0, n_points, block), buffersize=2 * threads)
+        for block_values in blocks:           # blocks come back in the order of the points
+            for v in block_values:
+                tot += v
+    return tot
+
+
+print(total_pv(proj, 10_000))
+```
+
+**As a Cells of the model.** In modelx, the Cells is defined and the model is exported:
+
+```python
+import modelx as mx
+from concurrent.futures import ThreadPoolExecutor
+
+m = mx.read_model("BasicTerm_SC")             # lifelib's model
+
+S = m.new_space("Summary")
+S.proj = m.Projection                         # References of the Space
+S.n_points = 10_000
+S.threads = 4
+S.block = 64
+S.ThreadPoolExecutor = ThreadPoolExecutor
+
+
+@mx.defcells(space=S)
+def total_pv():
+
+    def values(start):                        # runs on a pool thread
+        stop = min(start + block, n_points)
+        return [proj[i].pv_net_cf() for i in range(start, stop)]
+
+    tot = 0
+    with ThreadPoolExecutor(threads) as pool:
+        blocks = pool.map(values, range(0, n_points, block), buffersize=2 * threads)
+        for block_values in blocks:           # blocks come back in the order of the points
+            for v in block_values:
+                tot += v
+    return tot
+
+
+m.export("BasicTerm_SC_nomx", use_item_cap=True, locked_spaces=["Data"])
+```
+
+Then the compiled model is run:
+
+```python
+from BasicTerm_SC_nomx_cy import mx_model as m
+
+m.Projection._mx_set_item_cap(1)              # before any calculation: one ItemSpace per thread
+print(m.Summary.total_pv())
+```
+
+Why they are written this way:
+
+- **The pool calculates, the caller adds.** `map` returns the blocks in the order of the
+  points, so the additions happen in the order of a one-thread loop and the total is the
+  same, bit for bit (section 10.21).
+- **Blocks, not single points.** Handing over one point at a time costs too much. On
+  free-threaded Python 3.14, over 10,000 points of the compiled model with its shared
+  arrays read in place (fumitoh/modelx-cython#69), 4 threads reached 2.21 times the speed
+  of the one-thread loop with one task per point, and 3.49 times with blocks of 64.
+- **`buffersize` limits how far ahead the pool runs**, so the results that wait to be added
+  stay few. It exists from Python 3.14. Without it `map` hands every block to the pool at
+  once; the formula then also runs on Python 3.13.
+- **Added in a loop, not with `sum()`.** Since Python 3.12 `sum()` rounds floats in another
+  way, and its total differed from the loop's by 1.4e-09.
+- **The cap is set first** (decision 31) and is per thread (decision 3). With a cap of 1 and
+  4 threads, 4 ItemSpaces exist at a time. The sets of the pool threads are released when
+  the pool ends, and the garbage collector frees them at its next run.
+- **The ordering check passes.** Each pool thread takes its blocks in rising order, so its
+  keys ascend (section 5.3).
+- **`Data` is locked, `Summary` is not** (section 5.5). Every thread reads `Data`. The
+  Cells of `Summary` runs on the calling thread and waits for the pool.
+- **The Cells is not for modelx itself.** modelx is not safe to use from several threads,
+  so `total_pv()` is calculated in the exported or the compiled model only.
+- **The References of `Summary`**, such as `n_points`, are those of the modelx model. In
+  the exported model they are assigned only before any run (decision 28).
+
+## 6. Generated code, as prototyped
+
+The prototype patched the mx2cy output of `BasicTerm_SC` (Cython pure Python mode). Seven
+names are decided (decisions 24, 25 and 30): `_mx_set_item_cap`, `_mx_item_cap`,
+`_mx_clear_items`, `_mx_set_item_order`, `_mx_item_order`, `ItemDiscardedError` and
+`ItemInUseError`. The other names are
+placeholders, among them `_mx_cap`, the field that holds the cap as a number, with 0 for
+`None`, and `_mx_ordered`, the field that says whether the ordering check is on, which is
+set to true when a Space object is made. The prototypes of sections 10.9 to 10.13 were run under earlier
+names for the three: `_mx_set_max_cache`, `_mx_max_cache` and `_mx_discard_all`. The last
+build has the names of this section and gives the same results (section 10.13). The
+prototypes up to section 10.15 called the two error classes `DiscardedError` and
+`ReentrantError` and defined them in the generated module; the build of section 10.16 has
+them as listed here, in `_mx_sys.py`, and gives the same results. The
+prototypes also kept a setting that turns the handle off, which the listing does not have
+(decision 29); the listing is the prototype with the handle on. It is the build of section
+10.18, in which the two setters store the value (decision 33). The builds before it counted
+the changes of cap and discarded on a change; that code is at the end of this section.
+Local variables and the fields of the handle are written short here (`w`, `K`,
+`st`, `h`, `_w`) so that the sketches can be read; generated code has to give them the `_mx_`
+prefix (section 7, Names). The sketches also write the instance as `self`, as today's export
+does; by decision 16 generated code names it `_self`. The pure-Python export would carry the
+same logic with attribute assignments in place of `memset`.
+
+Per-thread record and the errors, in `_mx_sys`. The generated code reaches the errors as
+`_mx_sys.ItemDiscardedError` and `_mx_sys.ItemInUseError`, the way it reaches
+`_mx_sys.import_module` today. The ItemSpaces a thread holds are kept in
+creation order as a list linked through them: each has `_mx_older` and `_mx_newer`.
+
+```python
+class ItemDiscardedError(LookupError): pass
+class ItemInUseError(RuntimeError): pass
+
+@cython.cclass
+class _TState:                  # what one thread holds for one capped Space
+    cache: dict                 # key -> ItemSpace, for those that are held
+    first: object               # the oldest created among those held
+    last: object                # the newest
+    free: list                  # objects that hold no ItemSpace: used before one is created
+    high: cython.longlong       # the key asked for last
+    seen: cython.bint           # a key has been asked for since everything was discarded
+    way: cython.int             # the way the keys run: 1 upwards, -1 downwards, 0 not known yet
+
+def unlink(st, w):              # take w out of the creation order
+    o, n = w._mx_older, w._mx_newer
+    if o is None: st.first = n
+    else:         o._mx_newer = n
+    if n is None: st.last = o
+    else:         n._mx_older = o
+    w._mx_older = w._mx_newer = None
+
+def link_last(st, w):           # w is the newest
+    w._mx_older, w._mx_newer = st.last, None
+    if st.last is None: st.first = w
+    else:               st.last._mx_newer = w
+    st.last = w
+
+def _mx_state(self):            # a method of the Space: the calling thread's record
+    tls = self._mx_tls
+    if tls is None:             # the per-thread store, made when a cap is first set
+        tls = self._mx_tls = threading.local()
+    try:
+        return tls.st
+    except AttributeError:      # the thread's first use of the Space
+        st = tls.st = _TState()
+        return st
+```
+
+Clearing, generated per Space class from its cache variables:
+
+```python
+@cython.ccall
+def _mx_clear(self):
+    self._mx_gen += 1                                   # invalidates the handles issued so far
+    self._mx_handle = None
+    memset(self._has_age, 0, cython.sizeof(self._has_age))        # one line per Cells of t
+    ...
+    self._has_pv_net_cf = False                         # one line per Cells without parameters
+    ...
+    self._v_cashflows = None                            # cached Python objects are dropped
+```
+
+The capped `__call__` of `Projection`, `del`, discarding everything and the two setters, as
+in the prototype of section 10.18 (decisions 8, 18, 21, 22, 25 and 31 to 33). `Projection`
+has one integer parameter, so the ordering check compares with the key asked for last;
+section 5.3 gives the form for several parameters.
+
+The measurements of sections 10.1 to 10.9 were made with an earlier form, in which the
+record kept the objects in a ring. That form cannot take an ItemSpace out of the middle of
+the order, which `del` needs, and it is no faster (section 10.11). It also had two "discard
+all" variants for the comparison in section 10.5.
+
+```python
+def __call__(self, idx: cython.longlong):
+    w: _c_Projection
+    K: cython.longlong = self._mx_cap
+    if K <= 0:                                          # no cap
+        root = self._mx_itemspaces.get(idx)             # one lookup
+        if root is None:
+            root = self._mx_new_item(idx)               # today's creation code, as a method
+            self._mx_itemspaces[idx] = root
+        return root
+    st: _TState = self._mx_state()                      # the calling thread's record
+    found = st.cache.get(idx)
+    if found is not None:
+        w = found
+    else:
+        d: cython.int = 0
+        if st.seen:                                     # which way from the key asked for last
+            d = 1 if idx > st.high else -1 if idx < st.high else 0
+            if self._mx_ordered and (d == 0 or d == -st.way):
+                raise _mx_sys.ItemDiscardedError("Projection[%d] is discarded" % idx)
+        if len(st.cache) >= K:                          # the cap is reached: the oldest goes
+            w = st.first
+            if w._mx_busy:
+                raise _mx_sys.ItemInUseError(
+                    "Projection[%d] would be discarded while it is being calculated" % w.idx)
+            unlink(st, w)
+            del st.cache[w.idx]                         # discard
+            w._mx_clear()                               # clear
+            w.idx = idx                                 # rebind
+        elif st.free:                                   # an object that holds no ItemSpace
+            w = st.free.pop()
+            w._mx_clear()
+            w.idx = idx
+        else:
+            w = self._mx_new_item(idx)
+        link_last(st, w)
+        st.cache[idx] = w
+        if d != 0:
+            st.way = d                                  # the first step sets the way
+        st.high = idx
+        st.seen = True
+    h = w._mx_handle                                    # one handle per ItemSpace and generation
+    if h is None:
+        h = w._mx_handle = _GHandle(w, w._mx_gen, idx)
+    return h
+
+def __delitem__(self, item):
+    K: cython.longlong = self._mx_cap
+    if K <= 0:                                          # no cap: today's code
+        del self._mx_itemspaces[item]
+        return
+    st: _TState = self._mx_state()
+    found = st.cache.get(item)
+    if found is None:
+        raise KeyError(item)                            # not held by this thread
+    w: _c_Projection = found
+    if w._mx_busy:
+        raise _mx_sys.ItemInUseError(
+            "Projection[%d] cannot be deleted while it is being calculated" % w.idx)
+    del st.cache[item]
+    unlink(st, w)
+    w._mx_clear()                                       # its values go now, its handles are stale
+    st.free.append(w)                                   # the first to be reused
+
+def _mx_clear_items(self):                              # the action of section 5.8
+    self._mx_discard_own()                              # raises, with nothing discarded, if one is in use
+    if self._mx_cap <= 0:                               # no cap: the dictionary of the Space
+        self._mx_itemspaces.clear()
+
+def _mx_discard_own(self):                              # what the calling thread holds
+    if self._mx_tls is None:
+        return                                          # never had a cap: no thread holds anything
+    st: _TState = self._mx_state()
+    for w in st.cache.values():
+        if w._mx_busy:                                  # in use: nothing is discarded
+            raise _mx_sys.ItemInUseError(
+                "Projection[%d] would be discarded while it is being calculated" % w.idx)
+    for w in st.cache.values():                         # cleared when they are reused, not now
+        w._mx_gen += 1                                  # but their handles are stale at once
+        w._mx_handle = None
+        w._mx_older = w._mx_newer = None
+        st.free.append(w)
+    st.cache.clear()
+    st.first = st.last = None
+    st.seen = False                                     # the ordering check starts again
+    st.way = 0
+
+@property
+def _mx_item_cap(self):                                 # for the script to read
+    return self._mx_cap if self._mx_cap > 0 else None
+
+@property
+def _mx_item_order(self):                               # the ordered parameters, or False
+    return ("idx",) if self._mx_ordered else False
+
+def _mx_set_item_order(self, order):                    # the method that sets the ordering check
+    names = ("idx",)                                    # generated: the parameters of the Space
+    given = order
+    if order is True:
+        order = names
+    elif order is not False:
+        try:
+            order = None if isinstance(order, str) else tuple(order)
+        except TypeError:
+            order = None
+        if not order or len(set(order)) != len(order) or not set(order) <= set(names):
+            raise ValueError("the order must be True, False or a tuple of parameters out of %r, not %r"
+                             % (names, given))
+    self._mx_ordered = order is not False               # stored: nothing is discarded
+
+def _mx_set_item_cap(self, cap):                        # the method that sets the cap
+    if cap is None:
+        K = 0
+    elif isinstance(cap, int) and not isinstance(cap, bool) and cap >= 1:
+        K = cap
+    else:
+        raise ValueError("the cap must be None or a positive integer, not %r" % (cap,))
+    if K > 0 and self._mx_tls is None:
+        self._mx_tls = threading.local()                # the per-thread store, before any thread starts
+    self._mx_cap = K                                    # stored: nothing is discarded
+```
+
+Points of order:
+
+- **The cap decides the path.** A Space without a cap reads the field and takes today's
+  path. It has no per-thread store: the store is made when a cap is first set, not by the
+  discard action.
+- **Without a cap the key is looked up once.** Today's code tests the dictionary and then
+  reads it, and a `del` made by another thread between the two raises `KeyError`. The
+  discard action empties the dictionary, so it can fall between the two
+  as well. With one lookup it cannot, and a request for an ItemSpace that exists is no
+  slower: 38 ns against 42 ns for today's code (section 10.13). The exporter's template for
+  locked Spaces has a single lookup for the same reason.
+- **The cap is tested before the free objects are looked at.** With the rule of decision 31
+  a thread never has more objects than the cap, and either order gives the same result. If
+  the rule is broken and the cap lowered, this order keeps the number held from growing.
+- **The ordering check raises for the key asked for last**, which is what a key is after its
+  own `del`.
+- **The cap is for the script to read, not to assign.** A direct assignment would skip the
+  check of the value and the making of the per-thread store. `_mx_item_cap` is a property
+  without a setter, and the field `_mx_cap` is not
+  reachable from a script in the compiled model. The same holds for `_mx_item_order` and
+  `_mx_ordered`.
+- **`Projection` has one parameter**, so its only order is `("idx",)`. For a Space with
+  several, `_mx_set_item_order` keeps the tuple and the check of section 5.3 uses it. That
+  form was built as logic only (sections 10.8 and 10.14).
+
+What every Space has from the hand-written base class, `BaseSpace` in `_mx_sys.py`
+(decision 23). A model exported without the cap code has only these. With the cap code, the
+members generated for a parameterized Space class take their place:
+
+```python
+@property
+def _mx_item_cap(self):
+    return None
+
+def _mx_set_item_cap(self, cap):
+    raise RuntimeError("this Space has no cap to set: it has no parameters, it is locked, "
+                       "or the model was exported without the cap code")
+
+@property
+def _mx_item_order(self):
+    return False
+
+def _mx_set_item_order(self, order):
+    raise RuntimeError("this Space has no ordering check to set: it has no parameters, "
+                       "it is locked, or the model was exported without the cap code")
+
+def _mx_clear_items(self):
+    try:
+        itemspaces = self._mx_itemspaces
+    except AttributeError:                              # not a parameterized Space
+        return
+    if itemspaces is not None:
+        itemspaces.clear()
+```
+
+The handle, with one generated method per Cells (40 methods, about 480 lines, for
+`Projection`):
+
+```python
+@cython.cclass
+class _GHandle:
+    _w: _c_Projection
+    _gen: cython.longlong
+    _key: cython.longlong
+
+    def __getattr__(self, name):                        # References, anything not generated
+        w: _c_Projection = self._w
+        if w._mx_gen != self._gen:
+            raise _mx_sys.ItemDiscardedError("Projection[%d] is discarded" % self._key)
+        return getattr(w, name)
+
+    def pv_net_cf(self):
+        w: _c_Projection = self._w
+        if w._mx_gen != self._gen:
+            raise _mx_sys.ItemDiscardedError("Projection[%d] is discarded" % self._key)
+        if w._mx_busy:
+            return w.pv_net_cf()
+        w._mx_busy = True
+        try:
+            return w.pv_net_cf()                        # a direct C call in the compiled model
+        finally:
+            w._mx_busy = False
+```
+
+Reuse of a tree, with the steps of sections 5.9 and 5.10. This was prototyped as general
+Python on the pure-Python export, walking the tree at run time. Generated code should do the
+same with direct calls, since the exporter knows the static tree:
+
+```python
+def reuse(root, pspace, args):          # root: the ItemSpace, pspace: its parameterized Space
+    for s in tree(root):                # root and the child Spaces below it
+        clear(s)                                        # step 1
+        if is_parameterized(s):
+            discard_all(s)                              # step 3: objects stay, cleared on reuse
+    for s in tree(root):
+        for r in pspace._mx_roots:      # the enclosing ItemSpaces
+            r._mx_copy_params(s)                        # step 4
+        pspace._mx_assign_params(s, *args)              # step 2
+```
+
+Not built for now (decisions 19 and 20, fumitoh/modelx#307): the code of a cap that changes
+between runs, as in the builds of sections 10.12 to 10.16. The Space counts the changes in
+`_mx_epoch`, and each
+thread's record keeps the count it saw last in `epoch`. `__call__` and `__delitem__` begin
+with the comparison, and the two setters discard:
+
+```python
+def __call__(self, idx: cython.longlong):               # __delitem__ begins in the same way
+    st: _TState = None
+    K: cython.longlong = 0
+    if self._mx_tls is not None:                        # the Space has, or has had, a cap
+        st = self._mx_state()                           # the calling thread's record
+        if st.epoch != self._mx_epoch:                  # the cap was changed by another thread
+            self._mx_catch_up(st)
+        K = self._mx_cap
+    ...
+
+def _mx_set_item_cap(self, cap):
+    ...                                                 # the check of the value, as above
+    if K == self._mx_cap:
+        return                                          # the value it has: nothing happens
+    self._mx_discard_own()                              # the calling thread's, at once
+    self._mx_itemspaces.clear()                         # those created without a cap
+    self._mx_cap = K
+    self._mx_epoch += 1                                 # the other threads find it at their next use
+    st: _TState = self._mx_state()
+    st.epoch = self._mx_epoch
+    del st.free[K:]                                     # no more objects than the cap
+
+def _mx_set_item_order(self, order):
+    ...                                                 # the check of the value, as above
+    if order == self._mx_item_order:
+        return
+    self._mx_discard_own()                              # as a change of cap does
+    self._mx_itemspaces.clear()
+    self._mx_ordered = order is not False
+    self._mx_epoch += 1
+    if self._mx_tls is not None:                        # no store is made for a Space that never had a cap
+        self._mx_state().epoch = self._mx_epoch
+
+def _mx_catch_up(self, st):                             # the cap was changed by another thread
+    self._mx_discard_own()                              # raises if one of this thread's is in use
+    st.epoch = self._mx_epoch
+    del st.free[self._mx_cap:]
+```
+
+- **The comparison comes before the choice of path** (decision 20). A Space that never had
+  a cap has no per-thread store, so it makes one test of a pointer and then takes the path
+  without a cap.
+- **The cap is written before the counter, and read after the comparison.** A thread that
+  has seen the new count then reads the new cap. The prototype relied on the two writes
+  being seen in the order they are made, which plain assignments do not promise on a
+  free-threaded build. A lock held by the method while it writes, and taken in
+  `_mx_catch_up`, gives that order and is off the path of an ordinary request. Not built.
+- **A nested Space** would read the cap and the counter from the Space it was copied from
+  (section 10.17).
+
+## 7. Where the code goes
+
+modelx:
+
+| Place | Change |
+| --- | --- |
+| `modelx/core/space.py`, `modelx/core/cells.py` | The check of decision 15, where a formula of a Space or of a Cells is made (Names, below). Not part of the exporter, and a task of its own (fumitoh/modelx#302). |
+| `Exporter.__init__`, `export_model`, `Model.export` | One new parameter, `use_item_cap`, True or False and off by default: whether the cap code is generated (decision 13). No new check. |
+| `SpaceTranslator` templates | With the option on, for every parameterized Space class that is not locked: the capped `__call__` and `__delitem__` in place of today's, the method that sets the cap, the discard-everything action, and the tree reuse. For it and for the class of every Space below it: `_mx_clear` from the cache variables, the handle class, and `__slots__` entries for the new attributes, collected next to the statements that assign them. A Space that is neither parameterized nor below a parameterized Space is generated as today. A locked Space and every Space below it are generated as today too (decision 39). With the option off, every class is generated without any of this. |
+| `modelx/export/_mx_sys.py` | The per-thread record and the two error classes, `ItemDiscardedError` and `ItemInUseError`, which every export has (decision 30). Five plain members of `BaseSpace`, which every export has (decisions 23 to 25): `_mx_clear_items()` in the form that empties the dictionary, `_mx_set_item_cap()` and `_mx_set_item_order()`, which only raise, `_mx_item_cap`, which is `None`, and `_mx_item_order`, which is `False`. With the option on, the members generated for a parameterized Space class take their place. |
+| Tests | The option is off by default, so the default output and the golden files of `test_default_output_matches_golden` in `modelx/tests/export/test_locked_spaces.py` do not change. The output with the option on, which differs for every model that has a parameterized Space, gets tests and golden files of its own. |
+| `export_model` docstring, release notes | The rules of section 5, in particular 5.4 and 5.6, and the rule of decision 28 on assigning a Reference, which only the documentation states. |
+
+Decision 13. The export option `use_item_cap`, True or False, switches the cap code on for
+every parameterized Space and the Spaces below it, or leaves it out altogether:
+`m.export(path, use_item_cap=True)`. The name follows `use_slots`, the other True or False
+option of the export, and "item" is modelx's short word for ItemSpaces, as in
+`clear_items()`.
+
+The maintainer first decided against an option. With every cap at `None`, a model that
+carries the cap code returns the same objects and values as today's and runs at the same
+speed (section 10.9), so the code could always be generated and the cap be purely a setting
+of the run. The decision was reversed because of the amount of code that this generates.
+For `BasicTerm_SC`, where nearly all Cells are in the one parameterized Space, the cap code
+adds 54% to the source of the classes module, 39% to the generated C, 38% to the binary and
+26% to the time of the mx2cy build (section 10.9). Two thirds of the added source is the
+handle class, which has one method per Cells.
+
+With the option off none of it is generated. `Space[args]` returns the ItemSpace itself as
+today, and there is no cap to set.
+
+The option also decides a second cost. With the cap code, the exported source changes for
+every model with a parameterized Space, and an older modelx-cython cannot compile it, as
+happened when `__slots__` became the default. An export without the cap code stays as it is
+today.
+
+The option is off by default. A model has to be exported with the option before a cap can
+be set on it at run time, and an export that does not ask for the cap code is not changed by
+this design.
+
+Decision 27. `use_item_cap=True` can be combined with `use_slots=False`. Nothing in the cap
+code needs `__slots__`: the logic prototypes of sections 10.8 and 10.14 ran on exports
+without it. A model that cannot be exported with `__slots__`, because a Cells shares its
+name with a parameter or a Reference, would otherwise have no cap at all. One difference is
+left. Without `__slots__` a script can add an attribute to an ItemSpace, and a reused
+ItemSpace keeps it (section 10.15). Decision 28 allows the assignment of a Reference of a
+Space before any run and nothing else, so this is left as it is. The documentation of
+`use_slots=False` says that it
+exports "as modelx v0.32.0 and earlier does"; that holds while `use_item_cap` is off.
+
+Decision 23. On a model exported without the cap code, setting a cap raises an error that
+says so, and the discard-everything action exists and empties the dictionary of the Space.
+Both are plain methods of `BaseSpace` in the hand-written `_mx_sys.py`. The generated
+classes therefore stay as they are today, and today's modelx-cython compiles the package
+unchanged (section 10.13). The message of the error has to cover a Space without parameters
+and a locked Space (decision 39) as well, since the method is on every Space.
+
+An option that names the Spaces that can be capped was considered earlier and is not taken
+(section 9).
+
+modelx-cython:
+
+| Place | Change |
+| --- | --- |
+| `_mx_sys.pxd` | The new fields and the record class. The two error classes need no entry: they are plain Python classes, and mx2cy compiled them unchanged (section 10.16). This file is the hand-written mirror of `_mx_sys.py` and the tightest coupling between the two repositories (`devnotes/DependentPackages.md`). |
+| `parser.py`, `builder.py` | Take in the new members of the generated classes. No class has to be recognised as cappable: with the option on every parameterized Space class is, and the translator sees from the exported package whether the cap code is there. A setting that the driving script assigns is a C field of the compiled class, so it is declared `public`, as the prototype did. The cap is set through a method (decision 19), so its field is declared `readonly`. |
+| `transformer.py` | Regenerate `_mx_clear` from the compiled cache layout (`memset` for flag arrays, nothing for uncached Cells); type the handle methods so that they call the compiled Cells directly; keep the capped `__call__`. |
+| `cli.py` | No new option. mx2cy compiles the cap code when the exported package has it, and the compiled model then takes the cap at run time. |
+
+**Names.** Decision 15: no parameter of a Space or of a Cells may start with an underscore.
+modelx itself refuses such a parameter where a formula is set. The exporter does not check
+it, as it does not check the names of Cells, References and Spaces, which modelx refuses when
+they are made. The rule is a task of its own, fumitoh/modelx#302, which carries what this
+section says about the check.
+
+Why the rule is needed. What the exporter generates sits beside the model's own names. Its
+attributes and methods are on the Space object with the Cells, References, child Spaces and
+parameters, and its local variables are in the same methods as the parameters. Generated
+names start with an underscore to stay apart. A Cells, a Reference, a Space or a macro never
+has such a name in the exported model. A parameter could (section 10.10):
+
+- **A Space parameter** is assigned as an attribute on every Space of the ItemSpace's tree.
+  One named like a setting of the cap would be assigned over the setting of each nested
+  parameterized Space, and one named like a local variable breaks `__call__`. Of 17 names of
+  today's generated class tried as a parameter, 8 broke the exported model after a
+  successful export.
+- **A Cells parameter** is a local variable in the generated methods of that Cells.
+
+With the rule, a generated name that starts with an underscore cannot be a name of the model.
+
+The check, in modelx:
+
+- **What it tests.** Every name in the formula's `parameters`, of every kind: positional,
+  keyword-only, `*args` and `**kwargs`. The test is `is_valid_name`, the one that the names
+  of Cells, References and Spaces pass. For a parameter it fails only on a leading
+  underscore, because Python already refuses a keyword or a name that is not an identifier.
+  The pandas helpers apply it to the parameter names they take from an index today.
+- **Where.** A formula of a Space or of a Cells is made in four places, and every route
+  passes one of them (section 10.10):
+  - `ItemSpaceParent.set_formula` in `space.py`, the only place where a Space formula (a
+    `ParamFunc`) is made: `new_space(formula=)` on a Model and on a Space, the `formula` and
+    `parameters` setters, and `set_formula`.
+  - `CellsImpl.__init__` in `cells.py`: `new_cells`, `defcells`, the functions of a module,
+    and `copy`.
+  - `CellsImpl.on_set_property`: the `formula` setter and `set_formula` of a Cells.
+  - `CellsImpl.reload`: a Cells made from a module whose source has changed.
+- **Where not.** A Space or a Cells derived from a base, a copy of a Space, an ItemSpace and
+  its Cells reuse the formula object of their source, so nothing is checked when an
+  ItemSpace is created. A macro's formula is the same `Formula` class as a Cells formula,
+  and the rule does not cover macros, so the check cannot simply go where every `Formula`
+  gets its parameters (`Formula._set_signature`).
+- **What it raises.** `ValueError`, naming the parameter.
+- **Before anything is changed.** `ItemSpaceParent.set_formula` deletes the old formula
+  before it makes the new one. So a Space that had a formula is left without one when the
+  new formula is refused, and the same happens today when the new formula fails to parse
+  (section 10.10). The new formula has to be made and checked before the old one is deleted.
+- **Reading a model.** `read_model` makes formulas in the first two of those places. So a
+  model saved with such a parameter is refused when it is read: `ValueError`, and no model is
+  left behind. This is what lets the exporter go without a check, since no model in memory
+  can have such a parameter. The remedy is to rename the parameter in the model's files,
+  which are Python source.
+- **What it makes unreachable in the exporter.** Three pieces that only an underscore
+  parameter reaches: the guard for a parameter named `_mx_lock`, the check of `__slots__`
+  against the members inherited from `_mx_sys.BaseSpace`, and the mangling of a private
+  parameter name such as `__x`.
+- **Who is affected.** A model with such a parameter can no longer be made or read, so the
+  release notes list the rule as a backward incompatible change. No lifelib model has one.
+  In modelx's test suite, only three tests of the exporter fail with the check. They set
+  such a parameter on purpose to reach the three pieces above, and go with them (section
+  10.10).
+- **What it does not change.** The exporter and the code it generates, so no golden file
+  changes and modelx-cython is not touched.
+
+What follows for the cap's generated code. Everything it adds starts with `_mx_`, as the
+exporter's own names do:
+
+- **The attributes and methods added to a Space class.**
+- **The fields of the handle class.**
+- **The local variables of generated methods whose arguments are the user's parameters.** The
+  capped `__call__` takes the Space's parameters, and each forwarding method of the handle
+  takes the parameters of its Cells. Today's `__call__` already prefixes its locals
+  (`_mx_key`, `_mx_base`, `_mx_root`). Written as in section 6, a Space parameter named `K`
+  or a Cells parameter named `w` would be overwritten by the local variable of that name.
+
+No name of the prototype is taken. None occurs in the exporter or in modelx-cython, and
+modelx-cython treats every method whose name starts with `_mx_` as a system method, not as a
+Cells.
+
+What the rule does not cover. Two names of today's generated code do not start with an
+underscore and are in the same method as the user's parameters (section 10.10): the instance
+parameter `self` of every generated method, and the local variable `val` of the cache
+methods.
+
+- **`self`.** Decision 16: the instance parameter of the methods generated for a Space is
+  named `_self` (fumitoh/modelx#299). Today a parameter named `self` gives a `SyntaxError`
+  when the exported package is imported, and a local variable or a nested function's
+  parameter of that name hides the instance. With `_self` all of these work in a prototype.
+  So does a formula that reads `_self`, which is modelx's own name for the Space and fails
+  in the exported model today.
+  - It relies on decision 15. A parameter named `_self` exports correctly today and would be
+    the duplicate argument with this change alone.
+  - In the exporter the name is in the templates of `SpaceTranslator`, the strings that
+    build `self.<name>`, and two places of the formula transformer, which also has to leave
+    a `_self` written in a formula as it is. In modelx-cython it is one constant, `MX_SELF`.
+  - A formula that binds `_self` itself, by a local variable or by a nested function's
+    parameter, hides the instance as `self` does today. Decision 17: modelx refuses such a
+    formula where the formula is set, beside the check of decision 15
+    (fumitoh/modelx#300). It is an edge case, so its priority is low.
+- **`val`.** Decision 37: the local variable is named `_mx_val`. A parameter named `val`
+  gives wrong values today (fumitoh/modelx#298).
+  - With `_mx_val` in the generated module of the reproduction, the exported model is
+    right: 2, 4, 8 for `lambda val: 2 * val` asked for 1, 2, 4, where it gives 2, 2, 8
+    today.
+  - modelx-cython builds the cache methods of the compiled model from two templates of its
+    own, in `modelx_cython/transformer.py`, and they use `val` too. With only the exported
+    model fixed, the model compiled by mx2cy at `d22426f` still gives 2, 2, 8. The two
+    change together.
+  - It relies on decision 15, as `_self` does.
+
+The prefixes as a whole. Organizing the prefixes and the fixed names of exported and
+compiled models is a task of its own, fumitoh/modelx#308: the same definitions in modelx
+and in modelx-cython without either depending on the other, nothing hard-coded except
+modelx's own names, and no prefix shared by different components. Until it is decided, the
+names of this design follow today's convention, in which `_mx_` covers attributes, methods
+and local variables alike.
+
+The Tool API plan. Decision 9 of `devnotes/ToolAPIDesign.md` proposes a narrower form of
+this rule: for Space-formula parameters only, a warning in 0.34 and an error in 0.36, and no
+check while a model is read. This change merges into `main` before that plan and does not
+follow it. It is an error at once, it covers the parameters of a Cells, and it applies when a
+model is read. That document has to be brought in line when its PR 4 is written.
+
+The same holds for decision 26. For a Reference of the model whose name starts with an
+underscore the plan proposes a warning in 0.34 and an error in 0.36. The maintainer decided
+for an error at once (fumitoh/modelx#303).
+
+## 8. Companion changes
+
+Each is independent of the cap and of the others. Decision 41: the one-byte flags of 8.2
+are in the plan of section 12, as PR C1. The `del` of 8.1 and the Cells with a single
+caller of 8.2 are not, and stay proposals. Section 10.20 has the size of each.
+
+### 8.1 `del` that frees at once (for cap `None`)
+
+Making and dropping one compiled ItemSpace costs up to 28 µs today, most of it page faults.
+The garbage collector frees about 434 ItemSpaces (22 MB) at a time, the memory goes back to
+the operating system, and each new ItemSpace has to fetch all of its 52 KB again (12.3 page
+faults per ItemSpace). If `__delitem__` first breaks the ItemSpace's references to itself
+(`_space`, its own entry in `_mx_roots`), it is freed at once and its memory is reused
+straight away: 2.9 µs and no page faults. For a Space with child Spaces the same has to be
+done down the tree; not tested. The page faults were measured on Linux with glibc, which
+returns freed memory to the operating system; other platforms were not measured.
+
+### 8.2 Smaller caches per ItemSpace in modelx-cython
+
+- **No cache for a Cells with a single caller.** A Cells with exactly one call site in the
+  model, outside any loop, is evaluated at most once per cached value of its caller. Emulated
+  by setting `is_cached = False` on 9 of the 18 Cells of `t` in `BasicTerm_SC` (eight with one
+  caller, plus `duration`): the object went from 49,728 to 23,664 bytes and a run took 19% less
+  time compiled and 27% less exported, with identical results. `usage.py` already resolves call
+  sites across the model.
+- **1-byte flags.** The `_has_` arrays are C `int`. As `unsigned char` the object goes from
+  49,728 to 37,488 bytes at the same speed.
+
+With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces and larger caps.
+
+## 9. Rejected
+
+- **A `collect` operation** (`Space.collect(over=..., outputs=...)`, as first proposed in this
+  session; fumitoh/modelx#290 proposes a similar one). The maintainer rejected it: it is
+  convoluted, it complicates the modelx specification, it adds members to the Space namespace,
+  and an aggregating formula should not have `collect` in its definition. What it would have
+  gained is
+  speed in gathering values: summing five cashflow vectors per point took 79 µs with a
+  generated C loop against 101 µs with the ordinary formulas of section 3 (two different
+  prototypes, so only roughly comparable). That gap is the array built per point (section 5.6)
+  and is for mx2cy to close.
+- **Discarding all ItemSpaces when the cap is reached.** It is not faster: the clearing is one
+  ItemSpace per new point either way, and done in bulk it runs on memory that is not in the
+  CPU cache (2,309 ns per ItemSpace against 329 ns). It guarantees less: after a discard only
+  the new ItemSpace is available, so a formula using neighbouring points stops at the first
+  discard, and a chunk that does not line up with the cap is partly recomputed (4,600 points
+  computed instead of 3,000). The variant that clears each ItemSpace only when it is reused
+  holds the same ItemSpaces in memory as "discard the oldest" and merely forgets where they
+  are; it also leaves an in-between state in which `Space[key]` raises while an earlier
+  reference to the same ItemSpace still works.
+- **Remembering every discarded key.** 562 MB per 10 million keys. A bitmap would do for dense
+  integer keys (12 MB per 100 million) but not for tuples.
+- **A table that assigns key ranges to threads**, with `Space[args]` choosing the set of
+  ItemSpaces by the key instead of by the calling thread (section 5.5). A thread that asked
+  for a key in another thread's range would use that thread's ItemSpaces at the same time as
+  it does. Not prototyped.
+- **An export option naming the Spaces that can be capped**, with the code generated only for
+  them. Decision 13 has one switch for all parameterized Spaces instead. What an option
+  saves is build time, binary size and an unchanged source for the exports that never set a
+  cap, and one switch gives that without a list of names to check against the model.
+- **Refusing `del Space[args]` on a capped Space.** The scripts that delete each ItemSpace
+  after use, as lifelib's run scripts do, would stop working as soon as a cap is set.
+- **A `del` that does nothing on a capped Space.** The values and the handles would stay
+  alive, so a script that deletes in order to calculate again would get the old values.
+- **A cap that cannot be changed while the Space has ItemSpaces.** The script would discard
+  everything first, and the method that sets the cap would raise otherwise. To hold for
+  every thread, the Space has to keep a list of the per-thread records: 55 lines in the
+  prototype against 34 for decision 19 (section 10.12). The method can look at another
+  thread's record but not change it, so a thread pool that stays alive between runs would
+  have to run the discard on each of its threads, or be shut down, before the cap could
+  change. A method that looks only at the calling thread is the smallest of all, 23 lines,
+  but it lets a thread that is still alive stay above a lowered cap.
+- **A change of cap that is not applied to what a thread already holds.** It needs no code.
+  But each new ItemSpace replaces the oldest, so a thread stays above a lowered cap until
+  it discards everything, and nothing reports it.
+- **A change of cap applied at the next use, keeping the newest ItemSpaces.** It keeps
+  values that decision 19 drops, in about as much code: 32 lines in the prototype, without
+  a method that checks the value. But it has more cases. Which ItemSpaces go and which
+  handles still work depends on the order of creation, and the routine discards the oldest
+  one by one, which for an ItemSpace with child Spaces or nested ItemSpaces is a whole tree
+  each time.
+- **An ordering check that allows ascending keys only**, the first form of decision 8. A
+  recursive formula asks for nested ItemSpaces upwards or downwards depending on the order
+  of its operands, so the same model would run or raise according to how a formula happens
+  to be written (section 10.14).
+- **A direction for each parameter given by the run**, as `"-t0"` in the order tuple. It is
+  one direction for the Space, so a thread that runs the other way raises, and an inner
+  loop that changes its way cannot be declared at all. The modeller would have to find out
+  which way a formula runs. It is about five lines less than the automatic direction.
+- **Copying the References of the Space again when an ItemSpace is reused**, for now. It
+  would let a Reference be assigned after a run under a cap (section 10.15). The maintainer
+  chose to allow the assignment only before any run, which avoids the question. The step is
+  the first one recommended in fumitoh/modelx#304. It cost 43 ns per reuse.
+- **Other homes and other names for the two errors** (decision 30, section 10.16).
+  Importing them into the package's `__init__.py`: that namespace holds the names of the
+  model's macros, so a macro of the same name would take the place of a class.
+  `DeletedObjectError`, the name modelx has for a deleted ItemSpace that is still used: it
+  would be another class in another module, and a script that imports modelx's would not
+  catch it. `IndexError` or `AttributeError` as the base class of the first: Python takes
+  them for the end of a sequence and for a missing attribute, so the error would become a
+  wrong answer. `KeyError`: it prints its message in quotes.
+- **A cap of a nested Space read from the Space it was copied from**, for now (section
+  10.17). It is what a cap that changes between runs needs (fumitoh/modelx#307). With the
+  cap changed only
+  before any calculation (decision 31), the copy made when the outer ItemSpace is created
+  is enough (decision 32).
+- **`del` that keeps the object of a nested ItemSpace whose Space has no cap** (decision
+  36, section 10.19). Under an outer cap it would save the creation of an object for each
+  nested ItemSpace that a script deletes: 1,600 against 1 or 8 in the test. It needs more
+  code than today's line, no script of lifelib deletes a nested ItemSpace, and with no cap
+  anywhere it gives a wrong value to a reference that the script kept.
+- **Discarding the least recently used ItemSpace** in place of the oldest created (decision
+  38). It is not needed. It would move an ItemSpace to the end of the order at every request
+  for one that is held, where the oldest-created rule does nothing there. It was not
+  measured.
+- **A generic handle** that looks Cells up by name: 0.38 µs per call against 0.02 µs.
+- **Cython's fast instantiation techniques** for allocating ItemSpaces. A direct `__new__`
+  call skips `__init__` and saves about 0.3 µs of 28. `@cython.freelist` cannot be applied to a
+  Space class at all, because Cython supports it only on classes without a base class (its
+  warning is "freelists cannot be used on subtypes, only the base class can manage them"); it
+  is switched off on free-threaded builds in Cython 3.3.2; and on an object of 52 KB it saves
+  nothing, because a reused object is zeroed in full again (1,184 ns against 1,191 ns on a
+  class without a base). Reuse makes both irrelevant.
+
+## 10. Measurements
+
+All on lifelib `BasicTerm_SC` with its 10,000 model points unless stated, compiled with mx2cy,
+one thread. The session's machine was replaced several times, so compare figures within a
+table, not across tables. Run-to-run variation was a few percent; "best of n" and "median of
+n" are over repeated runs.
+
+### 10.1 Individual objects against cap 1
+
+Aggregates written as ordinary Cells. Best of 5.
+
+| Aggregate | Individual objects | Cap 1 |
+| --- | --- | --- |
+| `total_pv()`, summing `Projection[i].pv_net_cf()` | 100 µs per point, +502 MB | 69 µs per point, +0.0 MB |
+| `total_cf()`, summing `Projection[i].cashflows()` | 139 µs per point, +595 MB | 101 µs per point, +0.1 MB |
+
+Both columns are the same compiled package with a run-time setting. With the setting off, the
+patched package ran at 104 µs against 100 µs unpatched, within noise.
+
+The same on a later, slower machine, with the generated handle. Best of 9.
+
+| Aggregate | Individual objects | Cap 1, no handle | Cap 1, handle |
+| --- | ---: | ---: | ---: |
+| `total_pv()` | 135 µs | 84 µs | 83 µs |
+| `total_cf()` | 188 µs | 119 µs | 117 µs |
+
+### 10.2 End to end
+
+Cap 1, handle, ordering check, `total_cf()`, memory-mapped `.npy` columns holding 1,000,000
+model points (the 10,000 lifelib points repeated). The input is the subject of the companion
+note; the file cache in the table below is the part of the columns that was read.
+
+| | |
+| --- | --- |
+| Time | 92.3 s, 92.3 µs per point, one thread |
+| ItemSpaces held | 1 |
+| Process memory | 143 MB; growth during the run +0.0 MB of its own, +22.9 MB of file cache |
+| Total | equal to the unmodified compiled model's to 3e-14 |
+
+### 10.3 The handle
+
+Nanoseconds per operation, and the extra over no handle.
+
+| Operation | No handle | Generic handle | Generated handle |
+| --- | ---: | ---: | ---: |
+| `Projection[i]`, a new point | 415 | +140 | +64 |
+| `Projection[i]`, the same point again | 86 | +149 | +2 |
+| One Cells call from outside, `p.pv_net_cf()` | 37 | +378 | +24 |
+| `p.net_cf(t)` | 41 | +410 | +27 |
+
+- In an aggregate with one call per point the generated handle costs about 0.1 µs per point.
+  End to end the difference was not measurable (10.1).
+- A script making 120 calls per point from Python pays about 3 µs per point with the generated
+  handle and about 49 µs with the generic one.
+- The handle object is 56 bytes; the ItemSpace is 52,680 bytes.
+- All four misuse cases of section 5.4 raise with either handle.
+
+**Build time and size, generated against generic.** Measured on 12 December on the build of
+section 10.18 (lifelib `BasicTerm_SC` with the `Summary` Space of the tests; 40 Cells in
+`Projection`), with CPython 3.13, Cython 3.3.2 and `-O3`: a clean build each time, median of
+three rounds. The generic handle of these builds is two extension classes, 33 lines: the
+handle, whose `__getattr__` checks the generation, and a call wrapper that marks the
+ItemSpace as in use.
+
+| Build | Source of the classes module | Generated C | Binary | Cython | C compiler | Build |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Today's code | 1,245 lines | 2,749 KB | 3,399 KB | 2.0 s | 18.7 s | 20.7 s |
+| Cap code, generic handle | 1,513 lines | 3,306 KB | 4,095 KB | 2.2 s | 22.5 s | 24.6 s |
+| Cap code, generated handle | 1,932 lines | 3,806 KB | 4,720 KB | 2.2 s | 24.6 s | 26.9 s |
+
+- The generated handle takes 419 lines of source, 500 KB of generated C, 625 KB of binary
+  and 2.3 s of the build more than the generic one: about 0.06 s of build per Cells, all
+  of it in the C compiler. Of the 6.2 s that the cap code adds to the build, it is 2.3 s.
+- A call from outside through this generic handle costs 256 ns more than without a handle
+  for `p.pv_net_cf()` and 267 ns more for `p.net_cf(3)`; through the generated one, 23 and
+  22 ns more. The 378 and 410 ns of the table above are from an earlier form of the generic
+  handle.
+- Both builds give the same values and raise `ItemDiscardedError` for a stale handle.
+- The build times differ from those of section 10.9 (24.1 s and 30.3 s), which were taken
+  on another day on an earlier form of the code.
+
+### 10.4 Threads, cap 1
+
+Free-threaded CPython 3.14, one ItemSpace per thread, `chunk_cf(k)` computed by the threads
+and `total_cf_chunked()` afterwards. Points per second, median of 12 runs.
+
+| Threads | No handle | Generic handle | Generated handle |
+| ---: | ---: | ---: | ---: |
+| 1 | 6,854 | 6,934 | 7,016 |
+| 2 | 11,909 | 12,026 | 12,122 |
+| 4 | 20,055 | 19,367 | 19,252 |
+
+The columns differ by less than the run-to-run variation (single runs ranged from about 4,000
+to 7,300 on one thread). Totals were identical in all 108 runs. Memory grew by at most 2.4 MB.
+
+### 10.5 The cap and the discarding approach
+
+One pass, each point asked for once. Microseconds per point, best of 21 rounds, one CPU.
+
+| Cap | Discard oldest | Discard all, clear each on reuse | Discard all, clear all at once | Memory held |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 69.4 | 69.0 | 68.6 | 0.1 MB |
+| 10 | 69.3 | 70.5 | 69.7 | 0.5 MB |
+| 100 | 77.0 | 77.0 | 75.8 | 5 MB |
+| 1,000 | 82.4 | 82.3 | 85.8 | 50 MB |
+| never full (10,000 held) | 83.8 | | | 502 MB |
+
+The machine had 2 MB of L2 cache per core: 10 ItemSpaces (0.5 MB) fit in it, 100 (5 MB) do not.
+
+Clearing one ItemSpace took 329 ns when it was the one in use and 2,309 ns each when 1,000
+were cleared one after another.
+
+Patterns, 3,000 points, cap 1,000 unless stated:
+
+| Pattern | Discard oldest | Discard all |
+| --- | --- | --- |
+| Formula using three neighbouring points, ordering check on | runs | stops at the first discard |
+| The same, ordering check off | 3,000 points computed | 3,003 computed |
+| Aggregate per `t` inside chunks of 600 | 3,000 computed | 4,600 computed |
+| A reference kept from the previous point | works | error at the discard, when cleared at once |
+| Aggregate per `t`, cap 1, chunks of 500 | 180,000 computed, 11.5 s | the same |
+| Aggregate per `t`, cap 500, chunks of 500 | 3,000 computed, 0.3 s | the same |
+
+Fifteen combinations of cap and approach returned the same results as the unlimited model.
+
+With 4 threads on free-threaded 3.14, discarding the oldest, median of 9 runs:
+
+| Cap | Points per second | Memory held |
+| ---: | ---: | ---: |
+| 1 | 17,953 | 2.4 MB |
+| 100 | 16,499 | 26 MB |
+| 1,000 | 14,936 | 245 MB |
+
+### 10.6 Asking again
+
+Cap 3; points 1, 2 and 3 held, then 4 asked for.
+
+| | Discard oldest | Discard all, clear all at once | Discard all, clear each on reuse |
+| --- | --- | --- | --- |
+| Held afterwards | 2, 3, 4 | 4 | 4 |
+| Ask for 1 again, ordering check on | error | error | error |
+| Ask for 1 again, ordering check off | calculated again | calculated again | calculated again |
+| Ask for 3 again | returned | error | error |
+| A reference to 3 kept from before | works | error | works until its memory is reused |
+
+The check is per thread. Cap 3, two threads, the oldest discarded; the order across the
+threads was 2, 1, 3, 5, 4, 6. The same on CPython 3.13 and on free-threaded 3.14.
+
+| Step | Outcome |
+| --- | --- |
+| Thread 2 asks for 2; thread 1 for 1, 3, 5; thread 2 for 4, 6 | no error; thread 1 holds 1, 3, 5 and thread 2 holds 2, 4, 6 |
+| Thread 1 asks for 1 again, thread 2 for 2 again | each gets the handle it got before; nothing is calculated |
+| Thread 1 asks for 2, thread 2 asks for 1 | error in both |
+| Thread 1 asks for 7, then for 1 again | 7 is created and 1 discarded; asking for 1 raises |
+| A third thread, which has asked for nothing yet, asks for 1 | a new ItemSpace of its own, calculated again |
+
+### 10.7 Making and dropping one ItemSpace
+
+Each variant in its own process.
+
+| Variant | Time | Page faults per ItemSpace |
+| --- | ---: | ---: |
+| Today: ordinary call, `del` | 28.0 µs | 12.3 |
+| Direct `__new__` | 27.1 µs | 12.3 |
+| `@cython.freelist(1024)` (nothing generated) | 23.8 µs | 12.4 |
+| Today's call; `del` breaks the self-references first | 2.9 µs | 0.0 |
+| Reuse: clear and rebind (cap 1) | 0.6 µs | 0.0 |
+
+The first figure varied from 11 to 28 µs depending on what else the process had allocated, and
+the third row differs from it only by that variation. With `MALLOC_TRIM_THRESHOLD_` set high,
+so that freed memory is not returned to the operating system, today's code took 4.4 µs with no
+page faults, which confirms the cause.
+
+### 10.8 Child Spaces and nested ItemSpaces
+
+Logic only: the pure-Python export, patched at run time with general code. It checks
+correctness, not speed.
+
+Test model (`Proj[i]` with a child Space and a nested `Inner[t0, shock]` that has a child Space
+of its own), 200 points: seven combinations of outer and nested cap gave no wrong value. As
+exported it held 200 outer and 1,600 nested ItemSpaces; with outer cap 1 and nested cap 8 it
+held 1 and 8. Leaving out any one of the four steps of sections 5.9 and 5.10 gave 199 wrong
+values out of 200.
+
+Which steps each kind of tree needs: four small models, 60 points each, outer cap 1 and nested
+cap 8, with one step left out at a time. The figures are wrong values out of 60. With all four
+steps every model gave no wrong value.
+
+| Tree below `Proj[i]` | Without step 1 | Without step 2 | Without step 3 | Without step 4 |
+| --- | ---: | ---: | ---: | ---: |
+| A child Space only | 51 | 51 | 0 | 0 |
+| A nested parameterized Space only | 0 | 0 | 59 | 59 |
+| A nested ItemSpace that has a child Space | 59 | 59 | 59 | 59 |
+| Nested, and the Cells of the parameterized child Space itself are called | 59 | 59 | 59 | 59 |
+
+lifelib `TradLife_A_EX1` (`Projection[idx, scen_id].InnerProj[t0, risk, shock]`),
+`risk_margin(0)`, 12 points. Every result was identical to the unmodified export.
+
+| | Outer held | Nested held | Memory growth |
+| --- | ---: | ---: | ---: |
+| As exported | 12 | 1,920 | +75 MB |
+| Outer cap 1, nested cap 8 | 1 | 8 | +0.0 MB |
+| Outer cap 1, nested cap 1 | 1 | 1 | +0.0 MB |
+| Outer cap 4, nested cap 2 | 4 | 8 | +0.0 MB |
+| Outer cap 1, nested without a cap, objects dropped at each outer point | 1 | 160 | +31 MB |
+| Outer cap 1, nested without a cap, objects kept and reused | 1 | 160 | +1.8 MB |
+
+In the last two rows, dropping created 1,921 nested ItemSpace objects over the 12 points, 160
+for each point; keeping created 161, all for the first point.
+
+With an outer cap of 3 and no nested cap, objects kept and reused:
+
+| Model point | Outer ItemSpace | Nested objects created | Outer ItemSpaces held | Nested objects in memory |
+| ---: | --- | ---: | --- | ---: |
+| 0 | new | 160 | 0 | 160 |
+| 1 | new | 160 | 0, 1 | 320 |
+| 2 | new | 160 | 0, 1, 2 | 480 |
+| 3 | the one made for point 0, reused | 0 | 1, 2, 3 | 480 |
+| 4 | the one made for point 1, reused | 0 | 2, 3, 4 | 480 |
+| 5 | the one made for point 2, reused | 0 | 3, 4, 5 | 480 |
+
+After point 1, `Projection[0]` and its 160 nested ItemSpaces were still held, and asking for
+them again created nothing.
+
+References from the nested Space to its enclosing Space (fumitoh/modelx#297): a test model
+whose `Inner` reaches `Proj`, its child Space and one of its Cells through References. In the
+exported model the three References of a nested ItemSpace point into its own outer ItemSpace.
+With outer caps of 1 and 3 and nested caps of 1, 8 and none, all 60 values equalled those of
+the unmodified export. modelx gave the same value for every `i`, which is the bug.
+
+`risk_life(0)`, 100 points: 100 outer and 1,000 nested ItemSpaces as exported (+64.5 MB); 1
+and 8 with outer cap 1 and nested cap 8 (+0.9 MB); identical results.
+
+These runs had no ordering check. `InnerProj` asks for 10 ItemSpaces per `t0`, so a nested cap
+below 10 recomputes. The ordering check with several parameters (section 5.3), on
+`risk_margin(0)` with outer cap 1 and 4 points:
+
+| Nested cap | Order of `InnerProj[t0, risk, shock]` | Outcome | Nested ItemSpaces calculated per point |
+| ---: | --- | --- | ---: |
+| none | no check | reference | 160 |
+| 10 | all parameters, as declared | ran, identical results | 160 |
+| 8 | all parameters, as declared | error at `InnerProj[0, 0, 0]`, after `[0, 6, 0]` | |
+| 1 | all parameters, as declared | error at `InnerProj[0, 0, 0]`, after `[0, 1, 0]` | |
+| 10 | `t0` only | ran, identical results | 160 |
+| 8 | `t0` only | error at `InnerProj[0, 0, 0]` | |
+| 8 | no check | ran, identical results | 176 |
+| 1 | no check | ran, identical results | 256 |
+
+`Inner[t0, shock]` of the test model with cap 2:
+
+| Driven with | Order | Outcome |
+| --- | --- | --- |
+| `t0` as the outer loop | as declared, `(t0, shock)` | ran |
+| `shock` as the outer loop | as declared | error at `Inner[0, 1]`, after `[3, 0]` |
+| `shock` as the outer loop | `("shock", "t0")` | ran |
+| `shock` as the outer loop | `("shock",)` | ran |
+| `t0` backwards | as declared | error |
+| arguments of mixed types | as declared | `TypeError` naming the Space and the arguments |
+
+### 10.9 With the cap code and no cap set
+
+The mx2cy output of the model as it is today against the same model with the cap code and the
+generated handle, every cap left at `None`. Best and median of 15 rounds, one CPU.
+
+| | Today | Cap code, cap `None` |
+| --- | ---: | ---: |
+| Per point: create, `pv_net_cf()`, `del` | 71.7 / 90.4 µs | 78.7 / 90.1 µs |
+| `Projection[i]` for one already held | 60.8 / 69.1 ns | 61.7 / 71.3 ns |
+| `p.pv_net_cf()`, value cached | 29.7 / 30.5 ns | 29.7 / 30.9 ns |
+| Type of `Projection[i]` | the Space class | the Space class |
+| Size of an ItemSpace | 52,632 bytes | 52,688 bytes |
+
+The values were equal. The differences in time are within the run-to-run variation.
+
+What it costs to build:
+
+| | Today | With the cap code |
+| --- | ---: | ---: |
+| mx2cy build | 25.0 s | 30.2 s |
+| Generated C | 2,752 KB | 3,692 KB |
+| Binary | 3,400 KB | 4,584 KB |
+| Source of the classes module | 1,597 lines | 2,260 lines |
+| Import of the compiled package | 377 ms | 363 ms |
+
+The same for the code of section 6, which has decisions 18 to 22. The build is the compile
+step alone, from clean, best of 3:
+
+| | Today | With the cap code | More |
+| --- | ---: | ---: | ---: |
+| Source of the classes module, lines that are not blank | 1,257 | 1,942 | 54% |
+| Generated C | 2,749 KB | 3,815 KB | 39% |
+| Binary, as built | 3,399 KB | 4,690 KB | 38% |
+| Binary, stripped | 519 KB | 684 KB | 32% |
+| Build | 24.1 s | 30.3 s | 26% |
+
+Where the 685 added lines of source are:
+
+| Part | Lines | What it grows with |
+| --- | ---: | --- |
+| The handle class | 452 | The Cells: 42 methods of about 11 lines, one per Cells and two fixed |
+| Clearing | 49 | The Cells: about one line each |
+| `__call__`, `__delitem__`, the method that sets the cap, discarding, the record, the errors | 184 | The parameterized Spaces |
+
+So for each Space at or below a parameterized Space the cap code is about 12 lines per
+Cells, and about 180 lines more for each parameterized Space. This is what the option of
+decision 13 leaves out.
+
+The pure-Python export was not built with the cap code. Its classes module for the stock
+`BasicTerm_SC` has 967 lines that are not blank. The same three parts would add roughly 650
+to 700, about two thirds more. This is an estimate, not a measurement.
+
+### 10.10 Names
+
+Which of a model's own names can start with `_mx_`. Tried with `_mx_order` on modelx `main`
+and its export.
+
+| Name of | Result |
+| --- | --- |
+| A Cells | Never. `new_cells("_mx_order", ...)` and `defcells` on a function of that name succeed, but the Cells is named after the formula or `Cells1`. `rename` raises `ValueError`. |
+| A Reference in a Space, by attribute assignment or `set_ref` | Refused, `ValueError`. |
+| A Reference in a Space, by `new_space(refs=)` | Accepted. Lost when the model is written and read back; `AttributeError` in the exported model where a formula reads it. |
+| A Reference that a Space formula returns | Accepted. `AttributeError` in the exported model where a formula reads it. |
+| A Reference of the model | Accepted: modelx does not check this name. The exporter leaves out every Reference whose name starts with an underscore, so it never becomes an attribute. A formula that reads it gets `AttributeError` in the exported model today, or the generated attribute of that name if there is one. |
+| A Space, by `new_space` or `rename` | Refused, `ValueError`. |
+| A macro | Refused, `ValueError`. |
+| **A Space parameter** | **Accepted**, in the formula or by `space.parameters = (...)`. Exported as an attribute of that name on every Space of the ItemSpace's tree. |
+| **A Cells parameter** | **Accepted.** A local variable of the generated methods. |
+
+None of the accepted names gave a warning. Decision 15 refuses the last two. Decision 26
+refuses a Reference of the model (fumitoh/modelx#303). There, `m._rate = 0.05` is lost when
+the model is written and read back, because every version of the writer skips such names,
+and a formula that reads `_mx_cells` returns the dictionary of the generated Space in the
+exported model where modelx returns the Reference. With a prototype of the check in
+`ModelImpl.set_attr`, the test suite of modelx gives the 2 failures it gives without it, and
+16 tests of `modelx/tests/core/base/test_extattrs.py` stop in fixtures that set such a
+Reference on purpose.
+
+The two routes of the table that neither decision covers are left as they are. The
+maintainer's reason is that the exported model does not support such a Reference:
+
+| A Reference made by | Its name | modelx | The exported model |
+| --- | --- | --- | --- |
+| `new_space(refs=)` | `k` | 30 | 30 |
+| `new_space(refs=)` | `_k` | 30 | `AttributeError`: the exporter leaves it out |
+| A Space formula that returns it | `fr` | 201 | `AttributeError`: not supported under any name |
+| A Space formula that returns it | `_fr` | 201 | `AttributeError` |
+
+No issue was filed for the conflict between parameter names and generated names in
+fumitoh/modelx before the session. The nearest records were fumitoh/modelx#271, case 2 (a
+nested `def` whose own parameter is named `self`), and the 0.33.0 release note on a Space
+parameter named after a member of `_mx_sys.BaseSpace`. The issues of modelx-cython could not
+be read from the session. The `val` fault at the end of this section is now
+fumitoh/modelx#298, and the rule of decision 15 is fumitoh/modelx#302.
+
+What today's export does when a Space parameter has a name that the generated class uses too.
+The model: a parameterized Space with a child Space and a nested parameterized Space, each
+with one Cells that reads the parameter. "Right values" means only that these three Cells
+returned them.
+
+| Parameter named | Default export | `use_slots=False` |
+| --- | --- | --- |
+| `_mx_itemspaces`, `_mx_roots`, `_mx_spaces` (attributes) | Exports. Raises at run time. | The same |
+| `_mx_base`, `_mx_root`, `_mx_s`, `_mx_b` (local variables of `__call__`) | Exports. The parameter holds a Space object, not the argument. | The same |
+| `_mx_space` (argument of `_mx_assign_params`) | Exports. `SyntaxError` at import. | The same |
+| `_mx_walk`, `_mx_copy_params`, `_mx_assign_params` (methods) | Refused at export by the `__slots__` check | Exports. Raises at run time. |
+| `_mx_copy_refs`, `_mx_assign_refs` (methods) | Refused at export by the `__slots__` check | Exports. Right values. |
+| `_mx_cells`, `_mx_is_cells_set`, `_mx_key`, and `_mx_lock` in a Space that is not locked | Exports. Right values. | The same |
+| `_mx_order`, `_mx_max_cache` (not used today) | Exports. Right values. | The same |
+
+Of the 17 names tried that today's generated class uses, the default export refuses 5, and 8
+break after a successful export. So the prefix is not reserved against parameters today.
+
+Who has a parameter that starts with an underscore. A scan of the model files, not a run:
+
+| Models | Space-formula parameters | Parameters of other top-level functions, nearly all Cells | Starting with an underscore | Named `self` or `val` |
+| --- | ---: | ---: | ---: | ---: |
+| lifelib 0.17.5, 97 model folders | 144 | 7,900 | 0 | 0 |
+| The sample models in `modelx/tests`, 20 model folders | 29 | 180 | 0 | 0 |
+
+Where modelx makes a formula of a Space or of a Cells. Each route was run with an underscore
+parameter, and the functions it passed on the way to `Formula._set_signature`, where every
+formula gets its parameters, were recorded.
+
+| Route | Where the formula is made |
+| --- | --- |
+| `new_space(formula=)` on a Model and on a Space, `UserSpace.formula =`, `UserSpace.set_formula`, `UserSpace.parameters =` | `ItemSpaceParent.set_formula`, `space.py` |
+| `new_cells`, `defcells`, the functions of a module, `Cells.copy` | `CellsImpl.__init__`, `cells.py` |
+| `Cells.formula =`, `Cells.set_formula` | `CellsImpl.on_set_property`, `cells.py` |
+| `reload` of a Space made from a module whose source has changed | `CellsImpl.reload`, `cells.py` |
+| `read_model` | The first two |
+| A copy of a Space, a Space or a Cells derived from a base, the creation of an ItemSpace | Nowhere. The formula object is reused. |
+| `Cells.rename` | The formula is made again from the old one, with the same parameters |
+
+A prototype of the check of decision 15 at those four places, with macros left out. It was
+loaded from outside; modelx was not changed.
+
+| Tried | Result |
+| --- | --- |
+| Each route of the first four rows, and a keyword-only, `*args` or `**kwargs` name | `ValueError`. No Space or Cells is created, and a Cells keeps the formula it had. |
+| A Space that had a formula, given a new one that is refused | Left with no formula. Without the check, the same happens when the new formula fails to parse. |
+| A macro with such a parameter; a nested lambda and a loop variable inside a formula | Accepted. They are not parameters of a Space or of a Cells. |
+| `read_model` of a model saved with such parameters | `ValueError`. No model is left behind. |
+| The test suite of modelx, 1,873 tests run | The 2 tests that fail without the check fail (one needs QuantLib, which was not installed), and 5 more: `test_parameter_named_after_the_lock_is_rejected` (2 cases), `test_parameter_clashing_with_inherited_member_is_rejected` (2 cases) and `test_private_parameter_name_is_mangled`. All 5 are in `modelx/tests/export` and set such a parameter on purpose, through `space.parameters`. |
+
+Which generated names do not start with an underscore. In every generated method that takes
+the user's parameters (the cache methods, `__call__`, `_mx_assign_params`), the names that
+the method binds itself were listed. The only ones without an underscore are `self` and
+`val`. That holds for the default export, the export with `locked_spaces`, the export with
+`use_slots=False`, and the source that mx2cy compiles for `BasicTerm_SC`, in whose 47 formula
+methods mx2cy binds no name of its own either.
+
+The instance parameter named `_self` (decision 16). A prototype in a copy of the package,
+compared with today's export. fumitoh/modelx#299 has the full table.
+
+| Tried | Today | With `_self` |
+| --- | --- | --- |
+| A parameter named `self`, of a Cells or of a Space | `SyntaxError` at import | Right values |
+| A local variable or a nested function's parameter named `self` (fumitoh/modelx#271, case 2) | `AttributeError` | Right values |
+| A Reference or a Cells named `self` | Right values | Right values |
+| A formula that reads `_self` | `AttributeError` | Right values |
+| A local variable or a nested lambda's parameter named `_self` | Right values | `AttributeError` |
+| A parameter named `_self`, which decision 15 refuses | Right values | `SyntaxError` at import |
+| The export tests, 134 collected | 1 fails (it needs QuantLib) | The same 1, and 23 that compare generated text. Every test that compares values passes. |
+| `BasicTerm_SC` compiled, with `MX_SELF` of modelx-cython set to `_self`: `pv_net_cf` of 500 model points | | Bit-identical to today's compiled package |
+
+No formula of lifelib 0.17.5 (12,218 in 97 model folders) or of the sample models in
+`modelx/tests` (237) uses `self` or `_self` in any way.
+
+A formula that binds `_self` (decision 17). fumitoh/modelx#300 has the list of forms.
+
+| Tried | Result |
+| --- | --- |
+| 18 ways of binding `_self` in a formula, exported today | All return modelx's value |
+| The same 18, exported with the prototype of decision 16 | 17 fail: 15 with `AttributeError`, `del _self` with `UnboundLocalError`, and `global _self` with a `SyntaxError` when the package is imported. `(_self := ...)` as the argument of a Cells call still works. |
+| A formula that rebinds `_self` to another Space with a Cells of the same name, with the prototype of decision 16 | 300 where modelx returns 30, with no error |
+| `_space` or `_model` bound as a local variable | Right values today and with the prototype of decision 16 |
+| A detector on the source of the formula, with `symtable` and with `ast`, on the 18 forms and on 7 uses that are not bindings | Both right on all 25, on Python 3.13 and 3.14 |
+| The detectors over the 12,218 formulas of lifelib | `symtable` 0.42 s in total, 35 microseconds per formula. `ast` 0.94 s, 77 microseconds per formula. |
+| A prototype of the check, loaded from outside | Refuses a new Cells, a new formula for a Cells, a Space formula and `read_model` of a saved model. Accepts a formula that reads `_self` and a macro that binds it. |
+| The test suite of modelx with that prototype | The same result as without it: 1,871 pass, and the same 2 fail |
+
+A mistyped setting, `Space._mx_max_cahce = 1000`: `AttributeError` in the default export,
+accepted silently with `use_slots=False`.
+
+Found on the way, in today's exporter and outside this design: the generated cache methods
+use a local variable named `val`. A Cells with a parameter of that name stores each value
+under the wrong key. For `lambda val: 2 * val` asked for 1, 2, 4, modelx returns 2, 4, 8 and
+both the exported and the compiled model return 2, 2, 8. Filed as fumitoh/modelx#298.
+
+### 10.11 `del Space[args]` on a capped Space
+
+How `del` is used today:
+
+- modelx 0.26.0 added `del Space[args]` to the exported model, "for freeing up the memory
+  space used for the ItemSpace" (its release notes).
+- lifelib 0.17.5 has 26 statements that delete an ItemSpace of `Projection`: 12 in the run
+  scripts `uslib/products/*/run_sec.py`, whose `release()` drops each point's ItemSpace once
+  it has been read, and 14 in `uslib/tests`. All are of the form "ask for the ItemSpace, use
+  it, `del` it".
+- With cap `None` on the compiled prototype: `del` of an ItemSpace that is not there raises
+  `KeyError`, and asking again after a `del` creates and calculates it again.
+
+What the earlier prototype, with the ring, does with it. It still has today's method,
+`del self._mx_itemspaces[item]`. A capped Space keeps nothing there, so `del Projection[1]`
+raises `KeyError` for an ItemSpace that the thread holds.
+
+A prototype of decision 18 (section 5.11), on the compiled `BasicTerm_SC`. The record of a
+thread keeps the ItemSpaces it holds in creation order, as a list linked through them, and the
+objects that hold no ItemSpace in a free list.
+
+| Tried | Result |
+| --- | --- |
+| Cap 3: ask for 1, 2, 3, then `del` 2, then ask for 4, 5 and 6 | Held: `[1, 3]`, then `[1, 3, 4]`, `[3, 4, 5]`, `[4, 5, 6]`. 3 objects throughout. The values equal the uncapped ones. |
+| A handle kept from before the `del` | `ItemDiscardedError` |
+| Asking again for the deleted ItemSpace | `ItemDiscardedError` with the ordering check on. With it off, calculated again, right value. |
+| `del` of a key the thread does not hold, and of one the cap has discarded | `KeyError` for both |
+| `del` of an ItemSpace marked as in use | `ItemInUseError` |
+| Another thread deletes a key that the first thread holds | `KeyError`. It then creates and deletes its own, and the first thread's ItemSpace is untouched. |
+| "Ask, use, `del`" for 40 points under a cap of 1000, in a thread of its own | 1 object allocated |
+| 30,000 random steps of asking, `del` and discarding everything, with caps from 1 to 40, the ordering check on and off | After every step the keys held, their order, the number of objects, the values and the handles agree with a plain specification of "the `K` most recently created that still exist". |
+
+Time per point, in µs, best and median of 21 rounds on one CPU. The medians are far from the
+best times here, so only differences of more than about 10 µs mean anything.
+
+| | Best | Median |
+| --- | ---: | ---: |
+| Cap `None`, `del` after each point (today) | 65.4 | 98.3 |
+| Cap 1, no `del` | 55.3 | 84.3 |
+| Cap 1, `del` after each point | 56.8 | 85.0 |
+| Cap 1000, no `del` | 72.9 | 96.9 |
+| Cap 1000, `del` after each point | 59.9 | 88.1 |
+| Cap 1, no `del`, with the earlier ring in place of the linked list | 58.6 | 85.8 |
+| Cap 1000, no `del`, with the ring | 82.4 | 102.2 |
+
+So `del` under a cap costs nothing that can be measured, the linked list is no slower than the
+ring, and with `del` after each point a cap of 1000 runs like a cap of 1, because the freed
+object is reused at once.
+
+What the prototype showed about the earlier sketch of section 6, which is corrected there now:
+
+- **The ring is not enough.** A `del` takes an ItemSpace out of the middle of the creation
+  order. With the ring, the object that is reused for a newer ItemSpace keeps its old place
+  and is discarded too early: a simulation of the ring with a free list, for the first row
+  of the table above, ends with `[3, 5, 6]` held in place of `[4, 5, 6]`. The order needs
+  removal from the middle, which the linked list gives.
+- **The ordering check needs "not above", not "below".** The earlier sketch tested
+  `idx < st.high`. After `del` of the highest key, that key is not held and equals the
+  highest, and that test would let it be created again. Section 5.1 already said "not above".
+- **The cap has to be tested first.** The first build took a free object before it compared
+  the number held with the cap. After the cap was lowered from 3 to 2 during a run, a thread
+  then held 3. With the test "held is not below the cap, so the oldest goes" first, it holds
+  2. Lowering the cap below the number already held is not handled.
+
+### 10.12 Changing the cap during a run
+
+Prototypes of the designs that were considered for a change of cap, each added to the one
+of section 10.11. Decision 19 took "changing the cap discards every ItemSpace of the Space";
+section 9 has the others.
+
+"Applied at the next use": the record of a thread has one more field, the cap it last applied.
+
+| Tried | Result |
+| --- | --- |
+| Cap 5 with 1 to 5 held, then cap 2 | Nothing changes until the thread's next request. Then 4 and 5 are held, in 2 objects, with nothing calculated again. Asking for 3 raises `Projection[3] is discarded`, and so does a handle taken for 3 before. A handle taken for 5 before still works. |
+| The 3 objects that were dropped | Alive while the script keeps the handles it took for them, freed once it drops those. |
+| Cap 5, everything discarded (5 free objects), then cap 1 | After the next request: 1 object, none free |
+| Cap 1 raised to 4, then 2 to 6 asked for | 3, 4, 5, 6 held, in 4 objects |
+| Cap set to `None`, an ItemSpace created, cap 4 again | Under `None` it is created as today. The thread's set is untouched and is found again under cap 4, with nothing calculated again. Under `None` again, the ItemSpace created before is still there. |
+| A second thread holds 4; the first thread sets the cap to 2 | The second thread still holds 4 until its own next request, and 2 after it |
+| The cap is lowered while the oldest ItemSpace is marked as in use | The next request raises `ItemInUseError` and discards nothing. The request after the ItemSpace is free applies the cap. |
+| `del` of an ItemSpace that the lowered cap discards | `KeyError`: the cap is applied first |
+| 30,000 random steps of asking, `del`, discarding everything and changing the cap between 1 and 8 (raised 2,045 times, lowered 2,085 times) | After every request the keys held, their order and the number of objects agree with a specification in which a thread applies a changed cap at its next request. No more is held, and no more objects exist, than the cap. |
+
+The cost of the comparison, best and median of 21 rounds on one CPU:
+
+| | Without it | With it |
+| --- | ---: | ---: |
+| `Projection[i]` for one that is held, ns | 66.1 / 70.1 | 66.5 / 70.0 |
+| Cap 1, µs per point | 56.0 / 58.0 | 55.5 / 58.3 |
+| Cap 1000, µs per point | 73.0 / 76.2 | 74.0 / 75.2 |
+
+"Not applied to what a thread already holds": the `__call__` of section 10.11 as it is, and one
+line in the discard-everything action that drops the objects beyond the cap.
+
+| Tried | Result |
+| --- | --- |
+| Cap 5 with 1 to 5 held, then cap 2, then 6, 7 and 8 asked for | 4, 5, 6, 7, 8 held, in 5 objects: each new ItemSpace replaces the oldest |
+| Then everything discarded, and 9, 10 and 11 asked for | 10 and 11 held. 5 objects without the line, 2 with it. |
+| Cap 2 raised to 4, then 12, 13 and 14 asked for | 11, 12, 13, 14 held |
+| Cap set to `None`, an ItemSpace created, cap 4 again, `None` again | As in the table above: the thread's set and the dictionary each keep what they have |
+| 30,000 random steps of asking, `del`, discarding everything and changing the cap between 1 and 8 | After every step the keys held, their order and the number of objects agree with a specification of this design. Every value is right. A thread never has more objects than the highest cap since it last discarded everything. It held more than the cap of the moment at 10 to 14 percent of the steps, by up to 7. |
+
+"Changing the cap discards every ItemSpace of the Space": the cap is set by a method,
+`_mx_set_max_cache(cap)` in the prototype. The Space counts the changes, and the record of a
+thread remembers the count it has seen.
+
+| Tried | Result |
+| --- | --- |
+| Cap 5 with 1 to 5 held, then the cap set to 2 | Nothing held at once, 2 objects kept. Then 1, 2 and 3 can be asked for again with the ordering check on, and 2 and 3 are held. |
+| Cap 2 raised to 4 | Nothing held at once |
+| The cap set to the value it has | Nothing happens |
+| The cap set to `None` | Nothing held, no objects kept |
+| An ItemSpace created without a cap, then a cap set and removed again | The ItemSpace is gone; asked for again, it is created and calculated again |
+| `0`, `-1`, `2.5`, `"3"` and `True` as the cap | `ValueError` for each |
+| A second thread holds 4; the first thread sets the cap to 2 | The second thread still holds 4 until its own next request. That request discards them and holds 1, in at most 2 objects. |
+| A second thread holds 4; the first thread sets the cap to `None` | The second thread's 4 ItemSpaces stay in its record, unused, while there is no cap: its requests then go to the dictionary of the Space and make no comparison. They are discarded at its first request after a cap is set again, or when the thread ends. |
+| The cap set, or everything discarded, while an ItemSpace is marked as in use | `ItemInUseError`, and nothing is changed |
+| Handles taken before the change, in the first build | They kept working until their object was reused, and those whose object was dropped kept working for good. They never returned a wrong value. |
+| The same, once discarding makes the handles stale | `ItemDiscardedError` for all of them at once |
+| 30,000 random steps of asking, `del`, discarding everything and setting the cap between 1 and 8 (changed about 4,300 times) | After every step the keys held, their order and the number of objects agree with a specification of this design. No more is ever held, and no more objects exist, than the cap. 232,147 uses of kept handles: each worked exactly while its ItemSpace was held. |
+| A second thread is using one of its 3 ItemSpaces when the first thread sets the cap from 4 to 2 | A request that the second thread makes from inside that calculation raises `ItemInUseError` and discards nothing, and the value in use stays right. Its first request after the calculation discards the 3 and applies the cap. |
+| All of the above on free-threaded Python 3.14 | The same results |
+| Free-threaded Python 3.14: the first thread changes the cap between 1 and 8 as fast as it can for 10 s while 4 other threads calculate, which is not a supported use | About 6 million changes: no fault, no wrong value. Once the changes stop, each thread holds no more than the cap, in no more objects, after its next 2 requests. |
+| The same between `None` and 3, about 20,000 changes in 30 s | No fault, no wrong value. After 37% of the changes from `None` to 3 at least one ItemSpace was in the dictionary of the Space under the cap: a thread that was creating it when the cap was set put it there. It stays until the next change of cap. |
+
+In a first form of the last test the threads also deleted each other's ItemSpaces while
+there was no cap. A request then raised `KeyError` now and then. That is today's code and
+not this design: without a cap `__call__` tests the dictionary and reads it in two steps,
+and another thread's `del` can fall between them. The exporter says so itself, and its
+template for locked Spaces uses a single lookup for that reason. A change of cap empties
+the dictionary, so it can do the same to a thread that is calculating without a cap.
+Section 10.13 has the single lookup that removes this.
+
+Its cost, best and median of 15 rounds on one CPU:
+
+| | The prototype of 10.11 | With the counter |
+| --- | ---: | ---: |
+| `Projection[i]` for one that is held, ns | 68.6 / 69.5 | 72.1 / 73.3 |
+| Cap 1, µs per point | 58.6 / 59.3 | 58.3 / 58.7 |
+| Cap 1000, µs per point | 73.5 / 78.1 | 72.7 / 76.2 |
+| Discarding everything with 1,000 held, µs | 75.9 / 130.7 | 155.2 / 214.5, with the handles made stale |
+
+A second build closes the gap of the row on `None` (decision 20). A thread compares the
+counter before it chooses between the dictionary of the Space and its own record, if the
+Space has ever had a cap. A Space that never had one has no per-thread store, which is one
+test of a pointer.
+
+| Tried | Result |
+| --- | --- |
+| The other tests of the table above, on both Pythons | The same output, line for line |
+| A second thread holds 4; the first thread sets the cap to `None` | At its next request the second thread discards the 4 and keeps no objects |
+| The two runs on free-threaded Python 3.14 with the cap changing while 4 threads calculate | As above: no fault, no wrong value, and 38% in place of 37% |
+
+Its cost, best and median of 15 rounds on one CPU. The machine was less steady in this round
+than in the earlier ones, so the best values are the ones to compare.
+
+| | The prototype of 10.11 | Decision 19 as first built | With decision 20 |
+| --- | ---: | ---: | ---: |
+| Never had a cap: `Projection[i]` for one that exists, ns | 42.9 / 43.8 | 37.8 / 48.2 | 44.2 / 47.2 |
+| Never had a cap: create, calculate and `del`, µs per point | 69.8 / 77.5 | 66.9 / 75.3 | 68.3 / 80.5 |
+| Cap 3: `Projection[i]` for one that is held, ns | 71.3 / 72.0 | 75.7 / 79.9 | 73.0 / 73.3 |
+| Cap 1, µs per point | 57.8 / 72.0 | 57.2 / 67.6 | 58.0 / 67.2 |
+| Cap 1000, µs per point | 70.1 / 79.5 | 71.3 / 77.9 | 72.6 / 89.3 |
+| A cap was set and removed: `Projection[i]` for one that exists, ns | 42.8 / 56.7 | 42.8 / 48.7 | 78.6 / 90.5 |
+| A cap was set and removed: create, calculate and `del`, µs per point | 71.8 / 86.7 | 66.8 / 83.8 | 68.4 / 83.3 |
+
+Decision 20 costs 36 ns per request for a Space whose cap was removed, and nothing that
+shows anywhere else. It is 5 lines more than the first build.
+
+The last build of this section is this one with two more lines: the discard action returns
+at once for a Space that never had a cap, so that calling it does not give such a Space a
+per-thread store. It has decisions 18 to 21 together. Section 6 lists it with the two
+changes of section 10.13.
+
+| Tried | Result |
+| --- | --- |
+| Every test of this section for decision 19, on both Pythons | The same results |
+| The discard action on a Space that never had a cap | Nothing is discarded, no per-thread store is made, and `Projection[i]` takes the same time after it as before |
+| Free-threaded Python 3.14, the cap changing while 4 threads calculate | About 5.8 million changes between 1 and 8 in 10 s: no fault, no wrong value. Between `None` and 3: the same, and something was in the dictionary of the Space after 40% of the changes from `None` to 3. |
+
+It is 47 lines more than the prototype of section 10.11, the 6 lines of decision 21
+included.
+
+"The cap cannot be changed while the Space has ItemSpaces": the same method, which raises in
+place of discarding. It was built twice.
+
+In the first build the method looks only at the record of the thread that calls it. Nothing
+else is added: `__call__` and `__delitem__` are the same text as in the prototype of section
+10.11.
+
+| Tried | Result |
+| --- | --- |
+| The cap set before anything exists | Set |
+| The cap lowered or raised while the thread holds 5 | `CapChangeError`, and nothing is changed |
+| The cap set to the value it has | Nothing happens |
+| Everything discarded, then the cap set from 5 to 2 | Set. 2 objects kept. A handle taken before the discard raises `ItemDiscardedError`. |
+| The cap set to `None` after everything was discarded | Set. No objects kept. |
+| A cap set while an ItemSpace created without a cap exists | `CapChangeError`. After discard-everything, which empties the dictionary when there is no cap, it is set. |
+| A second thread holds 4, the first thread holds none and sets the cap from 4 to 2 | Set, because this build does not look at the second thread's record. The second thread then held 4 under the cap of 2, and after asking for two more still 4. After it discarded everything itself it held 2, with its 4 objects still allocated. |
+| 30,000 random steps of asking, `del`, discarding everything and setting the cap between 1 and 8 (changed about 2,850 times, refused about 1,380 times) | After every step the outcome, the keys held, their order and the number of objects agree with a specification of this design. |
+
+That the method missed the second thread is a property of this build, not of the design. The
+Space is one object shared by all threads, and the method belongs to it. What the method
+cannot reach is each thread's record: the prototypes keep it in thread-local storage
+(`threading.local()`), which gives a thread its own record and no other.
+
+In the second build the Space also keeps a list of the records of all its threads:
+
+- The list holds weak references. A thread adds its record, under a lock, the one time the
+  record is made. The same lock guards the first creation of the thread-local store.
+- The method takes the lock and looks at every record that is still alive. It reads the
+  records of other threads and changes nothing in them.
+- The references are weak so that a record still goes when its thread ends. The entries of
+  ended threads are dropped when the next record is added.
+- The method drops the calling thread's spare objects beyond a lowered cap at once. Another
+  thread drops its own at its next request that takes a spare object: 3 lines in
+  `__call__`, on a path that a Space at its cap does not take.
+
+| Tried | Result |
+| --- | --- |
+| A second thread holds 4, the first thread holds none and sets the cap from 4 to 2 | `CapChangeError`, and nothing is changed. The message says how many ItemSpaces were created without a cap, how many the calling thread holds, and how many other threads hold some. |
+| The second thread discards everything, the first thread sets the cap to 2 | Set. The second thread then asks for 3 points: it holds 2, in 2 objects, where it had 4. |
+| The second thread ends while it holds 2 | Its record is gone at once, before any garbage collection, and the cap can be changed. Its 2 ItemSpace objects are freed by the next garbage collection, as before. |
+| 40 points on a pool of 4 threads under a cap of 3, the pool then idle | `CapChangeError`: 4 other threads hold some. The cap is set after every pool thread has run the discard-everything action, or after the pool is shut down. |
+| No cap, and an ItemSpace created by a thread that has ended | `CapChangeError`: 1 created without a cap. Set after discard-everything. |
+| 301 threads, each holds one ItemSpace and ends | The list has 2 entries, 1 of them alive |
+| 6,000 random steps: 6 threads and the main thread ask, `del` and discard, and the main thread tries to set the cap between 1 and 8 | Changed 506 times and refused 1,387 times: refused exactly when some thread held an ItemSpace. No thread ever held more than the cap, or had more objects than the cap once it had created an ItemSpace under it. |
+| The tests of the first build on one thread, with their 30,000 random steps | The same results |
+| All of the above on free-threaded Python 3.14 | The same results |
+| Free-threaded Python 3.14: the main thread tries to change the cap for 15 to 20 s while 1 to 4 other threads calculate, which is not a supported use | 5 to 10 million looks at the records of running threads: no fault, no wrong value. With caps 1 to 8 the cap changed 188,628 times under one running thread, which never held more than the cap. With `None` among the caps, a thread that was in the middle of creating an ItemSpace when the cap changed kept that one where the old setting puts it: in one run 1 ItemSpace was left in the dictionary of the Space under a cap, in another 1 in each of 3 threads' records without a cap. |
+
+Its cost, best and median of 15 rounds on one CPU:
+
+| | The method looks at the calling thread | The Space lists every thread's record |
+| --- | ---: | ---: |
+| `Projection[i]` for one that is held, ns | 71.4 / 76.6 | 73.9 / 79.4 |
+| Cap 1, µs per point | 57.4 / 62.9 | 57.3 / 60.9 |
+| Cap 1000, µs per point | 73.3 / 79.2 | 71.6 / 78.0 |
+| One change of cap with nothing held, ns | 71 / 78 | 180 / 203, and 724 with 64 other threads alive |
+| Making a thread's record, once per thread and Space, ns | 1,148 / 1,276 | 1,405 / 1,560 |
+
+Lines added to the prototype of section 10.11 by each design, the declarations included, and
+not counting the 6 lines of the two changes to discard-everything that all three have:
+
+| | Lines | `__call__` and `__delitem__` |
+| --- | ---: | --- |
+| Changing the cap discards everything (decision 19) | 34 | A comparison is added to each |
+| The cap cannot be changed while ItemSpaces exist, the method looks at the calling thread | 23 | Unchanged |
+| The same, the Space lists every thread's record | 55 | 3 lines in `__call__`, where a spare object is taken |
+
+### 10.13 Deleting every ItemSpace of a Space that has no cap
+
+What exists today, checked on an export of `BasicTerm_SC` and on its compiled version:
+
+| | Exported model | Compiled model |
+| --- | --- | --- |
+| `del Space[args]`, since modelx 0.26.0 | Deletes that one. `KeyError` if it does not exist. | The same |
+| A method that deletes all | None. `clear_items()` and `clear_all()` exist in modelx only. | None |
+| A way to list them | None that is public: no `len()`, no names | None |
+| The dictionary of the Space, `_mx_itemspaces` | A script can read and empty it, but it is internal | It cannot be reached from Python |
+
+So a script deletes them all by remembering every key it asked for and deleting each, as
+lifelib's run scripts do after each point (section 10.11).
+
+With decisions 18 to 21:
+
+- `del Space[args]` works as today (decision 18).
+- A change of cap empties the dictionary (decision 19). Setting a cap and removing it again
+  therefore deletes them all, as a side effect.
+- The discard-everything action leaves them alone, in the last build of section 10.12.
+
+Decision 22 followed from this. Its build: the action also empties the dictionary when the
+Space has no cap. The routine that a change of cap and a thread that catches up use stays
+the calling thread's own.
+
+| Tried | Result |
+| --- | --- |
+| A Space that never had a cap, 4 ItemSpaces, then the action | None is left after the next garbage collection. No per-thread store is made, and `Projection[i]` takes the same time after as before (45.8 and 46.4 ns). Asked for again, an ItemSpace is created and calculated again. |
+| No cap, another thread has created `Projection[7]`, the first thread calls the action | It is gone for the other thread too, because the dictionary is shared. Asked for again, it is a new object with the right value. |
+| Cap 4, both threads hold ItemSpaces, the first thread calls the action | The first thread holds nothing. The other still holds its 3. |
+| Another thread catches up with a cap set to `None`, after the first has created 2 without a cap | The other thread discards its own 3. The 2 in the dictionary stay, as the same objects. |
+| The tests of section 10.12 for decision 19 | The same results |
+| All of the above on free-threaded Python 3.14 | The same results |
+| Free-threaded Python 3.14, no cap: one thread calls the action about 5,000 times a second for 20 s while 4 others ask for the same ItemSpaces again and again | No wrong value. `KeyError` at 27 of 635,178 requests, and at 20 of 715,017 in a second run: the dictionary was emptied between the test and the read of today's lookup. With the GIL, none in 49 million requests, during which the action ran 1,021 times. |
+
+It is 4 lines more than the last build of section 10.12.
+
+With the key looked up once on the path without a cap, as in section 6:
+
+| Tried | Result |
+| --- | --- |
+| The stress run above | No wrong value and no exception in 607,682 requests |
+| Every other test of this section and of section 10.12 for decision 19, on both Pythons | The same results |
+
+| A Space that never had a cap, best and median of 15 rounds | Today's generated code | The cap code, tested and then read | The cap code, one lookup |
+| --- | ---: | ---: | ---: |
+| `Projection[i]` for one that exists, ns | 42.4 / 50.1 | 44.5 / 63.8 | 38.1 / 44.2 |
+| Create, calculate and `del`, µs per point | 67.7 / 72.8 | 67.1 / 70.3 | 67.9 / 74.3 |
+
+A model exported without the cap code (decision 13, the default). For decision 23, two
+methods were added by hand to `BaseSpace` in the `_mx_sys.py` of a stock export of
+`BasicTerm_SC`: the discard-everything action in the form that only empties the
+dictionary, and a method that sets the cap and only raises. The classes module was left as
+exported, and the package was compiled with modelx-cython as it is today.
+
+| Tried, on the exported and on the compiled model | Result |
+| --- | --- |
+| 3 ItemSpaces, then the action | None is left. Asked for again, an ItemSpace has the right value. |
+| The action on a Space without parameters | Nothing happens |
+| Setting a cap | `RuntimeError` saying that the model was exported without the cap code |
+| mx2cy | Translates and compiles the package unchanged |
+| The same two methods under the cap code of section 6 | The generated methods of `Projection` take their place: every test of this section and of section 10.12 for decision 19 gives the same results. On `Data`, which has no parameters, setting a cap raises the error of the base class and the action does nothing. |
+
+The last build has the names of decision 24 and is the code of section 6: the cap code
+under `_mx_set_item_cap`, `_mx_item_cap` and `_mx_clear_items`, on a base class with the
+three members of decision 23.
+
+| Tried | Result |
+| --- | --- |
+| Every test of this section and of section 10.12 for decision 19, on both Pythons, the stress runs included | The same results |
+| `Projection._mx_item_cap` | `None` without a cap, the number with one |
+| `Projection._mx_item_cap = 5` | `AttributeError`: not writable |
+| `Projection._mx_cap`, the field | `AttributeError`: a script cannot reach it in the compiled model |
+| On `Data`, which has no parameters | `_mx_item_cap` is `None`, `_mx_set_item_cap(3)` raises the error of the base class, `_mx_clear_items()` does nothing |
+
+Seen while testing, and separate from this design: `list(Space)`, `for x in Space` and
+`x in Space` never end on an exported parameterized Space today
+(fumitoh/modelx-cython#70). The class has `__getitem__` and no `__iter__`, so Python asks
+for `Space[0]`, `Space[1]` and so on, and each one is created. `for x in Projection`
+created 50,127 ItemSpaces in 0.5 s, and `list(Projection)` ran the process out of memory.
+In the compiled model the process grows by about 1.6 GB a second, and Ctrl-C does not stop
+`x in Space` or `list(Space)`. modelx itself refuses with `TypeError: 'Space' is not
+iterable`. The same method in the exported class fixes both models, and mx2cy compiles it
+unchanged (tested). The maintainer rates it an edge case.
+
+### 10.14 The direction of the ordering check
+
+Decision 8 first had the keys ascend. A recursive formula asks for the ItemSpaces of a nested
+Space upwards or downwards depending only on the order of its operands. In modelx, with
+`Inner[t0]` a nested parameterized Space and `RM(0)` asked for:
+
+| Formula of `RM(t)` | `Inner[t0]` is asked for with `t0` = |
+| --- | --- |
+| `RM(t + 1) / 1.05 + Inner[t].scr()` | 5, 4, 3, 2, 1, 0 |
+| `Inner[t].scr() + RM(t + 1) / 1.05` | 0, 1, 2, 3, 4, 5 |
+
+Three versions of the check were built side by side, with the same interface:
+
+- **Ascending only**, as decision 8 first stood.
+- **A given direction.** The run gives a direction for each ordered parameter: `"-t0"` in
+  the order tuple runs downwards. It is one direction for the Space, for every thread.
+- **Automatic.** A thread's keys move like nested loops over the ordered parameters, the
+  first one outermost. Each loop runs one way, which is taken from its first step. When an
+  outer parameter moves, the parameters inside it start again and may run either way. There
+  is no setting.
+
+All three keep the guarantee: between two discards of everything a thread creates a key at
+most once, so a discarded ItemSpace is never calculated again without an error.
+
+The recursive formula on the exported model, with the nested Space capped at 1:
+
+| | `RM(t+1)/1.05 + Inner[t].scr()` | `Inner[t].scr() + RM(t+1)/1.05` |
+| --- | --- | --- |
+| Ascending only | Error at `Inner[10]` | Runs |
+| A given direction, `t0` downwards | Runs | Error at `Inner[1]` |
+| Automatic | Runs | Runs |
+
+Where it runs, 12 ItemSpaces are calculated, one per `t0`, and the value is modelx's.
+
+What each accepts, on `Inner[t0, shock]` with a cap of 2:
+
+| The run | Ascending only | A given direction | Automatic |
+| --- | --- | --- | --- |
+| `t0` outer, both upwards | Runs | Runs | Runs |
+| `t0` outer and downwards | Error | Runs with `("-t0", "shock")` | Runs |
+| `t0` upwards, `shock` downwards | Error | Runs with `("t0", "-shock")` | Runs |
+| `shock` changes its way each time `t0` moves | Error | Error under every declaration | Runs |
+| `shock` outer | Runs with the order `("shock", "t0")` | The same | The same |
+| `shock` outer, `t0` downwards | Error | Runs with `("shock", "-t0")` | Runs with `("shock", "t0")` |
+| Back to a `t0` that was left | Error | Error | Error |
+| Arguments that cannot be compared | `TypeError` | `TypeError` | `TypeError` |
+
+Automatic takes the direction from the first step, so it does not find which parameter is
+the outer loop. That still comes from the declaration of the Space or from the order tuple.
+
+| Tried | Result |
+| --- | --- |
+| Each version against a specification that remembers every key and judges the whole sequence: every sequence of requests of length 5 to 7, for Spaces of 1 to 3 parameters and every choice of ordered parameters | 797,348 sequences for ascending only and for automatic, 3,469,292 for a given direction with every direction: each request accepted or refused as the specification says |
+| 20,000 random sequences each, with keys out of turn and restarts | About 130,000 requests each, all as the specification says. No key accepted twice. |
+| In the capped pool of section 10.8, `Inner[t0, shock]` with a cap of 2, 300 random runs each | No wrong value, and no ItemSpace calculated twice between two discards of everything |
+| The compiled prototype with one integer parameter: about 27,000 random steps each, with `del` and discards | Every request as the rule says. No key created twice between two discards. |
+| The compiled prototype: `del` of the last key and then that key again; a held ItemSpace asked for again; the check off | Error; the ItemSpace that is held; nothing refused. In all three. |
+| Two threads under one setting, one upwards and one downwards | Automatic: both run. The other two: the thread that goes downwards gets the error. |
+| lifelib `TradLife_A_EX1`, `risk_margin(0)`, ascending only against automatic | The same. With a nested cap of 10 both run, with identical results and 160 nested ItemSpaces per point. With 8 and with 1 both raise at the same request, which goes back to a discarded ItemSpace. |
+| The compiled tests and the random sequences on free-threaded Python 3.14 | The same results |
+
+How much code each takes:
+
+| | Ascending only | A given direction | Automatic |
+| --- | --- | --- | --- |
+| The check for several parameters, shared code that is written once | 25 lines | 38 lines, 13 more | 36 lines, 11 more |
+| The check generated for a Space with one integer parameter | As in section 6 | 3 lines more: 8 added or changed, 5 of them in place of others | 10 lines more: 17 added or changed, 7 of them in place of others |
+| What the run has to say | Nothing | The direction of each parameter that runs downwards | Nothing |
+
+The 13 lines of a given direction are a small class that compares the other way round and
+the reading of the `-`. The lines of automatic are the search for the first ordered
+parameter that differs and the record of which way each runs.
+
+Time, cap 1 with the check on, µs per point, best and median of 15 rounds:
+
+| | Ascending only | A given direction | Automatic |
+| --- | ---: | ---: | ---: |
+| Upwards | 57.7 / 67.6 | 56.9 / 64.4 | 57.7 / 64.7 |
+| Downwards | | 57.0 / 65.5 | 57.8 / 62.9 |
+
+What automatic changes besides the direction. The first step decides: after
+`Projection[5]`, asking for `Projection[3]` is accepted, where ascending only refuses it
+although `Projection[3]` was never created; `Projection[4]` is then refused. Each thread
+finds its own direction.
+
+The setting of the check (decision 25), built on the automatic version: `_mx_set_item_order`
+and `_mx_item_order` on `Projection`, on by default, and the two members of the base class.
+It is 30 lines in the classes module and 6 in the base class.
+
+| Tried | Result |
+| --- | --- |
+| Before anything is set | `_mx_item_order` is `("idx",)`. With a cap of 1 and nothing else set, asking for 1, 2, 3, 2 raises at the second 2. Reading the setting makes no per-thread store. |
+| `True`, `False`, `("idx",)`, `["idx"]` | Accepted. It then reads `("idx",)`, `False`, `("idx",)`, `("idx",)`. |
+| `("x",)`, `()`, `"idx"`, `1`, `None`, `("idx", "idx")` | `ValueError` for each |
+| `Projection._mx_item_order = False` | `AttributeError`: not writable |
+| Cap 3 with 1, 2, 3 held, the check switched off | Nothing held. A handle taken before raises `ItemDiscardedError`. 3, 1, 2, 1 can then be asked for in that order. |
+| Switched on again | Nothing held. Then 5 and 4 are accepted and 6 is refused. |
+| Set to the value it has | Nothing is discarded |
+| Changed while an ItemSpace is in use | `ItemInUseError`, and nothing is changed |
+| Changed while an ItemSpace created without a cap exists | That ItemSpace is gone |
+| Another thread holds 11, 12, 13, going upwards; the first thread changes the setting and changes it back | The other thread's next request, for 5, is accepted: its ItemSpaces were discarded and its check started again |
+| On `Data`, which has no parameters | `_mx_item_order` is `False`, and `_mx_set_item_order(True)` raises the error of the base class |
+| Every earlier test of sections 10.12 to 10.14 on this build, on both Pythons | The same results |
+
+The automatic version was taken (decision 8). The code of section 6 has it. The tests of
+sections 10.12 and 10.13 were run again on that build, on both Pythons, with the same
+results; the random test of section 10.12 was run with its own rule changed to the one
+direction, and all 30,000 steps agree.
+
+### 10.15 What a reused ItemSpace keeps
+
+Found while checking decision 27. A new ItemSpace copies the References of its Space when it
+is created (`_mx_copy_refs`). A reused one keeps those it had: reuse clears the values and
+assigns the new arguments (sections 5.9 and 5.10), and nothing more.
+
+A Space `P[i]` with a Reference `rate = 0.05` and a Cells `f` that returns `rate * (i + 1)`,
+on the logic prototype of section 10.8:
+
+| The script | Without a cap | Cap 1 |
+| --- | --- | --- |
+| `P[0].f()`, then `P.rate = 0.10`, then `P[1].f()` | 0.05, then 0.20 | 0.05, then 0.10 |
+| The same with everything discarded before the change | | 0.05, then 0.10 |
+
+Without a cap `P[1]` is a new ItemSpace and takes the new `rate`. With a cap it is the object
+that was `P[0]`, with the old one. The values differ and nothing reports it. Discarding
+everything does not help, because the objects are kept.
+
+With one step added to reuse, the References of the Space copied again as at creation:
+
+| Tried | Result |
+| --- | --- |
+| The script above, cap 1, with and without the discard | 0.05, then 0.20, as without a cap |
+| The compiled prototype: a Reference of `Projection` changed between two model points | Before: `Projection[1]` has the changed Reference without a cap and the old one with cap 1. With the step: the changed one in both. |
+| Every earlier test of sections 10.8 and 10.12 to 10.14 with the step, the compiled ones on both Pythons | The same results |
+| The cost of the step | 43 ns for the four References of `Projection`, called from Python. Per point it does not show: 58.4 against 57.2 µs at cap 1 and 70.7 against 70.6 at cap 1000, best of 25 rounds. |
+
+An attribute that a script adds to an ItemSpace, which only an export without `__slots__`
+allows:
+
+| | Result |
+| --- | --- |
+| Without a cap: `P[0].note = "checked"`, then `P[1]` | `P[1]` has no `note` |
+| Cap 1: the same | `P[1]` has `note`, since it is the same object |
+| The default export, with `__slots__` | `P[0].note = "checked"` raises `AttributeError` |
+
+Decision 28 followed, in three steps. The maintainer first said that exported and compiled
+models are not meant to be modified. Then: a Reference may be assigned only on a clean
+slate, before any calculation and before any ItemSpace is created, or when the model is
+back in that state. Then, to keep the reuse of ItemSpaces out of it: only before any run,
+and a Reference of the model not at all. Assigning after a run is left to
+fumitoh/modelx#304, and a Reference of the model to fumitoh/modelx#305.
+
+What today's exported model does, without a cap. The model: `Data.level()` is `base * g`
+with `base = 100` and `g = 2`, and `P[i].f()` is `Data.level() * rate * (i + 1)` with
+`rate = 0.05`. As exported, `P[0].f()` is 10.0. modelx gives 30.0 in every row.
+
+| | The assignment | `P[0].f()` |
+| --- | --- | --- |
+| Before any run | `P.rate = 0.15`, a Reference of the Space | 30.0 |
+| Before any run | `Data.base = 300`, a Reference of another Space | 30.0 |
+| Before any run | `mx_model.g = 6`, a Reference of the model | 10.0: no effect. Each Space has its own copy of the model's Reference. With `Data.g = 6` as well it is 30.0. |
+| After `P[0].f()` | `P.rate = 0.15` | 10.0, the value it had. `P[1].f()` is 60.0, with the new rate: the two disagree. |
+| After `P[0].f()` | `Data.base = 300`, then every ItemSpace deleted | 10.0. `Data.level()` is still 200, and nothing in an exported model clears it (fumitoh/modelx#116). |
+
+So "before any run" is what works today for a Reference of a Space. The compiled model
+gives the same five results. Two things stand in the way of more:
+
+- A Reference of the model that is assigned on the model object does not reach the Spaces,
+  even before any run. Each Space has its own copy, and a Space with a Reference of its own
+  under the same name looks the same in the generated class. By decision 28 such a
+  Reference is not changed (fumitoh/modelx#305).
+- A model in which a Space without parameters has calculated a value cannot get back to a
+  clean slate, because nothing clears that value (fumitoh/modelx#116).
+
+What "back in the state of a clean slate" would mean for a capped Space. After everything
+was discarded it holds no ItemSpace, but it keeps the objects for reuse, and they have the
+References they were created with. The row "the same with everything discarded before the
+change" above is this case: 0.05, then 0.10 where a new ItemSpace gives 0.20. With the step,
+a capped Space in which everything was discarded behaves as a new one. This is why the
+assignment is allowed only before any run for now, and the step is the first one that
+fumitoh/modelx#304 recommends.
+
+Nothing refuses an assignment today, whatever the state of the model, and by decision 28
+nothing will: the rule is stated in the documentation. Who makes one:
+
+- lifelib 0.17.5: no script that runs an exported model assigns anything on it.
+- modelx's export tests: `test_macro_cannot_create_a_reference_under_slots` has a macro that
+  adds a Reference to a Space of the exported model, and asserts that it works without
+  `__slots__`. The documentation of the export speaks of "a macro or a formula that assigns
+  a Reference".
+- The companion note tried its idea by assigning a stand-in over a Reference of a compiled
+  model.
+
+Whether a model can refuse the assignment of a Reference was tried on `BasicTerm_SC`,
+before the maintainer decided for the documentation alone. fumitoh/modelx#304 has it as an
+optional step:
+
+| | Today | Tried |
+| --- | --- | --- |
+| The compiled model | `Projection.np = x` is accepted: mx2cy declares the fields of the References `public` | The 10 fields declared `readonly`: the model loads and gives the same values, and the assignment raises `AttributeError: attribute 'np' ... is not writable`. It costs nothing, since compiled code writes the fields directly. |
+| The exported model | Accepted | A `__setattr__` on each Space class that refuses the names of its References once the model is loaded, with the model's own assignments of References written as `object.__setattr__`: the assignment raises. 104 attribute assignments per model point pass through it, since most values are kept in dictionaries. 726 against 674 µs per point at best and 958 against 939 at the median of 21 rounds, which is about 2% and within what this machine varies. |
+
+### 10.16 The error classes: names, base classes and where they are defined
+
+Decision 30. The cap raises two errors of its own:
+
+| Decided | In the prototypes before | Base class | Raised when |
+| --- | --- | --- | --- |
+| `ItemDiscardedError` | `DiscardedError` | `LookupError` | `Space[args]` is refused by the ordering check (section 5.3), or a handle is used after its ItemSpace was discarded (section 5.4) |
+| `ItemInUseError` | `ReentrantError` | `RuntimeError` | An ItemSpace that is being calculated would have to be discarded: by the cap, by `del`, by `_mx_clear_items()`, by a change of the cap or of the order, or by a thread that catches up with such a change |
+
+The names use "item" as the names of decisions 13, 24 and 25 do, and the words of the
+decisions: "discarded" and "in use". "Reentrant" names one cause only: a thread that catches
+up with a change made by another thread (section 5.12) has re-entered nothing. Neither
+name is used in modelx, modelx-cython or lifelib 0.17.5.
+
+modelx itself has one error for the second case of the first row: a deleted ItemSpace that a
+script kept and uses raises `modelx.core.errors.DeletedObjectError`, an `Exception`. The same
+name was not taken: it would be another class in another module, so a script that
+imports modelx's would not catch it, and under a cap the object is not deleted but reused.
+
+**The base class of the first.** Tried in plain Python, with a stand-in that refuses key 3
+and a stand-in for a stale handle:
+
+| Base class | `list(Space)` | `x in Space` | `hasattr(handle, name)` | `getattr(handle, name, 0)` | `str(error)` |
+| --- | --- | --- | --- | --- | --- |
+| `LookupError` | raises | raises | raises | raises | the message |
+| `IndexError` | `[0, 10, 20]`, no error | `False`, no error | raises | raises | the message |
+| `KeyError` | raises | raises | raises | raises | the message in quotes |
+| `AttributeError` | raises | raises | `False`, no error | `0`, no error | the message |
+
+`IndexError` ends the old way of iterating, which is the one an exported Space answers to
+(fumitoh/modelx-cython#70), and `AttributeError` is what `hasattr` and `getattr` with a
+default take for "no such attribute". Either would turn the error into a wrong answer.
+
+**Where they are defined.** The prototype defined the two classes in the generated module.
+The design puts them in `_mx_sys.py`, the hand-written module that is the same in every
+export, as it does the members of decision 23. Built that way and run on CPython 3.13.18
+and free-threaded CPython 3.14.10, with Cython 3.3.2:
+
+- The prototype of section 6, with its 45 `raise` statements written as
+  `raise _mx_sys.ItemDiscardedError(...)` and `raise _mx_sys.ItemInUseError(...)`: every
+  earlier test, the stress runs of sections 10.12 and 10.13 among them, gives the same
+  results on both Pythons. The generated module needs no new
+  import and no new name: it reads `_mx_sys.import_module` in the same way today.
+- A stock export of `BasicTerm_SC` with the two classes added to `_mx_sys.py` and a method
+  added to the generated class that raises them, compiled by modelx-cython as it is
+  (`main` at `d22426f`). mx2cy needed no change. In the exported and in the compiled
+  package alike:
+
+  | Check | Result |
+  | --- | --- |
+  | `<package>._mx_sys.ItemDiscardedError`, after `import <package>` alone | The class the model raises |
+  | `except LookupError` and `except RuntimeError`, with no import | Catch them |
+  | An error pickled and read back | Same class, same message |
+  | Raised in a worker process (`ProcessPoolExecutor`, started by fork and by spawn), caught in the parent | Same class |
+  | `Projection[1].pv_net_cf()` | 1181.547003, as without the classes |
+
+**The package's own namespace was tried too.** A line
+`from ._mx_sys import (ItemDiscardedError, ItemInUseError)` in the generated `__init__.py`
+makes them `<package>.ItemDiscardedError`. It works in both packages, because mx2cy copies
+`__init__.py`. It was not taken, for two reasons:
+
+- That namespace holds names chosen by the modeler: the model's name and the name of every
+  macro (`from ._mx_macros import (...)`). modelx accepts a macro of any valid name that is
+  not a Space or a Reference of the model, so one called `ItemInUseError` is accepted and
+  would take the place of the class. `_mx_sys` holds no name chosen by the modeler. The
+  same gap exists today for `mx_model`: a macro of that name is accepted, the other macros
+  of the model then fail in modelx itself, and the exported package's `mx_model` is the
+  macro. That is an edge case of modelx and not part of this design
+  (fumitoh/modelx#306).
+- Written for every export, the line changes the generated `__init__.py`, which decision
+  13 leaves as it is for an export without the cap code. Written only with the option, the
+  package has the two names in some exports and not in others, while `_mx_sys` has them in
+  all.
+
+### 10.17 Where a nested Space keeps its cap
+
+A proposal, not a decision (section 11).
+
+The cap of a top-level Space is a field of the Space object, and that object is the one
+that answers `Space[args]`. A nested parameterized Space has no single such object. In
+today's exported model of the test model of section 10.8, `Proj[i]` with the nested
+`Inner[t0, shock]`:
+
+| Checked | Result |
+| --- | --- |
+| `Proj.Inner`, `Proj[1].Inner` and `Proj[2].Inner` | Three objects of the same generated class, each with its own dictionary of nested ItemSpaces |
+| A pointer from `Proj[1].Inner` to `Proj.Inner` | None is kept. The two are paired only while `Proj[1]` is created, in the loop that copies the References |
+| A field set on `Proj.Inner` | Not seen by `Proj[1].Inner`, created before, nor by `Proj[3].Inner`, created after |
+
+So the cap of `Inner` is either a field of each of these objects, copied from `Proj.Inner`
+when the outer ItemSpace is created, as a Reference is, or it is read from `Proj.Inner`
+through a pointer that each copy keeps.
+
+| | A field of each object | Read from the Space it was copied from |
+| --- | --- | --- |
+| Set on `Proj.Inner` before the run | Reaches the outer ItemSpaces created afterwards | Reaches all |
+| Changed between runs, which decision 19 allows | Does not reach the outer ItemSpaces that exist. Under an outer cap those are reused for the rest of the process, so they keep the old cap, as a reused ItemSpace keeps its References (section 10.15) | Reaches every outer ItemSpace of every thread at its next use, by the counter of decision 19 |
+| Different caps in two outer ItemSpaces | Possible. No use for it is known | Not possible |
+| What it takes | The field, copied in the loop that copies the References | A pointer in each Space object of the tree of an ItemSpace, set in that loop |
+
+What the second costs was measured on the prototype of section 6, with its request path
+reading the cap, the counter and the setting of the ordering check through such a pointer.
+Nanoseconds for `Projection[5]` when it is held under a cap of 3, best of 15 rounds on
+CPython 3.13.18 and of 7 on free-threaded CPython 3.14.10:
+
+| The settings are read | Python 3.13 | Free-threaded 3.14, one thread |
+| --- | ---: | ---: |
+| From the object itself, as in section 6 | 68.5 | 118.4 |
+| Through the pointer, directly: `self._mx_src._mx_cap` | 69.5 | 122.8 |
+| Through the pointer, bound to a local variable first | 71.2 | 133.3 |
+
+- A Space that never had a cap: 36.7 ns in all three, on Python 3.13.
+- A point with a cap of 1: 57 µs with the pointer and without, within the variation between
+  rounds.
+- With 4 threads asking at the same time on free-threaded 3.14, the direct read did not
+  differ from the object's own fields beyond the variation between runs.
+- Bound to a local variable, the pointer makes Cython take a reference on the Space at
+  every request. On a free-threaded build that is an update of a count that all threads
+  share. The generated code has to read through the pointer directly.
+
+Not built: the nested form itself. The measurement is on a single Space whose pointer
+points to itself, so it does not include reading from another object.
+
+Proposed before decision 31: read from the Space it was copied from. With the cap
+changed only before any calculation, the first column of the table is enough (section
+10.18). What follows is what a cap that can change between runs would need.
+
+- `Proj.Inner._mx_set_item_cap(cap)` is the one place where the cap of `Inner` is set, and
+  `_mx_item_cap` reads the same value on every copy. The method raises on a copy.
+- The counter of decision 19 and the setting of the ordering check (decision 25) are kept
+  in the same place.
+- After a change, each copy discards its nested ItemSpaces at its next use, as another
+  thread does (section 5.12): the Space does not know its copies.
+
+### 10.18 The cap changed only before any calculation: the simplest form
+
+Decision 31 is the rule; this is what it allows. The maintainer agreed to the list at the
+end (decisions 32 to 35).
+
+Under the rule every ItemSpace, of every thread and at every level of nesting, is created
+after the cap was set. So nothing has to be discarded by a change, no thread has to find
+out about one, and a nested Space object can take its cap when it is created.
+
+| Part | As decided before the rule | The simplest form under the rule |
+| --- | --- | --- |
+| `_mx_set_item_cap(cap)` | Discards the calling thread's ItemSpaces, empties the dictionary, counts the change (decision 19) | Checks the value and stores it. The first time a cap is set it makes the per-thread store |
+| `_mx_set_item_order(order)` | The same discarding and counting (decision 25) | Checks the value and stores it |
+| A request, `del` | Compares the thread's counter with the Space's and catches up (decisions 19 and 20) | Reads the cap. No counter, no catching up |
+| The cap of a nested Space | Open: section 10.17 | A field of each Space object. The copy inside an outer ItemSpace takes it from the Space it is copied from, in the step that copies the References |
+| The discard-everything action, `del`, the handle, the ordering check, the two errors | | Unchanged |
+
+Built on the prototype of section 6 (CPython 3.13.18 and free-threaded CPython 3.14.10):
+
+| Measured | As decided | The simplest form |
+| --- | ---: | ---: |
+| Non-blank lines that the cap code adds to the generated module and its declarations, one capped Space | 749 | 713 |
+| `Projection[5]` for one that exists, no cap, ns | 36.6 | 35.7 |
+| `Projection[5]` for one that is held, cap 3, ns | 69.2 | 67.5 |
+| A new point each time, cap 1, µs per point | 55.7 | 56.0 |
+
+The 36 lines are 5% of the cap code. What the rule removes is mostly rules: the counter,
+what another thread does at its next use, the error from a setter while an ItemSpace is in
+use, and the 36 ns that a Space pays after its cap was removed (section 5.12).
+
+With the rule kept, the cap and the ordering setting set once in a new process:
+
+| Test | Result |
+| --- | --- |
+| Random requests, `del` and discard-everything against the specification, caps `None`, 1, 2, 3, 5 and 8, the ordering check on and off: 24 runs of 4,000 steps on Python 3.13, and 8 runs on free-threaded 3.14 with the caps `None`, 1, 3 and 8 | Every step as the specification says, the kept handles included |
+| 4 threads on free-threaded 3.14, caps 1 and 3, 4,800 points each run | No wrong value, no error, each thread holds no more than the cap |
+| The nested test model of section 10.8 on the logic prototype, the cap a field of each object copied when the outer ItemSpace is created: 8 combinations of an outer and a nested cap, 200 points each | The same values and the same numbers of objects as with the cap a constant of the class. Every copy has the cap of `Proj.Inner` |
+
+With the rule broken, nothing is discarded by a change:
+
+| Test | Result |
+| --- | --- |
+| The cap and the ordering setting changed at random moments, 30,000 steps with 4,491 calls that set the cap and 2,892 that set the ordering, on both Pythons | No wrong value in 30,000 steps and 231,574 uses of kept handles and objects |
+| What stays in memory | The thread held more objects than the cap at 20,062 of the 30,000 moments, up to 8, the largest cap it had been given. Up to 26 ItemSpaces created without a cap stayed in the dictionary of the Space while a cap was set |
+| Cap 5 with 1 to 5 held, then the cap set to 2, then 6, 7 and 8 asked for | The 5 objects stay: 4 to 8 are held, and a handle taken for 1 before the change still worked after it. In the build where a change discards, 7 and 8 are held in 2 objects and the handle raises |
+| The nested cap changed on `Proj.Inner` after 100 of 200 points, outer cap 3 | No wrong value. The copies inside the 3 outer ItemSpaces kept the old cap |
+
+So breaking the rule costs memory and never a value, in what was run. It was run on one
+thread only.
+
+As proposed:
+
+- The cap is a field of each Space object, copied for a nested Space as above. Decision 32.
+- The two setters store the value. The code of decisions 19 and 20 is left out for now, and
+  with it the clause of decision 25 that a change of the ordering setting discards.
+  Decision 33.
+- The rule covers the ordering setting too: it shares the routine that is left out.
+  Decision 34.
+- The rule is stated in the documentation only, as decision 28 is. Decision 35.
+- Lifting the rule later needs what sections 5.12, 6 and 10.17 describe. It is
+  fumitoh/modelx#307.
+
+### 10.19 `del` of a nested ItemSpace whose Space has no cap
+
+Decision 36.
+
+If the nested Space has a cap, decision 18 applies and the object is kept. This section is
+about a nested Space without one. For a Space without a cap, `del Space[args]` is today's
+code: the ItemSpace leaves the dictionary and its object is dropped (section 5.11). But
+under an outer cap the objects of such a nested Space are kept when the outer ItemSpace
+moves to its next point, and the next point reuses them (decision 12, section 5.10). So
+two cases differ by the outer Space:
+
+| The outer Space | `Space[args]` gives | The nested objects | `del` of a nested ItemSpace |
+| --- | --- | --- | --- |
+| Has a cap | Handles, down the tree (section 5.10) | Kept when the outer ItemSpace moves on | Open: dropped or kept |
+| Has no cap | The objects themselves, as today | Never reused | Dropped, as today. Kept would give wrong values (below) |
+
+For the open case:
+
+| | The object is dropped | The object is kept |
+| --- | --- | --- |
+| Like | `del` on any Space without a cap | `del` on a capped Space (decision 18), and what the outer ItemSpace does to its nested ItemSpaces when it moves on (step 3 of section 5.10) |
+| The next request for a nested ItemSpace | Creates an object | Reuses that object first |
+| Memory | Returned at once | Kept until the outer ItemSpace itself is dropped. No more objects than were held at one time |
+| A handle kept to it | Still works, on an object that is no longer the Space's, until the outer ItemSpace is reused | Raises |
+| What it takes | Today's line | The nested Space object has to know that its outer ItemSpace is reused, by a flag copied when the tree is created as the cap is (decision 32); `del` has to refuse an ItemSpace in use; the object is cleared and put with the free ones |
+
+The nested test model of section 10.8 on the logic prototype, the nested Space without a
+cap, 200 outer points with 8 nested ItemSpaces each, deleted by the script.
+
+With an outer cap of 1:
+
+| The script | `del` | Wrong values | Nested objects created |
+| --- | --- | ---: | ---: |
+| Asks for one, uses it, deletes it | Dropped | 0 | 1,600 |
+| | Kept | 0 | 1 |
+| Asks for all 8, uses them, deletes all | Dropped | 0 | 1,600 |
+| | Kept | 0 | 8 |
+
+Without any `del` the same run creates 8. So with "dropped", a script that deletes nested
+ItemSpaces under an outer cap brings back the creations that decision 12 removed. In the
+compiled model making and dropping one ItemSpace of `Projection` takes 28 µs, or 2.9 µs
+with the companion change of section 8.1, against 0.6 µs for a reuse (section 10.7).
+
+With no cap anywhere, so that no handle exists: the script keeps `Proj[1].Inner[0, 0]`,
+deletes it, and asks for `Proj[1].Inner[3, 1]`.
+
+| `del` | The kept reference | Its `pv()` before and after |
+| --- | --- | --- |
+| Kept | Is now the object of `Inner[3, 1]` | 305.8865, then 349.2720, the value of `Inner[3, 1]`, with no error |
+| Dropped, as today | Still its own object | 305.8865 both times |
+
+No script or notebook of lifelib 0.17.5 deletes a nested ItemSpace: all 26 `del` statements
+on an ItemSpace are `del model.Projection[...]`, on a top-level Space.
+
+Decided: dropped, as today, wherever the Space has no cap. It is one rule for every Space,
+it needs no new code, and it is right in both cases. A script that wants the objects of
+deleted nested ItemSpaces reused gives the nested Space a cap, and decision 18 applies.
+"Kept" for every nested Space without a cap was proposed first; the run with no cap
+anywhere shows that to be wrong.
+
+### 10.20 The companion changes of section 8, built for their size
+
+The maintainer asked how much code each of the three takes. Two were built. The third is an
+estimate. Tests are not counted in any of them.
+
+| Change | Code | Where |
+| --- | --- | --- |
+| `del` frees the ItemSpace at once (8.1) | 20 lines: a method of 19 lines on `BaseSpace` in `_mx_sys.py`, and one changed line in the `__delitem__` template | modelx. mx2cy at `d22426f` compiled the result unchanged |
+| One byte per flag (8.2) | 11 lines: 9 changed and 2 added | modelx-cython: `typedefs.py`, `transformer.py` and `_mx_sys.pxd` |
+| No cache for a Cells with a single caller (8.2) | Not built. Estimated at 100 to 150 lines | modelx-cython: `usage.py`, the rewrite of the Cells, and a key of the spec |
+
+**`del` frees at once.** The generated `__delitem__` becomes
+`self._mx_itemspaces.pop(item)._mx_release()`, and the method is:
+
+```python
+def _mx_release(self):
+    space: BaseSpace                            # typed for the compiled model
+    item: BaseSpace
+    for space in list(self._mx_walk()):
+        try:
+            items = space._mx_itemspaces
+        except AttributeError:                  # exported: a Space without parameters has none
+            items = None
+        if items:                               # nested ItemSpaces first
+            for item in list(items.values()):
+                item._mx_release()
+            items.clear()
+        space._space = None
+        space._parent = None
+        space._mx_roots.clear()
+        space._mx_cells.clear()
+        space._mx_is_cells_set = False
+```
+
+Objects of the generated classes that are alive, with the garbage collector switched off,
+after 20 points were calculated and deleted:
+
+| Model | Made | Left right after `del`, today | With the change |
+| --- | ---: | ---: | ---: |
+| `BasicTerm_SC`, exported | 20 | 20 | 0 |
+| `BasicTerm_SC`, compiled by mx2cy at `d22426f` | 20 | 20 | 0 |
+| The nested test model of section 10.8, exported | 400 | 400 | 0 |
+| A test model whose nested Space has References into its own tree (section 5.10), exported | 220 | 220 | 60 |
+
+- **The 60 that are left** are the outer ItemSpace, its child Space and its nested Space of
+  each point. The References between them still hold them together until the collector
+  runs. Clearing those needs the names of the References of each class, which the exporter
+  knows: a few more lines, not built.
+- **One text for both forms.** In the compiled model `_space`, `_mx_cells` and
+  `_mx_itemspaces` are C fields that plain Python code cannot reach. The two loop variables
+  are therefore declared as `BaseSpace`, which the exported model ignores.
+- **A reference that the script kept.** A value calculated before the `del` is still
+  returned. In the nested test model a Cells not yet calculated then raises
+  `AttributeError`, where it calculates today, because its formula goes through `_space`
+  and `_parent`. In `BasicTerm_SC` it still calculates.
+- **Not run:** the compiled form of a model with child Spaces or nested ItemSpaces.
+
+**One byte per flag.** Built in a copy of modelx-cython: a constant for the type of a flag,
+the four places that declare a flag, and the two accessors of the flags of locked Spaces.
+
+- `BasicTerm_SC`, compiled: an ItemSpace goes from 49,728 to 37,488 bytes; 59.7 µs per
+  point against 61.1 µs; the same values.
+- Locked Spaces: Python has no acquire and release pair for one byte, so the accessors use
+  `_Py_atomic_load_uint8` and `_Py_atomic_store_uint8`. On free-threaded 3.14, 8 threads over
+  300 shared ItemSpaces of a locked Space gave no wrong value in 5 rounds.
+- Four lines of the tests of modelx-cython name `bint` and may have to follow.
+
+**No cache for a Cells with a single caller.** What the estimate rests on:
+
+- The analysis: a second classifier beside the one in `usage.py`, on the same visitor and
+  resolver. It counts the call sites of each Cells and leaves out a Cells that is called in
+  a loop or a comprehension, that calls itself, whose caller has no cache, or that is in a
+  locked Space.
+- The rewrite: the Cells is put into the form that the exporter writes for a Cells without
+  a cache, which the pipeline already handles (`has_formula_def`, in eleven places).
+- A key of the spec to keep the cache of a Cells that a script calls directly.
+
+With these sizes the maintainer kept one byte per flag in the plan and took the other two
+out (decision 41).
+
+### 10.21 The sample scripts of section 5.14, run
+
+Free-threaded CPython 3.14.10, the compiled prototype of section 10.18, 4 threads, blocks of
+64. In the prototype the handle has to be switched on by hand; the rest is as in section
+5.14. "Held" counts the ItemSpace objects alive when the run ends, and "left" those alive
+after the pool has ended and the garbage collector has run.
+
+As a function of the driving script, 4,000 points. The total is 5857806.1292305505 in every
+row:
+
+| Cap | Run | Held | Left |
+| --- | --- | ---: | ---: |
+| 1 | A one-thread loop | 1 | 1 |
+| 1 | `total_pv()` | 4 | 0 |
+| 64 | A one-thread loop | 64 | 64 |
+| 64 | `total_pv()` | 256 | 0 |
+| `None` | A one-thread loop | 4,000 | 4,000 |
+| `None` | `total_pv()` | 4,000 | 4,000 |
+
+As a Cells of the model, 2,000 points. The prototype was built for this on a `BasicTerm_SC`
+that has the `Summary` Space, exported with `locked_spaces=["Data"]`. The total is
+2880846.3990904107 in every row:
+
+| Cap | Cells | Held | Left |
+| --- | --- | ---: | ---: |
+| 1 | The one-thread loop as a Cells | 1 | 1 |
+| 1 | `total_pv()` | 4 | 0 |
+| 64 | The one-thread loop as a Cells | 64 | 64 |
+| 64 | `total_pv()` | 256 | 0 |
+| `None` | The one-thread loop as a Cells | 2,000 | 2,000 |
+| `None` | `total_pv()` | 2,000 | 2,000 |
+
+- Under a cap each pool thread holds no more than the cap, and nothing is left once the
+  pool has ended. The one-thread loop runs on the main thread, whose set stays.
+- Without a cap the ItemSpaces are in the dictionary of the Space and stay there.
+- How the time falls with the number of threads is not the subject here. With mx2cy as it
+  is, it is held back by the reading of the shared arrays, fumitoh/modelx-cython#69.
+
+## 11. Open questions and what was not tested
+
+Open: nothing. Every question raised in the session is decided (section 4).
+
+Not tested:
+
+- The compiled form of the reuse of a tree; the handle for child Spaces and nested ItemSpaces;
+  marking enclosing ItemSpaces as in use; more than two levels of nesting.
+- The capped `__call__` and the handle in the pure-Python export (only the compiled form was
+  built for a single Space, and only the logic for trees).
+- A formula that raises in the middle of a point. The ItemSpace is left partly filled and the
+  next rebind clears it, by reasoning only.
+- More than 4 threads; nested Spaces under threads.
+- The ordering check with several parameters in compiled form (only the logic was run, in pure
+  Python).
+- Breaking the self-references in `del` for a Space with child Spaces.
+- `del` on a capped Space (decision 18) for an ItemSpace with child Spaces or nested
+  ItemSpaces, in the pure-Python export, and while other threads are running.
+- A change of cap (decision 19) for a Space with child Spaces or nested ItemSpaces, and in
+  the pure-Python export. It is not built for now (decision 33).
+- The cap of a nested Space copied when the outer ItemSpace is created (decision 32) in
+  generated code. Only the logic was run, in pure Python.
+
+## 12. Implementation plan by pull request
+
+A draft for the maintainer's review. Each pull request (PR) is one task, in one repository,
+small enough to be reviewed on its own. modelx is `fumitoh/modelx`; modelx-cython is
+`fumitoh/modelx-cython`.
+
+### 12.1 Rules for every PR
+
+- **Tests.** Every PR leaves the tests of its repository passing. One test of modelx fails
+  for a reason outside this work: `test_assets` in `modelx/tests/export/test_lifelib.py`,
+  where QuantLib is not installed. A second,
+  `test_compare_statements_agains_asttokens_using_lifelib`, failed on `main` at `fec516d`,
+  where this note was written, and has been fixed on `main` since (`fe1637c`).
+- **The default export does not change**, byte for byte, in any PR that is not marked
+  *golden*. `test_default_output_matches_golden` in
+  `modelx/tests/export/test_locked_spaces.py` checks it. A *golden* PR regenerates
+  `modelx/tests/export/samples/golden_exports.json` with `regenerate_golden()`.
+- **The order between the two repositories.** The CI of modelx-cython installs modelx from
+  `main` on GitHub. So where modelx changes a text that modelx-cython reads, the
+  modelx-cython PR that accepts both the old and the new text merges first. A modelx-cython
+  test that needs a new option of the exporter looks for it in the signature and is skipped
+  without it, as `export_has_locked_spaces()` does in `test_annuallife.py`.
+- **The switch is internal until F1.** `Exporter(model, path, use_item_cap=True)` reaches
+  the cap code from D2 on. `Model.export` and `export_model` get the parameter in F1.
+- **A locked Space is generated as today** (decision 39), with the switch on or off, and so
+  is every Space below it.
+- **Trees are refused until their phase.** With the switch on, a model whose parameterized
+  Space has a child Space raises `NotImplementedError` at export until G1, and one with a
+  nested parameterized Space until H1.
+- **Names.** The decided names are in decisions 13, 24, 25, 30 and 37. The names of
+  internal fields, of the per-thread record and of the handle class are placeholders in
+  section 6. Each is fixed in the PR that adds it, under the convention in force then
+  (fumitoh/modelx#308).
+- **Tests come from the session.** The prototypes and their test scripts are not in the
+  repository. Each PR writes its tests anew, after the tables of section 10 that it names.
+
+### 12.2 Overview
+
+| PR | Repository | What | After | Decisions, issues |
+| --- | --- | --- | --- | --- |
+| A1 | modelx | A parameter that starts with an underscore is refused | | 15, fumitoh/modelx#302 |
+| A2 | modelx | A Reference of the model that starts with an underscore is refused | | 26, fumitoh/modelx#303 |
+| A3 | modelx | A formula that binds `_self` is refused. Low priority | B2 | 17, fumitoh/modelx#300 |
+| B1 | modelx-cython | The name of the instance parameter is read from the package | | 16 |
+| B2 | modelx | `_self` in the generated Space methods. *Golden* | A1, B1 | 16, fumitoh/modelx#299 |
+| B3 | modelx | `_mx_val` in the cache methods. *Golden* | A1, B2 | 37, fumitoh/modelx#298 |
+| B4 | modelx-cython | `_mx_val` in the compiled cache methods | | 37, fumitoh/modelx#298 |
+| C1 | modelx-cython | One byte per flag | | 41, section 8.2 |
+| D1 | modelx | What every exported model has: the two errors and the members of the base class | | 22, 23, 24, 25, 30 |
+| D2 | modelx | The internal switch, and clearing | D1 | 13 |
+| D3 | modelx | The capped `__call__`: reuse, per thread, and the method that sets the cap | D2 | 2, 3, 5, 7, 10, 24, 31, 33, 38, 39 |
+| D4 | modelx | `del` and the discard-everything action under a cap | D3 | 11, 18, 21, 22 |
+| D5 | modelx | The ordering check and its setting | D4 | 4, 8, 25, 34 |
+| D6 | modelx | The handle, and the ItemSpace in use | D5 | 9, 21, 29, 30 |
+| E1 | modelx-cython | Compile an export that has the cap code | D6 | 14 |
+| E2 | modelx-cython | Typed request path | E1 | |
+| E3 | modelx-cython | Typed handle | E1 | 9 |
+| E4 | modelx-cython | A CI job on free-threaded Python. Optional | E1 | 3 |
+| F1 | modelx | The option becomes public, with its documentation | E3 | 13, 14, 27, 28, 31, 34, 35, 40 |
+| F2 | modelx-cython | Documentation and release | F1 | |
+| F3 | modelx | The notes of the repository | F1 | |
+| G1 | modelx | Reuse of an ItemSpace with child Spaces | D6 | 12 |
+| G2 | modelx | The handle over child Spaces | G1 | 9, 12 |
+| G3 | modelx-cython | Child Spaces in the compiled model | G2, E3 | 12 |
+| H1 | modelx | Nested ItemSpaces under an outer ItemSpace that is reused | G1 | 6, 12, 36 |
+| H2 | modelx | The cap of a nested Space | H1 | 32 |
+| H3 | modelx | The handle over nested ItemSpaces | H2, G2 | 6, 9 |
+| H4 | modelx-cython | Nested ItemSpaces in the compiled model | H3, G3 | 6 |
+
+Phases A, B and C do not depend on the cap and can go at any time, in their own order.
+Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
+the release of the option, phases G and H the trees. Decisions 1 and 14 need no code: the
+cap is a setting of the run, and nothing is added to live modelx models.
+
+### 12.3 Phase A: rules on names, in modelx itself
+
+Each has an issue of its own and touches neither the exporter's output nor modelx-cython.
+
+**A1 (modelx): A parameter that starts with an underscore is refused** (decision 15,
+fumitoh/modelx#302)
+- `is_valid_name` is applied to every parameter of a formula of a Space or of a Cells, of
+  every kind. `ValueError`, naming the parameter. An error at once, with no release that
+  only warns.
+- Files:
+  - `modelx/core/space.py`: `ItemSpaceParent.set_formula`. The new formula is made and
+    checked before the old one is deleted, so that a refusal leaves the Space as it was.
+  - `modelx/core/cells.py`: `CellsImpl.__init__`, `CellsImpl.on_set_property` and
+    `CellsImpl.reload`.
+  - The three exporter tests that set such a parameter on purpose, and the exporter code
+    that only they reach: `test_parameter_named_after_the_lock_is_rejected`,
+    `test_parameter_clashing_with_inherited_member_is_rejected` and
+    `test_private_parameter_name_is_mangled`.
+  - The reference page of formulas and parameters, the release notes (a backward
+    incompatible change), and decision 9 of `devnotes/ToolAPIDesign.md`, which is brought in
+    line.
+- Tests: each of the four places; positional, keyword-only, `*args` and `**kwargs`
+  parameters; a Space keeps its formula when the new one is refused; `read_model` of a
+  saved model with such a parameter raises and leaves no model behind.
+- It merges before the name checks of the Tool API plan. What is exposed while it is not
+  in: with B2 alone, a parameter named `_self`, which exports correctly today, gives a
+  `SyntaxError` when the exported package is imported; and a parameter can meet any name
+  that the exporter generates, as it can today (section 10.10). No model of lifelib 0.17.5
+  or of modelx's tests has such a parameter.
+
+**A2 (modelx): A Reference of the model that starts with an underscore is refused**
+(decision 26, fumitoh/modelx#303)
+- Files: `ModelImpl.set_attr` in `modelx/core/model.py`;
+  `modelx/tests/core/base/test_extattrs.py`, where 16 tests set such a name on purpose; the
+  release notes; `devnotes/ToolAPIDesign.md`.
+- Tests: `m._rate = 0.05` raises `ValueError: Invalid name '_rate'`; the `__builtins__`
+  that modelx keeps is still in place; every saved model still reads.
+
+**A3 (modelx): A formula that binds `_self` is refused** (decision 17,
+fumitoh/modelx#300)
+- Beside the check of A1: a local variable or a nested function's parameter named `_self`.
+- Low priority. It protects nothing in the exported model before B2 is in.
+
+### 12.4 Phase B: the text of every generated method
+
+**B1 (modelx-cython): The name of the instance parameter is read from the package**
+- Today `MX_SELF` in `consts.py` is the fixed string `"self"`, used in `parser.py`,
+  `transformer.py`, `tracer.py` and `usage.py`. The translator accepts generated methods
+  whose instance parameter is `self` or `_self`.
+- Tests: today's suite, and one sample whose exported text has `_self`.
+- Done when the CI passes against modelx before and after B2.
+
+**B2 (modelx): `_self` in the generated Space methods** (decision 16,
+fumitoh/modelx#299). *Golden*
+- Files: the templates of `SpaceTranslator` in `modelx/export/exporter.py`; the strings
+  that build `self.<name>`; two places of `modelx/export/transformer.py`, which also leaves
+  a `_self` written in a formula as it is. The class of the model and `_mx_sys.py` keep
+  `self`: no formula is compiled into them.
+- Tests: a parameter named `self`; a local variable and a nested function's parameter named
+  `self`; a formula that reads `_self`; each with `use_slots` on and off and with
+  `locked_spaces`.
+
+**B3 (modelx): `_mx_val` in the cache methods** (decision 37, fumitoh/modelx#298).
+*Golden*
+- Files: the four templates `cache_method_noparam`, `cache_method`,
+  `cache_method_noparam_locked` and `cache_method_locked`.
+- Tests: the reproduction of the issue. `lambda val: 2 * val` asked for 1, 2, 4 gives 2,
+  4, 8; the Cells with two parameters and the recursive one of the issue; with `use_slots`
+  on and off and with `locked_spaces`.
+- After B2 only because both regenerate the same golden file.
+
+**B4 (modelx-cython): `_mx_val` in the compiled cache methods** (decision 37,
+fumitoh/modelx#298)
+- Files: the two templates of the cache methods in `modelx_cython/transformer.py`.
+  modelx-cython builds these methods itself, so B3 does not reach the compiled model: with
+  only the exported model fixed, the compiled one still gives 2, 2, 8 (section 7).
+- Tests: the reproduction, compiled, gives 2, 4, 8.
+- Independent of B3. mx2cy compiles the export of B3 as it is.
+
+If the organizing of the prefixes (fumitoh/modelx#308) is taken up, it belongs here,
+before phase D: it renames what phase D adds, and it regenerates the same golden file.
+
+### 12.5 Phase C: one byte per flag
+
+Decision 41. Of the three companion changes of section 8, this one is in the plan. It is
+independent of the cap.
+
+**C1 (modelx-cython): One byte per flag** (decision 41, section 8.2)
+- The `_has_` flags as `unsigned char` in place of C `int`: 49,728 to 37,488 bytes for an
+  ItemSpace of `BasicTerm_SC`, at the same speed. Built in a copy of modelx-cython in
+  section 10.20: 11 lines in `typedefs.py`, `transformer.py` and `_mx_sys.pxd`.
+- The flags of locked Spaces are read and written through `_mx_load_flag` and
+  `_mx_store_flag`, which become the one-byte accessors `_Py_atomic_load_uint8` and
+  `_Py_atomic_store_uint8`. Run under 8 threads on free-threaded 3.14.
+- Tests: the values of the samples do not change; the size of an ItemSpace; the four lines
+  of the tests that name `bint`; a locked sample under threads.
+
+### 12.6 Phase D: the cap for a single Space, in the exported model
+
+All in modelx. The tests go into a new `modelx/tests/export/test_item_cap.py` and run with
+`use_slots` on and off (decision 27). The thread tests also run in the free-threaded job of
+the CI, which runs `modelx/tests/export`.
+
+**D1 (modelx): What every exported model has** (decisions 22, 23, 24, 25, 30)
+- In the hand-written `modelx/export/_mx_sys.py`:
+  - the two errors, `ItemDiscardedError(LookupError)` and `ItemInUseError(RuntimeError)`;
+  - on `BaseSpace`: `_mx_item_cap`, which is `None`; `_mx_set_item_cap(cap)`, which raises
+    `RuntimeError` saying that the model was exported without the cap code, that the
+    Space has no parameters, or that it is locked; `_mx_item_order`, which is `False`; `_mx_set_item_order(order)`,
+    which raises the same; `_mx_clear_items()`, which empties the dictionary of a
+    parameterized Space and does nothing on a Space without parameters.
+- No generated text changes. `INHERITED_ATTRS` in the exporter is computed from
+  `BaseSpace`, so the new members are kept out of `__slots__` without a change.
+- Tests, on a default export: the five members; `_mx_clear_items()` deletes every
+  ItemSpace, asking again creates and calculates again, and an object that the script kept
+  keeps its values; the errors are found in `<package>._mx_sys` and survive pickling.
+  `test_mx_sys_is_copied_verbatim` passes as it is.
+- Documentation: `_mx_clear_items()` goes into the `export_model` docstring and the
+  release notes here. It is useful without the cap: an exported model has no other way to
+  delete every ItemSpace of a Space (section 10.13).
+- modelx-cython needs no change. In the session, mx2cy at `d22426f` compiled an export
+  with the two methods and one with the two errors (sections 10.13 and 10.16); the two
+  properties were compiled in the prototype only.
+
+**D2 (modelx): The internal switch, and clearing** (decision 13)
+- `Exporter.__init__(..., use_item_cap=False)`, passed on to `SpaceTranslator`. Not in
+  `Model.export` or `export_model` yet.
+- With the switch on, each parameterized Space class gets `_mx_clear()`, generated from
+  the cache variables that the exporter already lists for `__init__` and `__slots__`, and
+  the generation number that it raises.
+- The two refusals of section 12.1 for trees.
+- Tests: after `_mx_clear()` every Cells calculates again and gives the same value, for a
+  Cells without parameters, with parameters, and without a cache; the switch off generates
+  nothing.
+
+**D3 (modelx): The capped `__call__`** (decisions 2, 3, 5, 7, 10, 24, 31, 33, 38, 39)
+- In `_mx_sys.py`: the per-thread record and `BaseSpace._mx_state()` (section 6).
+- Generated for each parameterized Space class: the fields of the cap, of the per-thread
+  store and of the order of creation; today's creation code as a method; `__call__` as in
+  section 6, without the ordering check and returning the ItemSpace itself;
+  `_mx_set_item_cap()` and `_mx_item_cap`. The method checks the value, stores it, and
+  makes the per-thread store the first time a cap is set.
+- A locked Space (decision 39): with the switch on, a locked Space and every Space below
+  it are generated as today, without the cap code. Its `_mx_set_item_cap()` is the one of
+  the base class, which raises.
+- Tests:
+  - cap `None`: the same objects and values as today;
+  - caps 1, 3 and one larger than the number of keys: every value equals the uncapped
+    one, no thread has more than the cap, the oldest created goes, and an ItemSpace that is
+    held is returned as it is;
+  - a formula that raises in the middle of a point, then the next point is right. This was
+    reasoned and not run in the session;
+  - `_mx_set_item_cap`: `ValueError` for 0, -1, `True`, 1.5 and `"1"`;
+  - 4 and 8 threads: each thread has its own set, and the totals do not depend on the
+    number of threads;
+  - lifelib `BasicTerm_SC` under caps 1 and 10 gives the values of the uncapped export;
+  - a locked parameterized Space exported with the switch: its ItemSpaces are created
+    without a cap, under the lock, with today's values; `_mx_item_cap` is `None` and the
+    method raises; an unlocked Space of the same model takes a cap.
+
+**D4 (modelx): `del` and the discard-everything action under a cap** (decisions 11,
+18, 21, 22)
+- The capped path of `__delitem__`, and `_mx_clear_items()` for a capped Space, as in
+  section 6. They raise the generation of what they discard, which D6 reads.
+- Tests: the table of section 5.11; `KeyError` for a key that the thread does not hold;
+  after the action nothing is held, the objects are kept and reused; with cap `None` the
+  dictionary is emptied; another thread's set is not touched.
+
+**D5 (modelx): The ordering check and its setting** (decisions 4, 8, 25, 34)
+- The check for several parameters, written once in `_mx_sys.py` (section 5.3). In the
+  generated `__call__`: the inline form for a Space with one parameter, and a call of the
+  shared one otherwise. `_mx_set_item_order()` and `_mx_item_order`, which check the value
+  and store it. `ItemDiscardedError`.
+- Tests:
+  - every sequence of requests up to a length of 7 for small Spaces, against a
+    specification that remembers every key (section 10.14);
+  - both directions, taken from the first step; several parameters as nested loops, each in
+    its own direction;
+  - the setting: `True`, `False`, a tuple of names; `ValueError` for a bare string, an empty
+    tuple, a repeated name and an unknown name;
+  - `del` of the key asked for last, then that key again; the check starts afresh after the
+    discard-everything action;
+  - two threads in opposite directions.
+
+**D6 (modelx): The handle, and the ItemSpace in use** (decisions 9, 21, 29, 30)
+- Generated for each parameterized Space class: a handle class with one forwarding method
+  per Cells and `__getattr__` for the rest. It raises `ItemDiscardedError` when its
+  ItemSpace was discarded, and marks the ItemSpace as in use during a call from outside.
+- `__call__`, `__delitem__` and `_mx_clear_items()` raise `ItemInUseError` where an
+  ItemSpace in use would be discarded.
+- With a cap `__call__` returns the handle, one per ItemSpace and generation. Without a cap
+  it returns the ItemSpace itself, as today.
+- To settle in the PR: the name of the handle class, which is a new kind of generated name
+  (fumitoh/modelx#308); and what the handle gives for modelx's own names such as `_space`
+  and `_parent`.
+- Tests: the four misuses of section 5.4 raise where they returned wrong values; a formula
+  that asks for more points than the cap holds raises; handles go stale at once after
+  `del` and after the discard-everything action; the handle of an ItemSpace that is held
+  keeps working; `hasattr` and `getattr` with a default raise on a stale handle; the type of
+  what `Space[args]` returns with and without a cap.
+
+### 12.7 Phase E: the cap for a single Space, in the compiled model
+
+All in modelx-cython, after D6. The tests export with the internal switch and are skipped
+where modelx does not have it.
+
+**E1 (modelx-cython): Compile an export that has the cap code**
+- A capped class is recognised from the exported package, as a locked one is from the
+  assignment of `_mx_lock`. No option is added to `mx2cy`.
+- The new fields are declared in the generated `.pxd`, and the per-thread record in
+  `_mx_sys.pxd`.
+- `_mx_clear` is generated anew from the compiled cache layout: `memset` for the flag
+  arrays, `None` for dictionaries and objects, nothing for a Cells without a cache. The
+  exported body cannot be compiled as it is, because the caches are C arrays there;
+  `remove_cache_assigns` in `transformer.py` already does the same for `__init__`.
+- The rest of the cap code is compiled as the exporter wrote it.
+- Files: `parser.py`, `builder.py`, `transformer.py`, `_mx_sys.pxd`.
+- Tests: `samples/basicterm_sc` with caps `None`, 1 and 10 gives the values of the exported
+  model; the tests of D3 to D6 that apply, on the compiled model.
+- Done when a capped export compiles and gives the right values. Speed is not yet the aim.
+
+**E2 (modelx-cython): Typed request path**
+- C types for the fields and the local variables of the capped `__call__` and
+  `__delitem__`; the per-thread record as an extension class; the ordering check of a Space
+  with one integer parameter on C integers; the field of the cap declared `readonly`.
+- Tests and figures, for `BasicTerm_SC` as in section 10: a point under a cap of 1 within
+  the variation of the uncapped model (57 µs in the session); a request for an ItemSpace
+  that is held about 70 ns; the ordering check with several parameters, which the session
+  ran as logic only.
+
+**E3 (modelx-cython): Typed handle**
+- The handle as an extension class, with its methods typed so that they call the compiled
+  Cells directly: 0.02 µs per call from outside in the session, against 0.38 µs for a
+  handle that looks the Cells up by name (section 10.3).
+
+**E4 (modelx-cython): A CI job on free-threaded Python**
+- The CI has none today. A job on Python 3.14t that builds and runs the capped and the
+  locked samples under threads.
+
+### 12.8 Phase F: the release of the option
+
+**F1 (modelx): The option becomes public** (decisions 13, 14, 27, 28, 31, 34, 35, 40)
+- `use_item_cap` in `Model.export` and `export_model`.
+- The `export_model` docstring: what the option generates; the members that a script uses
+  and where the errors are; the rules of sections 5.3 to 5.8, 5.11 and 5.12; that a locked
+  Space has no cap (decision 39); and the three rules that only the documentation states:
+  a Reference of a Space is assigned only before any run, a Reference of the model is not
+  changed, and the cap and the setting of the ordering check are changed only before any
+  calculation.
+- Golden files for the output with the option on, beside those of the default output.
+- A sample for threads in the documentation, after section 5.14.
+- The release notes.
+- Decision 40: it merges once E3 is in. A model whose only parameterized Space has no
+  child Space, such as `BasicTerm_SC`, is then served in both forms. The two refusals for
+  trees are documented, and each leaves the documentation in the PR that lifts it, G1 and
+  H1.
+
+**F2 (modelx-cython): Documentation and release**
+- The README; a lower bound on modelx in `pyproject.toml`; the release.
+
+**F3 (modelx): The notes of the repository**
+- `devnotes/DependentPackages.md`, section 2.2: the new members of `_mx_sys.py`, the new
+  generated names and the option. The status line of this note.
+
+### 12.9 Phase G: child Spaces
+
+**G1 (modelx): Reuse of an ItemSpace with child Spaces** (decision 12, section 5.9)
+- The first refusal of section 12.1 goes.
+- `_mx_clear()` for the class of every Space below a parameterized one. When an ItemSpace
+  is reused, every Space of its tree is cleared (step 1) and gets the new arguments (step
+  2), by direct calls that the exporter writes from the static tree. `del` and the
+  discard-everything action do the same for a tree.
+- Tests: the test model of section 10.8 without its nested Space; each step left out is
+  caught by a test, since leaving one out gave wrong values with no error; a Cells of a
+  child Space that reads the arguments; a formula of a child Space that raises.
+- To settle in the PR: a locked Space below a capped Space, which the exporter allows today
+  with a warning. Proposed: it is cleared like every other Space of the tree.
+- The refusal for child Spaces leaves the `export_model` docstring; a line in the release
+  notes.
+
+**G2 (modelx): The handle over child Spaces** (decisions 9, 12)
+- `handle.Child` is a handle on the child Space of that ItemSpace, generated per child
+  Space class. It goes stale when the ItemSpace is reused, and a call through it marks the
+  ItemSpace as in use.
+- Tests: the kept reference of section 5.9 (0.03 for 0.02) raises.
+
+**G3 (modelx-cython): Child Spaces in the compiled model**
+- `_mx_clear` for the classes of the child Spaces, the typed tree reuse, and the handles of
+  G2 as extension classes. The compiled form of the reuse of a tree was not built in the
+  session.
+
+### 12.10 Phase H: nested ItemSpaces
+
+**H1 (modelx): Nested ItemSpaces under an outer ItemSpace that is reused** (decisions
+6, 12, 36, section 5.10)
+- The second refusal of section 12.1 goes.
+- When the outer ItemSpace is reused, every parameterized Space in its tree discards its
+  ItemSpaces and keeps the objects, with or without a cap of its own (step 3). A nested
+  ItemSpace that is reused gets the arguments of its enclosing ItemSpaces again (step 4).
+- `del` of a nested ItemSpace whose Space has no cap drops the object, as today (decision
+  36).
+- Tests: the nested test model of section 10.8 with outer caps 1, 3 and 5 and no nested
+  cap; each of the two steps left out is caught by a test; lifelib `TradLife_A_EX1` over 12
+  model points gives the same values and creates 161 nested objects in place of 1,921.
+- To settle in the PR: a locked nested Space below a capped Space. It has no cap code
+  (decision 39). Proposed: its ItemSpaces are dropped when the outer ItemSpace is reused.
+- The refusal for nested ItemSpaces leaves the `export_model` docstring; a line in the
+  release notes.
+
+**H2 (modelx): The cap of a nested Space** (decision 32)
+- The cap and the setting of the ordering check are copied when the outer ItemSpace is
+  created, in the step that copies the References. A nested Space object makes its
+  per-thread store when it takes a cap. The ordering check of a nested Space starts afresh
+  when its outer ItemSpace is reused.
+- Tests: the 8 combinations of an outer and a nested cap of section 10.18, with the cap
+  found on every copy; `TradLife_A_EX1` with a nested cap of 10, which is what it needs,
+  and of 8, which raises with the check on; an outer Space without a cap and a nested one
+  with a cap, under threads.
+
+**H3 (modelx): The handle over nested ItemSpaces** (decisions 6, 9)
+- A handle to a nested ItemSpace, to a child Space of one, or to the nested Space itself
+  is valid only while every enclosing ItemSpace is unchanged: one comparison per level. A
+  call into a nested ItemSpace marks its enclosing ItemSpaces as in use.
+- Tests: the kept reference of section 5.10 (311.69 for 305.89) raises; three levels of
+  nesting, which the session did not run.
+
+**H4 (modelx-cython): Nested ItemSpaces in the compiled model**
+- The compiled form of H1 to H3, not built in the session. In the compiled model an
+  ItemSpace is far larger and costlier to create than in the exported one, so keeping the
+  nested objects matters more there; the PR measures it for `TradLife_A_EX1`.
+
+### 12.11 Not in this plan
+
+Each is a task of its own.
+
+- A cap that can change between runs: fumitoh/modelx#307.
+- A Reference that can be assigned after a run: fumitoh/modelx#304, which needs a way to
+  clear the values of an exported model, fumitoh/modelx#116.
+- Organizing the prefixes and the fixed names: fumitoh/modelx#308 (see phase B).
+- Assigning a Reference of the model in an exported model: fumitoh/modelx#305.
+- The References of a nested Space to its enclosing Space, in modelx itself:
+  fumitoh/modelx#297.
+- A macro named `mx_model`: fumitoh/modelx#306.
+- `x in Space` and `list(Space)` that never end: fumitoh/modelx-cython#70.
+- `del` that frees the ItemSpace at once (section 8.1), taken out by decision 41. It is 20
+  lines, but a reference that a script kept to a deleted ItemSpace could no longer
+  calculate through `_space` or `_parent` (section 10.20). Without it the garbage collector
+  still frees the ItemSpace, at its next run. No issue is open for it.
+- No cache for a Cells with a single caller (section 8.2), taken out by decision 41. Not
+  built, and estimated at 100 to 150 lines (section 10.20). No issue is open for it.
