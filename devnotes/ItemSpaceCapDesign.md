@@ -2951,10 +2951,11 @@ small enough to be reviewed on its own. modelx is `fumitoh/modelx`; modelx-cytho
 
 ### 12.1 Rules for every PR
 
-- **Tests.** Every PR leaves the tests of its repository passing. On modelx `main` two
-  tests fail for reasons outside this work: `test_assets` in
-  `modelx/tests/export/test_lifelib.py` where QuantLib is not installed, and
-  `test_compare_statements_agains_asttokens_using_lifelib`.
+- **Tests.** Every PR leaves the tests of its repository passing. One test of modelx fails
+  for a reason outside this work: `test_assets` in `modelx/tests/export/test_lifelib.py`,
+  where QuantLib is not installed. A second,
+  `test_compare_statements_agains_asttokens_using_lifelib`, failed on `main` at `fec516d`,
+  where this note was written, and has been fixed on `main` since (`fe1637c`).
 - **The default export does not change**, byte for byte, in any PR that is not marked
   *golden*. `test_default_output_matches_golden` in
   `modelx/tests/export/test_locked_spaces.py` checks it. A *golden* PR regenerates
