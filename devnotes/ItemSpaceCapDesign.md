@@ -147,7 +147,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 12 | What reuse does to a tree | For child Spaces, steps 1 and 2 of section 5.9. For nested ItemSpaces, steps 3 and 4 of section 5.10, with the nested objects reused even without a cap. |
 | 13 | Where the generated code is switched on | By an export option, `use_item_cap`, that is True or False. True: the cap code is generated for every parameterized Space and the Spaces below it, and the cap is a run-time setting whose default, `None`, takes the path without a cap. False: no cap code is generated at all. The maintainer first decided against an option and then reversed that, because of what the cap code adds to the generated code (sections 7 and 10.9). The option is off by default. |
 | 14 | Which models | The exported model and its compiled version only. Live modelx models are not supported. |
-| 15 | Names of parameters | No parameter of a Space or of a Cells may start with an underscore. modelx itself refuses such a parameter where a formula is set. The exporter does not check it, as it does not check other names. This keeps the names that the exporter generates apart from the model's own (section 7). It is a task of its own, fumitoh/modelx#302: the maintainer first made it the first step of section 12 and then took it out. The steps of section 12 rely on it. It merges before the Tool API plan. |
+| 15 | Names of parameters | No parameter of a Space or of a Cells may start with an underscore. modelx itself refuses such a parameter where a formula is set. The exporter does not check it, as it does not check other names. This keeps the names that the exporter generates apart from the model's own (section 7). It is a task of its own, fumitoh/modelx#302, and PR A1 of section 12: the maintainer first made it the first step of the cap work and then took it out. The other PRs rely on it. It merges before the Tool API plan. |
 | 16 | The instance parameter of a generated Space method | `_self` instead of `self`, so that the name `self` in a formula cannot meet it (section 7, fumitoh/modelx#299). |
 | 17 | A formula that binds `_self` | modelx refuses it where the formula is set. An edge case, so its priority is low (section 7, fumitoh/modelx#300). |
 | 18 | `del Space[args]` on a capped Space | It discards that ItemSpace now, in the set of the calling thread. Its object is kept and is the first to be reused (section 5.11). |
@@ -158,7 +158,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 23 | A model exported without the cap code | Setting a cap raises an error that says the model was exported without the cap code. The discard-everything action exists and empties the dictionary of the Space. Both are plain methods of the hand-written base class, so the generated classes stay as they are today (sections 5.8 and 7). |
 | 24 | The run-time names | `Space._mx_set_item_cap(cap)` sets the cap and `Space._mx_item_cap` reads it. `Space._mx_clear_items()` is the discard-everything action, named after `clear_items()` of modelx. They keep the `_mx_` prefix because they are on the Space object beside the model's own names (sections 6 and 7). |
 | 25 | The ordering check: its default and its setting | It is on by default for a capped Space. `Space._mx_set_item_order(order)` sets it and `Space._mx_item_order` reads it. It takes `True` for every parameter in the declared order, `False` for no check, or a tuple of parameter names, most significant first. Changing it discards every ItemSpace of the Space, as a change of cap does; with decision 33 a change stores the value and discards nothing. On a model exported without the cap code it reads `False`, and setting it raises (section 5.3). |
-| 26 | A Reference of the model whose name starts with an underscore | modelx refuses it, with an error at once and no release that only warns, as for decision 15. It is a task of its own, fumitoh/modelx#303, outside the steps of section 12. The two other routes that take such a name, `new_space(refs=)` and a Reference that a Space formula returns, are left as they are, because the exported model does not support such a Reference anyway (section 10.10). |
+| 26 | A Reference of the model whose name starts with an underscore | modelx refuses it, with an error at once and no release that only warns, as for decision 15. It is a task of its own, fumitoh/modelx#303, and PR A2 of section 12. The two other routes that take such a name, `new_space(refs=)` and a Reference that a Space formula returns, are left as they are, because the exported model does not support such a Reference anyway (section 10.10). |
 | 27 | `use_item_cap=True` together with `use_slots=False` | Allowed. The cap code is generated in the output without `__slots__` too (section 7). |
 | 28 | Assigning a Reference of an exported or a compiled model | A Reference of a Space may be assigned only before any run: before any Cells is calculated and before any ItemSpace is created. A Reference of the model is not changed. Any other change is made in the modelx model, which is then exported and compiled again. The rule is stated in the documentation; the models do not refuse an assignment. Allowing more is for later: fumitoh/modelx#304 for a Space, fumitoh/modelx#305 for the model (section 10.15). |
 | 29 | Turning the handle off | Not possible. A Space with a cap always returns the handle (section 5.4). |
@@ -2704,46 +2704,423 @@ Not tested:
 - The cap of a nested Space copied when the outer ItemSpace is created (decision 32) in
   generated code. Only the logic was run, in pure Python.
 
-## 12. Suggested order of work
+## 12. Implementation plan by pull request
 
-The rule on parameter names (decision 15) is not one of these steps. It is a task of its
-own, fumitoh/modelx#302: a parameter of a Space or of a Cells that starts with an underscore
-is refused where the formula is set, in modelx itself, with its tests, the tests it changes,
-the documentation and the release note (section 7). It touches neither the exporter nor
-modelx-cython, and it merges before the Tool API plan. The rule on the References of the
-model (decision 26, fumitoh/modelx#303) is a task of its own as well.
+A draft for the maintainer's review. Each pull request (PR) is one task, in one repository,
+small enough to be reviewed on its own. modelx is `fumitoh/modelx`; modelx-cython is
+`fumitoh/modelx-cython`.
 
-The steps below rely on it. What is exposed while it is not in:
+### 12.1 Rules for every PR
 
-- **Step 1.** A parameter named `_self` exports correctly today. With step 1 alone it gives a
-  `SyntaxError` when the exported package is imported (section 10.10).
-- **Steps 3 to 5.** They add attributes, methods and local variables whose names start with
-  `_mx_`. A parameter of the same name can meet them, as it can meet today's generated
-  names (section 10.10).
+- **Tests.** Every PR leaves the tests of its repository passing. On modelx `main` two
+  tests fail for reasons outside this work: `test_assets` in
+  `modelx/tests/export/test_lifelib.py` where QuantLib is not installed, and
+  `test_compare_statements_agains_asttokens_using_lifelib`.
+- **The default export does not change**, byte for byte, in any PR that is not marked
+  *golden*. `test_default_output_matches_golden` in
+  `modelx/tests/export/test_locked_spaces.py` checks it. A *golden* PR regenerates
+  `modelx/tests/export/samples/golden_exports.json` with `regenerate_golden()`.
+- **The order between the two repositories.** The CI of modelx-cython installs modelx from
+  `main` on GitHub. So where modelx changes a text that modelx-cython reads, the
+  modelx-cython PR that accepts both the old and the new text merges first. A modelx-cython
+  test that needs a new option of the exporter looks for it in the signature and is skipped
+  without it, as `export_has_locked_spaces()` does in `test_annuallife.py`.
+- **The switch is internal until H1.** `Exporter(model, path, use_item_cap=True)` reaches
+  the cap code from D2 on. `Model.export` and `export_model` get the parameter in H1.
+- **Trees are refused until their phase.** With the switch on, a model whose parameterized
+  Space has a child Space raises `NotImplementedError` at export until F1, and one with a
+  nested parameterized Space until G1.
+- **Names.** The decided names are in decisions 13, 24, 25, 30 and 37. The names of
+  internal fields, of the per-thread record and of the handle class are placeholders in
+  section 6. Each is fixed in the PR that adds it, under the convention in force then
+  (fumitoh/modelx#308).
+- **Tests come from the session.** The prototypes and their test scripts are not in the
+  repository. Each PR writes its tests anew, after the tables of section 10 that it names.
 
-No model of lifelib 0.17.5 or of modelx's tests has a parameter that starts with an
-underscore.
+### 12.2 Overview
 
-1. The instance parameter `_self` (decision 16, fumitoh/modelx#299), with `_mx_val` for
-   the local variable `val` (decision 37, fumitoh/modelx#298) if that is not fixed earlier.
-   Both change the text of every generated Space class, so the golden files are regenerated
-   once and modelx-cython changes in step. The cap code of steps 3 to 5 is then written with
-   `_self` from the start. Organizing the prefixes (fumitoh/modelx#308) changes the same
-   text again, so it saves a regeneration if it is done in the same round.
-2. `del` that frees at once (8.1) and the smaller caches (8.2). Small, independent, no API.
-3. The cap for a single Space in the exporter and in modelx-cython: the export option
-   `use_item_cap` (decision 13), clearing, the capped
-   `__call__` and `__delitem__`, the per-thread record, the ordering check and its setting
-   (decisions 8 and 25), the method that
-   sets the cap (decisions 24, 31 and 33), the discard-everything action (decisions 11, 21 and 22), the
-   generated handle, the two error classes in `_mx_sys.py` (decision 30), and the two methods
-   of the base class for a model exported without the cap code (decision 23).
-4. Child Spaces: steps 1 and 2 of 5.9, and the handle over the child Spaces.
-5. Nested ItemSpaces: steps 3 and 4 of 5.10, their caps (decision 32), and the handle over them.
+| PR | Repository | What | After | Decisions, issues |
+| --- | --- | --- | --- | --- |
+| A1 | modelx | A parameter that starts with an underscore is refused | | 15, fumitoh/modelx#302 |
+| A2 | modelx | A Reference of the model that starts with an underscore is refused | | 26, fumitoh/modelx#303 |
+| A3 | modelx | A formula that binds `_self` is refused. Low priority | B2 | 17, fumitoh/modelx#300 |
+| B1 | modelx-cython | The name of the instance parameter is read from the package | | 16 |
+| B2 | modelx | `_self` in the generated Space methods. *Golden* | A1, B1 | 16, fumitoh/modelx#299 |
+| B3 | modelx | `_mx_val` in the cache methods. *Golden* | A1, B2 | 37, fumitoh/modelx#298 |
+| B4 | modelx-cython | `_mx_val` in the compiled cache methods | | 37, fumitoh/modelx#298 |
+| C1 | modelx | `del` frees the ItemSpace at once. *Golden*. Optional | B3 | section 8.1 |
+| C2 | modelx-cython | One byte per flag. Optional | | section 8.2 |
+| C3 | modelx-cython | No cache for a Cells with a single caller. Optional | | section 8.2 |
+| D1 | modelx | What every exported model has: the two errors and the members of the base class | | 22, 23, 24, 25, 30 |
+| D2 | modelx | The internal switch, and clearing | D1 | 13 |
+| D3 | modelx | The capped `__call__`: reuse, per thread, and the method that sets the cap | D2 | 2, 3, 5, 7, 10, 24, 31, 33, 38 |
+| D4 | modelx | `del` and the discard-everything action under a cap | D3 | 11, 18, 21, 22 |
+| D5 | modelx | The ordering check and its setting | D4 | 4, 8, 25, 34 |
+| D6 | modelx | The handle, and the ItemSpace in use | D5 | 9, 21, 29, 30 |
+| E1 | modelx-cython | Compile an export that has the cap code | D6 | 14 |
+| E2 | modelx-cython | Typed request path | E1 | |
+| E3 | modelx-cython | Typed handle | E1 | 9 |
+| E4 | modelx-cython | A CI job on free-threaded Python. Optional | E1 | 3 |
+| F1 | modelx | Reuse of an ItemSpace with child Spaces | D6 | 12 |
+| F2 | modelx | The handle over child Spaces | F1 | 9, 12 |
+| F3 | modelx-cython | Child Spaces in the compiled model | F2, E3 | 12 |
+| G1 | modelx | Nested ItemSpaces under an outer ItemSpace that is reused | F1 | 6, 12, 36 |
+| G2 | modelx | The cap of a nested Space | G1 | 32 |
+| G3 | modelx | The handle over nested ItemSpaces | G2, F2 | 6, 9 |
+| G4 | modelx-cython | Nested ItemSpaces in the compiled model | G3, F3 | 6 |
+| H1 | modelx | The option becomes public, with its documentation | E3 at the earliest | 13, 14, 27, 28, 31, 34, 35 |
+| H2 | modelx-cython | Documentation and release | H1 | |
+| H3 | modelx | The notes of the repository | H1 | |
 
-Low priority, at any time: modelx refuses a formula that binds `_self` (decision 17,
-fumitoh/modelx#300). It is an edge case, and it protects nothing in the exported model
-before step 1 is in.
+Phases A, B and C do not depend on the cap and can go at any time, in their own order.
+Phase D is the cap in the exported model, phase E the same in the compiled model, phases F
+and G the trees, phase H the release. Decisions 1 and 14 need no code: the cap is a setting
+of the run, and nothing is added to live modelx models.
 
-Later, each a task of its own: a cap that can change between runs (fumitoh/modelx#307) and
-a Reference that can be assigned after a run (fumitoh/modelx#304).
+### 12.3 Phase A: rules on names, in modelx itself
+
+Each has an issue of its own and touches neither the exporter's output nor modelx-cython.
+
+**A1 (modelx): A parameter that starts with an underscore is refused** (decision 15,
+fumitoh/modelx#302)
+- `is_valid_name` is applied to every parameter of a formula of a Space or of a Cells, of
+  every kind. `ValueError`, naming the parameter. An error at once, with no release that
+  only warns.
+- Files:
+  - `modelx/core/space.py`: `ItemSpaceParent.set_formula`. The new formula is made and
+    checked before the old one is deleted, so that a refusal leaves the Space as it was.
+  - `modelx/core/cells.py`: `CellsImpl.__init__`, `CellsImpl.on_set_property` and
+    `CellsImpl.reload`.
+  - The three exporter tests that set such a parameter on purpose, and the exporter code
+    that only they reach: `test_parameter_named_after_the_lock_is_rejected`,
+    `test_parameter_clashing_with_inherited_member_is_rejected` and
+    `test_private_parameter_name_is_mangled`.
+  - The reference page of formulas and parameters, the release notes (a backward
+    incompatible change), and decision 9 of `devnotes/ToolAPIDesign.md`, which is brought in
+    line.
+- Tests: each of the four places; positional, keyword-only, `*args` and `**kwargs`
+  parameters; a Space keeps its formula when the new one is refused; `read_model` of a
+  saved model with such a parameter raises and leaves no model behind.
+- It merges before the name checks of the Tool API plan. What is exposed while it is not
+  in: with B2 alone, a parameter named `_self`, which exports correctly today, gives a
+  `SyntaxError` when the exported package is imported; and a parameter can meet any name
+  that the exporter generates, as it can today (section 10.10). No model of lifelib 0.17.5
+  or of modelx's tests has such a parameter.
+
+**A2 (modelx): A Reference of the model that starts with an underscore is refused**
+(decision 26, fumitoh/modelx#303)
+- Files: `ModelImpl.set_attr` in `modelx/core/model.py`;
+  `modelx/tests/core/base/test_extattrs.py`, where 16 tests set such a name on purpose; the
+  release notes; `devnotes/ToolAPIDesign.md`.
+- Tests: `m._rate = 0.05` raises `ValueError: Invalid name '_rate'`; the `__builtins__`
+  that modelx keeps is still in place; every saved model still reads.
+
+**A3 (modelx): A formula that binds `_self` is refused** (decision 17,
+fumitoh/modelx#300)
+- Beside the check of A1: a local variable or a nested function's parameter named `_self`.
+- Low priority. It protects nothing in the exported model before B2 is in.
+
+### 12.4 Phase B: the text of every generated method
+
+**B1 (modelx-cython): The name of the instance parameter is read from the package**
+- Today `MX_SELF` in `consts.py` is the fixed string `"self"`, used in `parser.py`,
+  `transformer.py`, `tracer.py` and `usage.py`. The translator accepts generated methods
+  whose instance parameter is `self` or `_self`.
+- Tests: today's suite, and one sample whose exported text has `_self`.
+- Done when the CI passes against modelx before and after B2.
+
+**B2 (modelx): `_self` in the generated Space methods** (decision 16,
+fumitoh/modelx#299). *Golden*
+- Files: the templates of `SpaceTranslator` in `modelx/export/exporter.py`; the strings
+  that build `self.<name>`; two places of `modelx/export/transformer.py`, which also leaves
+  a `_self` written in a formula as it is. The class of the model and `_mx_sys.py` keep
+  `self`: no formula is compiled into them.
+- Tests: a parameter named `self`; a local variable and a nested function's parameter named
+  `self`; a formula that reads `_self`; each with `use_slots` on and off and with
+  `locked_spaces`.
+
+**B3 (modelx): `_mx_val` in the cache methods** (decision 37, fumitoh/modelx#298).
+*Golden*
+- Files: the four templates `cache_method_noparam`, `cache_method`,
+  `cache_method_noparam_locked` and `cache_method_locked`.
+- Tests: the reproduction of the issue. `lambda val: 2 * val` asked for 1, 2, 4 gives 2,
+  4, 8; the Cells with two parameters and the recursive one of the issue; with `use_slots`
+  on and off and with `locked_spaces`.
+- After B2 only because both regenerate the same golden file.
+
+**B4 (modelx-cython): `_mx_val` in the compiled cache methods** (decision 37,
+fumitoh/modelx#298)
+- Files: the two templates of the cache methods in `modelx_cython/transformer.py`.
+  modelx-cython builds these methods itself, so B3 does not reach the compiled model: with
+  only the exported model fixed, the compiled one still gives 2, 2, 8 (section 7).
+- Tests: the reproduction, compiled, gives 2, 4, 8.
+- Independent of B3. mx2cy compiles the export of B3 as it is.
+
+If the organizing of the prefixes (fumitoh/modelx#308) is taken up, it belongs here,
+before phase D: it renames what phase D adds, and it regenerates the same golden file.
+
+### 12.5 Phase C: the companion changes of section 8
+
+Proposed in section 8 and not among the decisions. Each is independent of the cap and of
+the others.
+
+**C1 (modelx): `del` frees the ItemSpace at once** (section 8.1). *Golden*
+- The generated `__delitem__` breaks the ItemSpace's references to itself, `_space` and its
+  own entry in `_mx_roots`, in every Space of its tree, before it takes the ItemSpace out
+  of the dictionary. The walk can be one method of `BaseSpace`, so that the generated text
+  gains one line.
+- Tests: with the garbage collector switched off, a weak reference to the ItemSpace is
+  dead right after `del`; the same for an ItemSpace with child Spaces and with nested
+  ItemSpaces, which was not tried in the session; values unchanged.
+- To settle in the PR: a reference that a script kept to the deleted ItemSpace. Today it
+  still calculates. With `_space` broken, a Cells of it that reads `_space` no longer can.
+- modelx-cython: the PR checks that mx2cy compiles the new text. The session made the
+  change by hand in compiled code (section 10.7).
+- After B3 only because both regenerate the same golden file.
+
+**C2 (modelx-cython): One byte per flag** (section 8.2)
+- The `_has_` arrays as `unsigned char` in place of C `int`: 49,728 to 37,488 bytes for an
+  ItemSpace of `BasicTerm_SC`, at the same speed.
+- To settle in the PR: the flags of locked Spaces are read and written through
+  `_mx_load_flag` and `_mx_store_flag`, which are declared for `int`.
+
+**C3 (modelx-cython): No cache for a Cells with a single caller** (section 8.2)
+- A Cells with exactly one call site in the model, outside any loop, gets no cache.
+  `usage.py` already resolves the call sites. The session only emulated it, by switching
+  the cache off by hand on 9 Cells. The largest of the three, and the one that changes what
+  a compiled model keeps.
+
+### 12.6 Phase D: the cap for a single Space, in the exported model
+
+All in modelx. The tests go into a new `modelx/tests/export/test_item_cap.py` and run with
+`use_slots` on and off (decision 27). The thread tests also run in the free-threaded job of
+the CI, which runs `modelx/tests/export`.
+
+**D1 (modelx): What every exported model has** (decisions 22, 23, 24, 25, 30)
+- In the hand-written `modelx/export/_mx_sys.py`:
+  - the two errors, `ItemDiscardedError(LookupError)` and `ItemInUseError(RuntimeError)`;
+  - on `BaseSpace`: `_mx_item_cap`, which is `None`; `_mx_set_item_cap(cap)`, which raises
+    `RuntimeError` saying that the model was exported without the cap code or that the
+    Space has no parameters; `_mx_item_order`, which is `False`; `_mx_set_item_order(order)`,
+    which raises the same; `_mx_clear_items()`, which empties the dictionary of a
+    parameterized Space and does nothing on a Space without parameters.
+- No generated text changes. `INHERITED_ATTRS` in the exporter is computed from
+  `BaseSpace`, so the new members are kept out of `__slots__` without a change.
+- Tests, on a default export: the five members; `_mx_clear_items()` deletes every
+  ItemSpace, asking again creates and calculates again, and an object that the script kept
+  keeps its values; the errors are found in `<package>._mx_sys` and survive pickling.
+  `test_mx_sys_is_copied_verbatim` passes as it is.
+- Documentation: `_mx_clear_items()` goes into the `export_model` docstring and the
+  release notes here. It is useful without the cap: an exported model has no other way to
+  delete every ItemSpace of a Space (section 10.13).
+- modelx-cython needs no change. In the session, mx2cy at `d22426f` compiled an export
+  with the two methods and one with the two errors (sections 10.13 and 10.16); the two
+  properties were compiled in the prototype only.
+
+**D2 (modelx): The internal switch, and clearing** (decision 13)
+- `Exporter.__init__(..., use_item_cap=False)`, passed on to `SpaceTranslator`. Not in
+  `Model.export` or `export_model` yet.
+- With the switch on, each parameterized Space class gets `_mx_clear()`, generated from
+  the cache variables that the exporter already lists for `__init__` and `__slots__`, and
+  the generation number that it raises.
+- The two refusals of section 12.1 for trees.
+- Tests: after `_mx_clear()` every Cells calculates again and gives the same value, for a
+  Cells without parameters, with parameters, and without a cache; the switch off generates
+  nothing.
+
+**D3 (modelx): The capped `__call__`** (decisions 2, 3, 5, 7, 10, 24, 31, 33, 38)
+- In `_mx_sys.py`: the per-thread record and `BaseSpace._mx_state()` (section 6).
+- Generated for each parameterized Space class: the fields of the cap, of the per-thread
+  store and of the order of creation; today's creation code as a method; `__call__` as in
+  section 6, without the ordering check and returning the ItemSpace itself;
+  `_mx_set_item_cap()` and `_mx_item_cap`. The method checks the value, stores it, and
+  makes the per-thread store the first time a cap is set.
+- To settle in the PR: `locked_spaces` together with the switch. A capped Space cannot be a
+  locked Space (section 5.5), and both replace `__call__`. Proposed: with the switch on,
+  the export refuses a `locked_spaces` entry that is a parameterized Space or lies below
+  one.
+- Tests:
+  - cap `None`: the same objects and values as today;
+  - caps 1, 3 and one larger than the number of keys: every value equals the uncapped
+    one, no thread has more than the cap, the oldest created goes, and an ItemSpace that is
+    held is returned as it is;
+  - a formula that raises in the middle of a point, then the next point is right. This was
+    reasoned and not run in the session;
+  - `_mx_set_item_cap`: `ValueError` for 0, -1, `True`, 1.5 and `"1"`;
+  - 4 and 8 threads: each thread has its own set, and the totals do not depend on the
+    number of threads;
+  - lifelib `BasicTerm_SC` under caps 1 and 10 gives the values of the uncapped export.
+
+**D4 (modelx): `del` and the discard-everything action under a cap** (decisions 11,
+18, 21, 22)
+- The capped path of `__delitem__`, and `_mx_clear_items()` for a capped Space, as in
+  section 6. They raise the generation of what they discard, which D6 reads.
+- Tests: the table of section 5.11; `KeyError` for a key that the thread does not hold;
+  after the action nothing is held, the objects are kept and reused; with cap `None` the
+  dictionary is emptied; another thread's set is not touched.
+
+**D5 (modelx): The ordering check and its setting** (decisions 4, 8, 25, 34)
+- The check for several parameters, written once in `_mx_sys.py` (section 5.3). In the
+  generated `__call__`: the inline form for a Space with one parameter, and a call of the
+  shared one otherwise. `_mx_set_item_order()` and `_mx_item_order`, which check the value
+  and store it. `ItemDiscardedError`.
+- Tests:
+  - every sequence of requests up to a length of 7 for small Spaces, against a
+    specification that remembers every key (section 10.14);
+  - both directions, taken from the first step; several parameters as nested loops, each in
+    its own direction;
+  - the setting: `True`, `False`, a tuple of names; `ValueError` for a bare string, an empty
+    tuple, a repeated name and an unknown name;
+  - `del` of the key asked for last, then that key again; the check starts afresh after the
+    discard-everything action;
+  - two threads in opposite directions.
+
+**D6 (modelx): The handle, and the ItemSpace in use** (decisions 9, 21, 29, 30)
+- Generated for each parameterized Space class: a handle class with one forwarding method
+  per Cells and `__getattr__` for the rest. It raises `ItemDiscardedError` when its
+  ItemSpace was discarded, and marks the ItemSpace as in use during a call from outside.
+- `__call__`, `__delitem__` and `_mx_clear_items()` raise `ItemInUseError` where an
+  ItemSpace in use would be discarded.
+- With a cap `__call__` returns the handle, one per ItemSpace and generation. Without a cap
+  it returns the ItemSpace itself, as today.
+- To settle in the PR: the name of the handle class, which is a new kind of generated name
+  (fumitoh/modelx#308); and what the handle gives for modelx's own names such as `_space`
+  and `_parent`.
+- Tests: the four misuses of section 5.4 raise where they returned wrong values; a formula
+  that asks for more points than the cap holds raises; handles go stale at once after
+  `del` and after the discard-everything action; the handle of an ItemSpace that is held
+  keeps working; `hasattr` and `getattr` with a default raise on a stale handle; the type of
+  what `Space[args]` returns with and without a cap.
+
+### 12.7 Phase E: the cap for a single Space, in the compiled model
+
+All in modelx-cython, after D6. The tests export with the internal switch and are skipped
+where modelx does not have it.
+
+**E1 (modelx-cython): Compile an export that has the cap code**
+- A capped class is recognised from the exported package, as a locked one is from the
+  assignment of `_mx_lock`. No option is added to `mx2cy`.
+- The new fields are declared in the generated `.pxd`, and the per-thread record in
+  `_mx_sys.pxd`.
+- `_mx_clear` is generated anew from the compiled cache layout: `memset` for the flag
+  arrays, `None` for dictionaries and objects, nothing for a Cells without a cache. The
+  exported body cannot be compiled as it is, because the caches are C arrays there;
+  `remove_cache_assigns` in `transformer.py` already does the same for `__init__`.
+- The rest of the cap code is compiled as the exporter wrote it.
+- Files: `parser.py`, `builder.py`, `transformer.py`, `_mx_sys.pxd`.
+- Tests: `samples/basicterm_sc` with caps `None`, 1 and 10 gives the values of the exported
+  model; the tests of D3 to D6 that apply, on the compiled model.
+- Done when a capped export compiles and gives the right values. Speed is not yet the aim.
+
+**E2 (modelx-cython): Typed request path**
+- C types for the fields and the local variables of the capped `__call__` and
+  `__delitem__`; the per-thread record as an extension class; the ordering check of a Space
+  with one integer parameter on C integers; the field of the cap declared `readonly`.
+- Tests and figures, for `BasicTerm_SC` as in section 10: a point under a cap of 1 within
+  the variation of the uncapped model (57 µs in the session); a request for an ItemSpace
+  that is held about 70 ns; the ordering check with several parameters, which the session
+  ran as logic only.
+
+**E3 (modelx-cython): Typed handle**
+- The handle as an extension class, with its methods typed so that they call the compiled
+  Cells directly: 0.02 µs per call from outside in the session, against 0.38 µs for a
+  handle that looks the Cells up by name (section 10.3).
+
+**E4 (modelx-cython): A CI job on free-threaded Python**
+- The CI has none today. A job on Python 3.14t that builds and runs the capped and the
+  locked samples under threads.
+
+### 12.8 Phase F: child Spaces
+
+**F1 (modelx): Reuse of an ItemSpace with child Spaces** (decision 12, section 5.9)
+- The first refusal of section 12.1 goes.
+- `_mx_clear()` for the class of every Space below a parameterized one. When an ItemSpace
+  is reused, every Space of its tree is cleared (step 1) and gets the new arguments (step
+  2), by direct calls that the exporter writes from the static tree. `del` and the
+  discard-everything action do the same for a tree.
+- Tests: the test model of section 10.8 without its nested Space; each step left out is
+  caught by a test, since leaving one out gave wrong values with no error; a Cells of a
+  child Space that reads the arguments; a formula of a child Space that raises.
+
+**F2 (modelx): The handle over child Spaces** (decisions 9, 12)
+- `handle.Child` is a handle on the child Space of that ItemSpace, generated per child
+  Space class. It goes stale when the ItemSpace is reused, and a call through it marks the
+  ItemSpace as in use.
+- Tests: the kept reference of section 5.9 (0.03 for 0.02) raises.
+
+**F3 (modelx-cython): Child Spaces in the compiled model**
+- `_mx_clear` for the classes of the child Spaces, the typed tree reuse, and the handles of
+  F2 as extension classes. The compiled form of the reuse of a tree was not built in the
+  session.
+
+### 12.9 Phase G: nested ItemSpaces
+
+**G1 (modelx): Nested ItemSpaces under an outer ItemSpace that is reused** (decisions
+6, 12, 36, section 5.10)
+- The second refusal of section 12.1 goes.
+- When the outer ItemSpace is reused, every parameterized Space in its tree discards its
+  ItemSpaces and keeps the objects, with or without a cap of its own (step 3). A nested
+  ItemSpace that is reused gets the arguments of its enclosing ItemSpaces again (step 4).
+- `del` of a nested ItemSpace whose Space has no cap drops the object, as today (decision
+  36).
+- Tests: the nested test model of section 10.8 with outer caps 1, 3 and 5 and no nested
+  cap; each of the two steps left out is caught by a test; lifelib `TradLife_A_EX1` over 12
+  model points gives the same values and creates 161 nested objects in place of 1,921.
+
+**G2 (modelx): The cap of a nested Space** (decision 32)
+- The cap and the setting of the ordering check are copied when the outer ItemSpace is
+  created, in the step that copies the References. A nested Space object makes its
+  per-thread store when it takes a cap. The ordering check of a nested Space starts afresh
+  when its outer ItemSpace is reused.
+- Tests: the 8 combinations of an outer and a nested cap of section 10.18, with the cap
+  found on every copy; `TradLife_A_EX1` with a nested cap of 10, which is what it needs,
+  and of 8, which raises with the check on; an outer Space without a cap and a nested one
+  with a cap, under threads.
+
+**G3 (modelx): The handle over nested ItemSpaces** (decisions 6, 9)
+- A handle to a nested ItemSpace, to a child Space of one, or to the nested Space itself
+  is valid only while every enclosing ItemSpace is unchanged: one comparison per level. A
+  call into a nested ItemSpace marks its enclosing ItemSpaces as in use.
+- Tests: the kept reference of section 5.10 (311.69 for 305.89) raises; three levels of
+  nesting, which the session did not run.
+
+**G4 (modelx-cython): Nested ItemSpaces in the compiled model**
+- The compiled form of G1 to G3, not built in the session. In the compiled model an
+  ItemSpace is far larger and costlier to create than in the exported one, so keeping the
+  nested objects matters more there; the PR measures it for `TradLife_A_EX1`.
+
+### 12.10 Phase H: the release
+
+**H1 (modelx): The option becomes public** (decisions 13, 14, 27, 28, 31, 34, 35)
+- `use_item_cap` in `Model.export` and `export_model`.
+- The `export_model` docstring: what the option generates; the members that a script uses
+  and where the errors are; the rules of sections 5.3 to 5.8, 5.11 and 5.12; and the three
+  rules that only the documentation states: a Reference of a Space is assigned only before
+  any run, a Reference of the model is not changed, and the cap and the setting of the
+  ordering check are changed only before any calculation.
+- Golden files for the output with the option on, beside those of the default output.
+- The release notes.
+- It can merge once E3 is in, with the refusals for trees documented, or after G4, when
+  nothing is refused. Proposed: after E3. A model whose only parameterized Space has no
+  child Space, such as `BasicTerm_SC`, is then served in both forms.
+
+**H2 (modelx-cython): Documentation and release**
+- The README; a lower bound on modelx in `pyproject.toml`; the release.
+
+**H3 (modelx): The notes of the repository**
+- `devnotes/DependentPackages.md`, section 2.2: the new members of `_mx_sys.py`, the new
+  generated names and the option. The status line of this note.
+
+### 12.11 Not in this plan
+
+Each is a task of its own.
+
+- A cap that can change between runs: fumitoh/modelx#307.
+- A Reference that can be assigned after a run: fumitoh/modelx#304, which needs a way to
+  clear the values of an exported model, fumitoh/modelx#116.
+- Organizing the prefixes and the fixed names: fumitoh/modelx#308 (see phase B).
+- Assigning a Reference of the model in an exported model: fumitoh/modelx#305.
+- The References of a nested Space to its enclosing Space, in modelx itself:
+  fumitoh/modelx#297.
+- A macro named `mx_model`: fumitoh/modelx#306.
+- `x in Space` and `list(Space)` that never end: fumitoh/modelx-cython#70.
