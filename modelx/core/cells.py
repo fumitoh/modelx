@@ -12,6 +12,7 @@
 # You should have received a copy of the GNU Lesser General Public
 # License along with this library.  If not, see <http://www.gnu.org/licenses/>.
 import warnings
+from inspect import signature
 from collections import namedtuple
 from collections.abc import (
     Mapping, Callable, Sequence, ItemsView, ValuesView
@@ -27,7 +28,7 @@ from modelx.core.execution.trace import (
 from modelx.core.formula import (
     Formula, NullFormula, NULL_FORMULA, replace_docstring
 )
-from modelx.core.util import is_valid_name
+from modelx.core.util import is_valid_name, check_param_names
 from modelx.core.errors import NoneReturnedError
 from modelx.core.node import NodeFactory, NodeFactoryImpl
 from modelx.core.binding.boundfunc import AlteredFunction
@@ -901,6 +902,10 @@ class CellsImpl(*_cells_impl_base):
                 self.formula = Formula(
                     formula, name=name, edit_source=edit_source)
 
+            # A base's formula was checked when it was made.
+            if not base and formula is not None:
+                check_param_names(self.formula.parameters, self)
+
             if base:
                 self.is_cached = base.is_cached
             else:
@@ -1138,6 +1143,11 @@ class UserCellsImpl(CellsImpl):
     # Formula operations
 
     def reload(self, module=None):
+        # _reload changes the formula in place, and the sub Cells may share
+        # it, so the new definition is checked before it is loaded.
+        if module is not None and self.formula.name in module.funcs:
+            check_param_names(
+                signature(module.funcs[self.formula.name]).parameters, self)
         oldsrc = self.formula.source
         newsrc = self.formula._reload(module).source
         if oldsrc != newsrc:
@@ -1203,7 +1213,9 @@ class UserCellsImpl(CellsImpl):
                     cls = func.__class__
                 else:
                     cls = Formula
-                txn.set_attr(self, "formula", cls(func, name=self.name))
+                formula = cls(func, name=self.name)
+                check_param_names(formula.parameters, self)
+                txn.set_attr(self, "formula", formula)
 
             txn.set_attr(self, "is_altfunc_updated", False)
 

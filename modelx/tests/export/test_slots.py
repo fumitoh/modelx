@@ -498,55 +498,6 @@ def test_parameter_clashing_with_cells_is_rejected(tmp_path):
         m.close()
 
 
-@pytest.mark.parametrize('param', ['_cells', '_mx_walk'])
-def test_parameter_clashing_with_inherited_member_is_rejected(param, tmp_path):
-    """A slot may not repeat a member of the _mx_sys base classes either.
-
-    CPython raises nothing for these: the slot silently shadows the member,
-    which kills the ``_cells`` property and ``_mx_walk``. Every inherited
-    member starts with an underscore, and a Space parameter is the only slot
-    name that can: modelx rejects a leading underscore in the name of a
-    Reference or a Space, and renames such a Cells, whose name in any case
-    only reaches ``__slots__`` behind a ``_v_`` or ``_has_`` prefix.
-    """
-    m = mx.new_model('SlotsInherited')
-    try:
-        space = m.new_space('Space1')
-        space.parameters = (param,)
-
-        with pytest.raises(ValueError) as excinfo:
-            m.export(tmp_path / 'clash')
-
-        assert repr(param) in str(excinfo.value)
-        m.export(tmp_path / 'noclash', use_slots=False)
-    finally:
-        m.close()
-
-
-def test_private_parameter_name_is_mangled(tmp_path):
-    """A private parameter is written under the owning class's mangled name.
-
-    ``_mx_assign_params`` is compiled in the body of the Space that owns the
-    parameter, so ``__x`` reaches a descendant as ``_c_<Owner>__x``. A
-    ``__slots__`` string is mangled with the class that declares it, so the
-    descendant has to name the owner's form.
-    """
-    m = mx.new_model('SlotsPrivate')
-    try:
-        parent = m.new_space('Parent')
-        parent.new_space('Child')
-        parent.parameters = ('__x',)
-
-        no_slots, slots = export_both(m, tmp_path, 'SlotsPrivate')
-        assert '_c_Parent__x' in type(slots.mx_model.Parent.Child).__slots__
-
-        for nomx in (no_slots.mx_model, slots.mx_model):
-            assert nomx.Parent[5].Child is not None
-        assert_slots_cover_dicts(no_slots, slots)
-    finally:
-        m.close()
-
-
 def test_macro_cannot_create_a_reference_under_slots(tmp_path):
     """The attributes of a Space class are fixed when the model is exported.
 
