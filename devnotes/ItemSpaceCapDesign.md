@@ -1640,6 +1640,30 @@ Nanoseconds per operation, and the extra over no handle.
 - The handle object is 56 bytes; the ItemSpace is 52,680 bytes.
 - All four misuse cases of section 5.4 raise with either handle.
 
+**Build time and size, generated against generic.** Measured on 12 December on the build of
+section 10.18 (lifelib `BasicTerm_SC` with the `Summary` Space of the tests; 40 Cells in
+`Projection`), with CPython 3.13, Cython 3.3.2 and `-O3`: a clean build each time, median of
+three rounds. The generic handle of these builds is two extension classes, 33 lines: the
+handle, whose `__getattr__` checks the generation, and a call wrapper that marks the
+ItemSpace as in use.
+
+| Build | Source of the classes module | Generated C | Binary | Cython | C compiler | Build |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Today's code | 1,245 lines | 2,749 KB | 3,399 KB | 2.0 s | 18.7 s | 20.7 s |
+| Cap code, generic handle | 1,513 lines | 3,306 KB | 4,095 KB | 2.2 s | 22.5 s | 24.6 s |
+| Cap code, generated handle | 1,932 lines | 3,806 KB | 4,720 KB | 2.2 s | 24.6 s | 26.9 s |
+
+- The generated handle takes 419 lines of source, 500 KB of generated C, 625 KB of binary
+  and 2.3 s of the build more than the generic one: about 0.06 s of build per Cells, all
+  of it in the C compiler. Of the 6.2 s that the cap code adds to the build, it is 2.3 s.
+- A call from outside through this generic handle costs 256 ns more than without a handle
+  for `p.pv_net_cf()` and 267 ns more for `p.net_cf(3)`; through the generated one, 23 and
+  22 ns more. The 378 and 410 ns of the table above are from an earlier form of the generic
+  handle.
+- Both builds give the same values and raise `ItemDiscardedError` for a stale handle.
+- The build times differ from those of section 10.9 (24.1 s and 30.3 s), which were taken
+  on another day on an earlier form of the code.
+
 ### 10.4 Threads, cap 1
 
 Free-threaded CPython 3.14, one ItemSpace per thread, `chunk_cf(k)` computed by the threads
