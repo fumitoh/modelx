@@ -36,7 +36,6 @@ from modelx.core.cells import Cells
 from modelx.serialize.ziputil import write_str_utf8, copy_file
 from modelx.core.util import abs_to_rel_tuple
 
-from . import _mx_sys
 from .transformer import (
     FormulaTransformer, lambda_to_func, is_lambda_expr, get_func_attrs)
 
@@ -55,16 +54,6 @@ SPACE_CLS_PREFIX = '_c_'
 # assignment in a Space __init__ is also the marker modelx-cython reads to tell
 # a locked Space class from an unlocked one.
 LOCK_ATTR = '_mx_lock'
-
-# Members a generated Space class inherits from the _mx_sys template. A
-# __slots__ entry repeating one of them silently shadows it - a slot named
-# _cells would take over the property that populates _mx_cells. Every one of
-# them starts with an underscore, and the only slot names that can is a Space
-# parameter: modelx rejects a leading underscore in the name of a Reference or
-# a Space, and a Cells name only ever reaches __slots__ behind a _v_ or _has_
-# prefix.
-INHERITED_ATTRS = frozenset(
-    name for klass in _mx_sys.BaseSpace.__mro__ for name in vars(klass))
 
 
 def resolve_locked_spaces(model: Model, spec):
@@ -152,22 +141,6 @@ def normalize(name):
     be declared under that name too.
     """
     return unicodedata.normalize('NFKC', name)
-
-
-def mangle(class_name, name):
-    """Apply CPython's private name mangling to ``name``.
-
-    A name of the form ``__x`` is mangled with the class whose body it
-    appears in, and a ``__slots__`` entry is mangled with the class that
-    declares it. ``_mx_assign_params`` and ``_mx_copy_params`` are compiled
-    in the body of the Space that owns the parameter, so a descendant Space
-    must declare the owner's form of the name, not its own.
-    """
-    name = normalize(name)
-    if name.startswith('__') and not name.endswith('__'):
-        return '_' + normalize(class_name).lstrip('_') + name
-
-    return name
 
 
 def get_space_formula_attrs(space: BaseSpace):
@@ -776,24 +749,15 @@ class SpaceTranslator(ParentTranslator):
         trans = FormulaTransformer(source, cells, cacheless)
 
         locked = space.fullname in self.locked_spaces
-        if locked:
-            # A parameter of this name would be assigned over the lock by
-            # _mx_assign_params, whatever the value of use_slots.
-            params = list(self.inherited_param_names(space))
-            if space.formula:
-                params.extend(get_space_formula_attrs(space).params)
-            if LOCK_ATTR in params:
-                raise ValueError(
-                    "%s cannot be exported as a locked Space: a Space "
-                    "parameter is named %r, the attribute that holds the "
-                    "lock. Rename the parameter."
-                    % (space.fullname, LOCK_ATTR))
 
-        # Names the generated class body binds or inherits. A __slots__ entry
-        # equal to one bound in the class body makes the class definition
-        # raise ValueError; one equal to an inherited name shadows it.
-        class_names = set(INHERITED_ATTRS)
-        class_names.update(['__init__', '_mx_assign_refs', '_mx_copy_refs'])
+        # Names the generated class body binds. A __slots__ entry equal to
+        # one of them makes the class definition raise ValueError. No slot
+        # can take the name of a member inherited from _mx_sys, as every
+        # one starts with an underscore and the only slots that do are the
+        # generated ones: modelx refuses such a name for a Space, a Cells
+        # and a parameter (fumitoh/modelx#302), and the exporter leaves out
+        # such a Reference.
+        class_names = {'__init__', '_mx_assign_refs', '_mx_copy_refs'}
         for name in trans.func_attrs:
             name = normalize(name)
             class_names.add(name)                   # the Cells method
@@ -929,9 +893,7 @@ class SpaceTranslator(ParentTranslator):
         parent = space.parent
         while isinstance(parent, BaseSpace):
             if parent.formula:
-                class_name = SPACE_CLS_PREFIX + parent.name
-                result[:0] = [mangle(class_name, k) for k
-                              in get_space_formula_attrs(parent).params]
+                result[:0] = get_space_formula_attrs(parent).params
             parent = parent.parent
 
         return result
@@ -941,8 +903,8 @@ class SpaceTranslator(ParentTranslator):
 
         ``names`` are the attributes assigned on instances of the class, in
         the order they are assigned, possibly with duplicates and not
-        necessarily normalised. ``class_names`` are the names the class binds
-        or inherits, which a slot must not repeat. Returns an empty string when ``use_slots`` is false,
+        necessarily normalised. ``class_names`` are the names the class body
+        binds, which a slot must not repeat. Returns an empty string when ``use_slots`` is false,
         in which case the generated class is byte-identical to the one
         modelx v0.32.0 generates.
         """
@@ -956,11 +918,10 @@ class SpaceTranslator(ParentTranslator):
                 raise ValueError(
                     "%s cannot be exported with use_slots=True: the name %r "
                     "is assigned as an attribute of the Space, but the "
-                    "exported class also defines it, either as a Cells of "
-                    "the same name or as an inherited member. __slots__ "
-                    "cannot declare a name that the class already binds. "
-                    "Rename one of the two, or pass use_slots=False to "
-                    "export as modelx v0.32.0 does."
+                    "exported class also defines it, as a Cells of the same "
+                    "name. __slots__ cannot declare a name that the class "
+                    "already binds. Rename one of the two, or pass "
+                    "use_slots=False to export as modelx v0.32.0 does."
                     % (space.fullname, name))
             if name not in slots:
                 slots.append(name)
