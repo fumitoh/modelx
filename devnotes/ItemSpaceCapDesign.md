@@ -2584,21 +2584,32 @@ As proposed:
 
 A proposal, not a decision (section 11).
 
-Two decisions meet here. For a Space without a cap, `del Space[args]` is today's code: the
-ItemSpace leaves the dictionary and its object is dropped (section 5.11). For a nested Space
-without a cap, the objects are kept when the outer ItemSpace moves to its next point, and
-the next point reuses them (decision 12, section 5.10). What `del` does with the object of a
-nested ItemSpace of such a Space is not settled by either.
+If the nested Space has a cap, decision 18 applies and the object is kept. This section is
+about a nested Space without one. For a Space without a cap, `del Space[args]` is today's
+code: the ItemSpace leaves the dictionary and its object is dropped (section 5.11). But
+under an outer cap the objects of such a nested Space are kept when the outer ItemSpace
+moves to its next point, and the next point reuses them (decision 12, section 5.10). So
+two cases differ by the outer Space:
+
+| The outer Space | `Space[args]` gives | The nested objects | `del` of a nested ItemSpace |
+| --- | --- | --- | --- |
+| Has a cap | Handles, down the tree (section 5.10) | Kept when the outer ItemSpace moves on | Open: dropped or kept |
+| Has no cap | The objects themselves, as today | Never reused | Dropped, as today. Kept would give wrong values (below) |
+
+For the open case:
 
 | | The object is dropped | The object is kept |
 | --- | --- | --- |
-| Like | `del` on a top-level Space without a cap | `del` on a capped Space (decision 18), and what the outer ItemSpace does to its nested ItemSpaces when it moves on (step 3 of section 5.10) |
+| Like | `del` on any Space without a cap | `del` on a capped Space (decision 18), and what the outer ItemSpace does to its nested ItemSpaces when it moves on (step 3 of section 5.10) |
 | The next request for a nested ItemSpace | Creates an object | Reuses that object first |
 | Memory | Returned at once | Kept until the outer ItemSpace itself is dropped. No more objects than were held at one time |
-| A reference kept to it | Still works, on an object that is no longer the Space's | A handle to it raises |
+| A handle kept to it | Still works, on an object that is no longer the Space's, until the outer ItemSpace is reused | Raises |
+| What it takes | Today's line | The nested Space object has to know that its outer ItemSpace is reused, by a flag copied when the tree is created as the cap is (decision 32); `del` has to refuse an ItemSpace in use; the object is cleared and put with the free ones |
 
-The nested test model of section 10.8 on the logic prototype, outer cap 1, the nested Space
-without a cap, 200 outer points with 8 nested ItemSpaces each, deleted by the script:
+The nested test model of section 10.8 on the logic prototype, the nested Space without a
+cap, 200 outer points with 8 nested ItemSpaces each, deleted by the script.
+
+With an outer cap of 1:
 
 | The script | `del` | Wrong values | Nested objects created |
 | --- | --- | ---: | ---: |
@@ -2607,16 +2618,27 @@ without a cap, 200 outer points with 8 nested ItemSpaces each, deleted by the sc
 | Asks for all 8, uses them, deletes all | Dropped | 0 | 1,600 |
 | | Kept | 0 | 8 |
 
-Without any `del` the same run creates 8. So a script that deletes nested ItemSpaces brings
-back, with "dropped", the creations that decision 12 removed. In the compiled model making
-and dropping one ItemSpace of `Projection` takes 28 µs, or 2.9 µs with the companion change
-of section 8.1, against 0.6 µs for a reuse (section 10.7).
+Without any `del` the same run creates 8. So with "dropped", a script that deletes nested
+ItemSpaces under an outer cap brings back the creations that decision 12 removed. In the
+compiled model making and dropping one ItemSpace of `Projection` takes 28 µs, or 2.9 µs
+with the companion change of section 8.1, against 0.6 µs for a reuse (section 10.7).
+
+With no cap anywhere, so that no handle exists: the script keeps `Proj[1].Inner[0, 0]`,
+deletes it, and asks for `Proj[1].Inner[3, 1]`.
+
+| `del` | The kept reference | Its `pv()` before and after |
+| --- | --- | --- |
+| Kept | Is now the object of `Inner[3, 1]` | 305.8865, then 349.2720, the value of `Inner[3, 1]`, with no error |
+| Dropped, as today | Still its own object | 305.8865 both times |
 
 No script or notebook of lifelib 0.17.5 deletes a nested ItemSpace: all 26 `del` statements
 on an ItemSpace are `del model.Projection[...]`, on a top-level Space.
 
-Proposed: kept, and the first to be reused, as in decision 18. The values are cleared at
-once and a handle to it goes stale. Not built in generated code.
+Proposed: dropped, as today, wherever the Space has no cap. It is one rule for every Space,
+it needs no new code, and it is right in both cases. A script that wants the objects of
+deleted nested ItemSpaces reused gives the nested Space a cap, and decision 18 applies.
+An earlier form of this section proposed "kept" for every nested Space without a cap; the
+run with no cap anywhere shows that to be wrong.
 
 ## 11. Open questions and what was not tested
 
@@ -2628,8 +2650,9 @@ Open:
   section 12), unless the wrong values are fixed earlier on their own.
 - Whether "least recently used" is ever needed in place of "oldest created".
 - `del` of a nested ItemSpace whose Space has no cap. Today its object is dropped. Decision
-  12 keeps the objects of such a Space for the next outer point, so the object could be kept
-  here too. Proposed, with what was run, in section 10.19: kept.
+  12 keeps the objects of such a Space for the next outer point, so under an outer cap the
+  object could be kept here too. Proposed, with what was run, in section 10.19: dropped, as
+  today.
 
 Not tested:
 
