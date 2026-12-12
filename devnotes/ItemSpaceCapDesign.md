@@ -173,6 +173,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 38 | Discarding the least recently used ItemSpace | Not needed. The oldest created stays the one that is discarded when the cap is reached (decision 7, section 5.1). |
 | 39 | A locked Space and the cap | A locked Space can be a parameterized Space, as today, and can have ItemSpaces without a cap. It cannot have a cap. With the option on, a locked Space and every Space below it are generated without the cap code, as today, and `_mx_set_item_cap()` raises on it (sections 5.5 and 7). |
 | 40 | When the option becomes public | Once the cap for a single Space works in the exported and in the compiled model: PR F1 of section 12, after E3. Until the PRs for trees are in, a model whose parameterized Space has a child Space or a nested parameterized Space is refused at export with the option on. |
+| 41 | The companion changes of section 8 | One byte per flag is in the plan: PR C1 of section 12. `del` that frees the ItemSpace at once and no cache for a Cells with a single caller are left out of it and stay proposals. Section 10.20 has the size of each. |
 
 ## 5. Semantics
 
@@ -1349,7 +1350,9 @@ for an error at once (fumitoh/modelx#303).
 
 ## 8. Companion changes
 
-Each is independent of the cap and of the others. All are proposed.
+Each is independent of the cap and of the others. Decision 41: the one-byte flags of 8.2
+are in the plan of section 12, as PR C1. The `del` of 8.1 and the Cells with a single
+caller of 8.2 are not, and stay proposals. Section 10.20 has the size of each.
 
 ### 8.1 `del` that frees at once (for cap `None`)
 
@@ -2765,6 +2768,9 @@ the four places that declare a flag, and the two accessors of the flags of locke
   a cache, which the pipeline already handles (`has_formula_def`, in eleven places).
 - A key of the spec to keep the cache of a Cells that a script calls directly.
 
+With these sizes the maintainer kept one byte per flag in the plan and took the other two
+out (decision 41).
+
 ## 11. Open questions and what was not tested
 
 Open: nothing. Every question raised in the session is decided (section 4).
@@ -2834,9 +2840,7 @@ small enough to be reviewed on its own. modelx is `fumitoh/modelx`; modelx-cytho
 | B2 | modelx | `_self` in the generated Space methods. *Golden* | A1, B1 | 16, fumitoh/modelx#299 |
 | B3 | modelx | `_mx_val` in the cache methods. *Golden* | A1, B2 | 37, fumitoh/modelx#298 |
 | B4 | modelx-cython | `_mx_val` in the compiled cache methods | | 37, fumitoh/modelx#298 |
-| C1 | modelx | `del` frees the ItemSpace at once. *Golden*. Optional | B3 | section 8.1 |
-| C2 | modelx-cython | One byte per flag. Optional | | section 8.2 |
-| C3 | modelx-cython | No cache for a Cells with a single caller. Optional | | section 8.2 |
+| C1 | modelx-cython | One byte per flag | | 41, section 8.2 |
 | D1 | modelx | What every exported model has: the two errors and the members of the base class | | 22, 23, 24, 25, 30 |
 | D2 | modelx | The internal switch, and clearing | D1 | 13 |
 | D3 | modelx | The capped `__call__`: reuse, per thread, and the method that sets the cap | D2 | 2, 3, 5, 7, 10, 24, 31, 33, 38, 39 |
@@ -2945,41 +2949,20 @@ fumitoh/modelx#298)
 If the organizing of the prefixes (fumitoh/modelx#308) is taken up, it belongs here,
 before phase D: it renames what phase D adds, and it regenerates the same golden file.
 
-### 12.5 Phase C: the companion changes of section 8
+### 12.5 Phase C: one byte per flag
 
-Proposed in section 8 and not among the decisions. Each is independent of the cap and of
-the others.
+Decision 41. Of the three companion changes of section 8, this one is in the plan. It is
+independent of the cap.
 
-**C1 (modelx): `del` frees the ItemSpace at once** (section 8.1). *Golden*
-- The generated `__delitem__` breaks the ItemSpace's references to itself in every Space
-  of its tree, as it takes the ItemSpace out of the dictionary. Built for its size in
-  section 10.20: a method of 19 lines on `BaseSpace` and one changed line of the template.
-- Tests: with the garbage collector switched off, a weak reference to the ItemSpace is
-  dead right after `del`; the same for an ItemSpace with child Spaces and with nested
-  ItemSpaces, which was not tried in the session; values unchanged.
-- To settle in the PR: a reference that a script kept to the deleted ItemSpace. Today it
-  still calculates. With the change, a Cells of it that was not yet calculated raises
-  `AttributeError` where its formula goes through `_space` or `_parent` (section 10.20).
-- To settle in the PR: a model whose nested Space has References into its own tree. The
-  method of section 10.20 frees 160 of 220 objects at once there; the rest need the
-  References cleared too.
-- modelx-cython needs no change: mx2cy at `d22426f` compiled the result (section 10.20).
-  The compiled form of a tree was not run.
-- After B3 only because both regenerate the same golden file.
-
-**C2 (modelx-cython): One byte per flag** (section 8.2)
+**C1 (modelx-cython): One byte per flag** (decision 41, section 8.2)
 - The `_has_` flags as `unsigned char` in place of C `int`: 49,728 to 37,488 bytes for an
   ItemSpace of `BasicTerm_SC`, at the same speed. Built in a copy of modelx-cython in
   section 10.20: 11 lines in `typedefs.py`, `transformer.py` and `_mx_sys.pxd`.
 - The flags of locked Spaces are read and written through `_mx_load_flag` and
   `_mx_store_flag`, which become the one-byte accessors `_Py_atomic_load_uint8` and
   `_Py_atomic_store_uint8`. Run under 8 threads on free-threaded 3.14.
-
-**C3 (modelx-cython): No cache for a Cells with a single caller** (section 8.2)
-- A Cells with exactly one call site in the model, outside any loop, gets no cache.
-  `usage.py` already resolves the call sites. The session only emulated it, by switching
-  the cache off by hand on 9 Cells. The largest of the three, estimated at 100 to 150 lines
-  (section 10.20), and the one that changes what a compiled model keeps.
+- Tests: the values of the samples do not change; the size of an ItemSpace; the four lines
+  of the tests that name `bint`; a locked sample under threads.
 
 ### 12.6 Phase D: the cap for a single Space, in the exported model
 
@@ -3227,3 +3210,9 @@ Each is a task of its own.
   fumitoh/modelx#297.
 - A macro named `mx_model`: fumitoh/modelx#306.
 - `x in Space` and `list(Space)` that never end: fumitoh/modelx-cython#70.
+- `del` that frees the ItemSpace at once (section 8.1), taken out by decision 41. It is 20
+  lines, but a reference that a script kept to a deleted ItemSpace could no longer
+  calculate through `_space` or `_parent` (section 10.20). Without it the garbage collector
+  still frees the ItemSpace, at its next run. No issue is open for it.
+- No cache for a Cells with a single caller (section 8.2), taken out by decision 41. Not
+  built, and estimated at 100 to 150 lines (section 10.20). No issue is open for it.
