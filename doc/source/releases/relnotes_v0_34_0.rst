@@ -166,6 +166,34 @@ Backward Incompatible Changes
   No model of lifelib 0.17.5, and no sample model in the tests of modelx,
   has such a parameter.
 
+* No Reference of a Model may start with an underscore
+  (:ref:`reference-names`).
+  ``model._x = value`` raises :obj:`ValueError`, as ``space._x = value``
+  does, and :meth:`Model.new_pandas <modelx.core.model.Model.new_pandas>`,
+  :meth:`~modelx.core.model.Model.new_module` and
+  :meth:`~modelx.core.model.Model.new_excel_range` raise :obj:`KeyError`
+  for such a name, as they do on a Space.
+  A Model accepted such a name without a warning, ``__builtins__``
+  included: ``model.__builtins__ = value`` replaced the ``__builtins__``
+  that modelx itself keeps among the References of the Model.
+
+  Such a Reference worked only in the model that it was set on.
+  No version of :func:`~modelx.write_model` saved it, so a formula that
+  read it raised :obj:`NameError` in the model read back.
+  :meth:`Model.export <modelx.core.model.Model.export>` left it out too,
+  so the formula raised :obj:`AttributeError` in the exported model,
+  or read the attribute that the exporter generates under that name:
+  with ``model._mx_cells = 7``, a formula ``return _mx_cells`` returned
+  7 in modelx and a dictionary of the exported Space in the exported model.
+
+  No saved model holds such a Reference, so every saved model is read as
+  before. :func:`~modelx.read_model` raises the same :obj:`ValueError`
+  for a model whose files were edited to hold one, and leaves no model
+  behind.
+  The ``refs`` parameter of ``new_space`` and the ``'refs'`` that a Space
+  formula returns still accept such a name
+  (see the known limitation under :ref:`toolapi-underscore`).
+
 
 Bug Fixes
 ============
@@ -249,10 +277,12 @@ Bug Fixes
   for its tree called those user functions 20 times in one walk, and
   those for its Properties pane called the Model's ``formula`` and
   ``parameters`` globals; they now call none, and the only keys left
-  out are those whose values came from those members. On five lifelib
-  models, the dicts are the same as before. A property whose value is
-  callable, such as the ``value`` of a proxy of a Reference to a
-  function, is no longer called.
+  out are those whose values came from those members.
+  (A Model no longer takes the first two of these names for a global
+  Reference; see Backward Incompatible Changes.)
+  On five lifelib models, the dicts are the same as before.
+  A property whose value is callable, such as the ``value`` of a proxy
+  of a Reference to a function, is no longer called.
 
 * The dicts of the ``refs`` view of an ItemSpace no longer raise for
   a Reference that the Space formula returns under a key that is not a

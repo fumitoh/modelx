@@ -64,11 +64,14 @@ Most routes that name an object refuse a name that starts with
 an underscore:
 :func:`~modelx.new_model`, ``new_space``, ``copy``,
 ``Model.rename``, ``Cells.rename``, :func:`~modelx.defmacro`,
-``space.x = value``,
+``model.x = value``, ``space.x = value``,
 :meth:`~modelx.core.space.UserSpace.set_ref`,
 :meth:`~modelx.core.space.UserSpace.absref` and
 :meth:`~modelx.core.space.UserSpace.relref` raise :obj:`ValueError`
-for such a name.
+for such a name,
+and ``new_pandas``, ``new_module`` and ``new_excel_range``,
+of a Model and of a Space, raise :obj:`KeyError`
+(:ref:`reference-names`).
 Every route that gives a Cells or a Space a formula raises
 :obj:`ValueError` for a parameter whose name starts with an underscore
 (:ref:`formula-parameter-names`).
@@ -81,11 +84,7 @@ Every route that gives a Cells or a Space a formula raises
      like any other name that is not valid,
      with an automatic name such as ``Cells1``:
      ``new_cells("_hidden")`` creates a Cells named ``Cells1``.
-   * Global References (``model._x = value``, and
-     :meth:`Model.new_pandas <modelx.core.model.Model.new_pandas>`,
-     :meth:`~modelx.core.model.Model.new_module` and
-     :meth:`~modelx.core.model.Model.new_excel_range`),
-     References created by ``new_space(refs=...)``
+   * References created by ``new_space(refs=...)``
      and the ``refs`` that a Space formula returns accept it.
    * :meth:`UserSpace.rename <modelx.core.space.UserSpace.rename>`
      checks no name. It accepts ``'_x'``, and also ``''``, ``'1x'``,
@@ -261,20 +260,19 @@ Members
     global References included.
     So :func:`hasattr` on the instance can find a user's object
     instead of a tool member.
-    The example below names a global Reference with an underscore,
+    The example below names a Reference of a Space with an underscore
+    through ``new_space(refs=...)``,
     which this release accepts but a later release may refuse
     (see the known limitation under :ref:`toolapi-underscore`):
 
     >>> m2 = mx.new_model("Model2")
 
-    >>> s2 = m2.new_space("Space1")
+    >>> s2 = m2.new_space("Space1", refs={"_new_member": 1})
 
-    >>> m2._new_member = 1
+    >>> hasattr(s2, "_new_member")
+    True
 
-    >>> hasattr(m2, "_new_member"), hasattr(s2, "_new_member")
-    (True, True)
-
-    >>> getattr(type(m2), "_new_member", None) is None
+    >>> getattr(type(s2), "_new_member", None) is None
     True
 
     >>> m2.close()
