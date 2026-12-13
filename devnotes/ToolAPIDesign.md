@@ -66,7 +66,7 @@ PR 2 (T1, T2, T3, T7, F1, F6, F11) is implemented on the branch `claude/stoic-ba
 | 6. Lookup misses | PR 4 (T6, T12) | open |
 | 7. A relative Reference inside an ItemSpace | PR 3 (T5) | open |
 | 8. What 0.34 includes | PR 5 (the `saved` stamp), PR 8 (the provisional hook); the deferrals need no PR | open |
-| 9. Name checks and when they take effect | PR 4; PR 7 (the reserved-name warning) | open |
+| 9. Name checks and when they take effect | PR 4; PR 7 (the reserved-name warning) | open; its check of Space-formula parameter names is replaced by fumitoh/modelx#302 (PR A1 of ItemSpaceCapDesign.md), and the decision is brought in line with it |
 | 10. Persisting "no formula" and Reference docstrings | PR 6 (T11's note); otherwise deferred | open |
 | 11. Small compatibility choices | PR 2 (T3's alias; F11 and `argvalues`) | implemented in PR 2 as recommended (on the branch); awaits the owner |
 | 12. Bridge pin and release gate | PR 9, then a modelx-bridge release | open |
@@ -104,7 +104,7 @@ PR 2 (T1, T2, T3, T7, F1, F6, F11) is implemented on the branch `claude/stoic-ba
    - The canonical form is call syntax, `'Projection(1).claims'`. That is `_evalrepr` without the model name.
    - The resolver also accepts subscript syntax, `'Projection[1].claims'`, which matches display strings, plus `[]` for no arguments (`'Z[].c'`). As in Python, `'T[(1, 2)]'` means two arguments, so the display of a single tuple-valued argument misses; its address `'T((1, 2))'` resolves (g02).
    - There is one resolver: the existing `Model._get_from_name`, extended. It has no `create=` flag; creating an ItemSpace stays a call to the Space.
-   - It refuses only `__builtins__`, `_self`, `_space` and `_model` among `_` names. Until 0.36 the public `refs` views list user `_` globals, `_` Space References made by `new_space(refs=)`, `_` arguments and `_` formula refs (C2(2)), so the resolver must find them for their ids to round-trip (T6; measured fix-integrate/i03).
+   - It refuses only `__builtins__`, `_self`, `_space` and `_model` among `_` names. Until 0.36 the public `refs` views list user `_` globals, `_` Space References made by `new_space(refs=)` and `_` formula refs (C2(2)), so the resolver must find them for their ids to round-trip (T6; measured fix-integrate/i03).
 6. **Lookup misses.** Recommended: every tool-API resolver and `mx.get_object` raise `ObjectNotFoundError(NameError, KeyError)` on a miss. `get_object` also stops two bad behaviours:
    - dropping trailing segments after a Reference when `as_proxy=True`;
    - leaking a raw `AttributeError` when it traverses through a value.
@@ -123,6 +123,7 @@ PR 2 (T1, T2, T3, T7, F1, F6, F11) is implemented on the branch `claude/stoic-ba
    - Per-object revisions and a per-object `_uid` are **left out**. Both need new state in every object, either an Impl slot or a System dict on every clear path. `Model._get_serial()` covers model identity.
    - T8 returns a third stamp, `saved`, so dirty is a fact about the model (`rev[0] != rev[2]`), not about a host's baseline. It costs one int per model and two stores. It is the only way a save from the Console, spyder or modelx-mcp's `run_python` makes the model clean for every host (measured fix-revision-counter/p04). The alternative is a 2-tuple, with each host keeping its own baseline; a model saved elsewhere then keeps showing dirty.
 9. **When the tightened validation takes effect.** Recommended:
+   - Parameter names are settled outside this plan, by fumitoh/modelx#302, which merges before it and does not follow it. No parameter of a Space or of a Cells may start with an underscore. modelx raises ValueError at once, with no release that only warns, where the formula of a Space or of a Cells is made: `ItemSpaceParent.set_formula` when it makes a new formula, which an ItemSpace build never does, and `CellsImpl.__init__`, `on_set_property` and `reload`. So `read_model` refuses a model with such a parameter too. Python already refuses a keyword or a name that is not an identifier as a parameter, so this decision checks no parameter name; the clashes and the reserved names below still cover parameters.
    - `set_ref` refuses an invalid refmode immediately (ValueError). Its docstring already promises this (space.py:1533), and an invalid mode already breaks later with "must not happen" (dynamic.py:172).
    - Four routes make a binding without checking `is_valid_name` today. Every other route refuses an invalid name (measured refute2/r06; fix-final/e04):
      - a global Reference: `setattr(m, n, v)` reaches `ModelImpl.set_attr` → `new_ref` → `NewGlobalRef` (model.py:1319-1321, 1335-1343; edit/pipeline.py:711-727), and none of them checks the name;
@@ -132,17 +133,16 @@ PR 2 (T1, T2, T3, T7, F1, F6, F11) is implemented on the branch `claude/stoic-ba
    - Refused at once in 0.34 (ValueError), because no saved model can hold them or because they break the Space's own formulas:
      - a global or `new_space(refs=)` name that is not an identifier, and a `new_space(refs=)` name that is a keyword. Such a model writes but cannot be read back. A global `'a-b'`, `'1x'` or `'a b'` makes `read_model` raise `TypeError: 'NoneType' object is not callable`, a global `''` makes `write_model` raise IndexError (serializer_8.py:277), a `new_space(refs=)` name `'a-b'` fails the read with that TypeError, and `'class'` or `'None'` with `ValueError: Invalid name` (measured refute2/r06, r07; fix-final/e04);
      - `__builtins__` as a global, which is modelx's own binding (model.py:1220-1222);
-     - `_self`, `_space`, `_model` and `__builtins__` as a `new_space(refs=)` name or a Space-formula parameter. Each replaces a system binding for that Space's formulas, or its items' (measured fix-final/e04; refute2/r07): `_space.y` raised `AttributeError: 'int' object has no attribute 'y'`, and `len` raised NameError or TypeError.
-   - Six cases warn in 0.34 and become errors in 0.36:
+     - `_self`, `_space`, `_model` and `__builtins__` as a `new_space(refs=)` name. As a Space-formula parameter, fumitoh/modelx#302 refuses them with every other `_` name. Each replaces a system binding for that Space's formulas, or its items' (measured fix-final/e04; refute2/r07): `_space.y` raised `AttributeError: 'int' object has no attribute 'y'`, and `len` raised NameError or TypeError.
+   - Five cases warn in 0.34 and become errors in 0.36:
      - other global Reference names that fail `is_valid_name`: `_` names and keywords. `setattr(m, 'class', 7)` is accepted today, and a keyword global survives a write and a read (measured fix-final/k01). A `_` global does not: the writer skips `_` names (serializer_8.py:277), so it is missing from the model `read_model` returns (e04);
      - other `_` names in `new_space(refs=)`. The writer drops them too (serializer_8.py:277; refute2/r07, e04);
-     - Space-formula parameter names that fail `is_valid_name` (r12: `lambda _is_dynamic: None` was accepted);
      - ref names returned by a Space formula that fail `is_valid_name` (r12: refs `_is_derived`/`_kind` were accepted). That includes a name that is not a str: `is_valid_name(1)` is False. No formula can read such a ref, and until F11's RefView change it stops the snapshot walk (fix-final/e05; F11);
      - formula text silently cut down to its first lambda;
      - `new_cells` silently renaming an invalid name.
    - Where the checks go. A saved model that holds such a name must keep reading in 0.36, so no check that can fail runs inside `read_model`:
      - global names in `ModelImpl.set_attr` (model.py:1335-1343), skipped while `System.serializing` is set. The reader sets every global through `Model.__setattr__`, which calls `set_attr`, and every v4–v8 reader sets `serializing` for the whole read (serializer_6.py:984; serializer_4.py:1075). Measured e04: the reader's `set_attr` calls ran with it set, and a user's call after the read ran with it `None`;
-     - `new_space(refs=)` names and Space-formula parameters in `NewSpace.validate` (edit/pipeline.py:514), and parameters also in the six UserSpace formula members (space.py:1581-1662), for a formula set later. `new_space(formula=)` on a Model and on a Space, and `copy`, all pass `NewSpace.validate`, and none of them passes the six members (critic2/k04; fix-final/e04). The reader passes `NewSpace` with neither formula nor refs and sets Space formulas through the impl (serializer_6.py:1028-1035, 1343-1352), so it passes no check (e04). Never in `ItemSpaceParent.set_formula`, which runs on every ItemSpace build (T8);
+     - `new_space(refs=)` names in `NewSpace.validate` (edit/pipeline.py:514). The clashes and reserved names of parameters below go there too, and in the six UserSpace formula members (space.py:1581-1662), for a formula set later. `new_space(formula=)` on a Model and on a Space, and `copy`, all pass `NewSpace.validate`, and none of them passes the six members (critic2/k04; fix-final/e04). The reader passes `NewSpace` with neither formula nor refs and sets Space formulas through the impl (serializer_6.py:1028-1035, 1343-1352), so it passes no check (e04). Never in `ItemSpaceParent.set_formula`, which runs on every ItemSpace build (T8); fumitoh/modelx#302 checks there only when a new formula is made;
      - the returned-ref check where formula refs are made (dynamic.py:97-101). That code runs whenever an ItemSpace is built, and a read builds the ItemSpaces that hold saved inputs (`_dynamic_inputs`, serializer_6.py:685-736). So in 0.36 this check also stays a warning while `System.serializing` is set, or a saved model with such a formula and inputs in its items stops reading (inferred).
    - Clashes inside an ItemSpace warn in 0.34 and stay warnings (T6, T13): a Space-formula parameter or a returned ref with the name of a Cells or child Space of its Space, and the reverse, `new_cells` or `new_space` taking a parameter's name. Such a binding has the same `_idstr` as the member (refute2/r11). No lifelib model has one: 0 of 9 (refute2/r12).
    - A reserved name (T13: the container's class has an attribute of that name) warns in 0.34 when `new_cells`, `new_space`, `Cells.rename`, `new_macro` or a Space-formula parameter takes it. In a Space with a formula, the ItemSpace class counts too, which adds `argvalues` (refute2/r09). It stays a warning, because `read_model` builds Cells through the same `SpaceManager.new_cells`. No lifelib model is affected: 0 of 5,347 member names collide (measured fix-validation-and-fixes/v01, v02).
@@ -291,7 +291,7 @@ Some rows were judgement calls:
 
 **Placement**
 - Each fact goes on the object it describes, as an underscore member. `is_valid_name` rejects a leading `_` (util.py:48-61), so in a static Space a new member cannot shadow a user's Cells, Space, or a Reference made by `set_ref` or by assignment (r03, r03b). A non-underscore name would make saved models holding a Reference of that name unloadable (inventory risk 1b), and it would hide a user's member of that name (T13).
-- Four paths still take `_` names: global References (r03), `new_space(refs=)` on a Model or a Space (refute2/r07), Space-formula parameter names, and refs a Space formula returns (r12). Decision 9 refuses `_self`, `_space`, `_model` and `__builtins__` at once in `new_space(refs=)` and as parameters, and `__builtins__` as a global, and deprecates the other `_` names on all four routes. Until 0.36, a new class-level member hides such a name from attribute access outside formulas. s05 measured it with the `_kind` of an earlier revision, which decision 14 dropped: with `ItemSpace._kind` set, `R[7]._kind` gave `'ItemSpace'` where it gave 7, while a formula in `R[7]` still read 7 (fix-spyder-snapshot/s05). The same holds for any member 0.34 does add, such as `_address`. In a static Space, `new_space('S', refs={'_kind': 'user-kind'})` makes `S._kind` return `'user-kind'` today (refute2/r07). Tools are not affected: F11 (C3) reads only class members, and T6 resolves members first.
+- Three paths still take `_` names: global References (r03), `new_space(refs=)` on a Model or a Space (refute2/r07), and refs a Space formula returns (r12). A fourth, Space-formula parameter names, is closed in 0.34 by fumitoh/modelx#302, which refuses a `_` parameter of a Space or of a Cells at once. Decision 9 refuses `_self`, `_space`, `_model` and `__builtins__` at once in `new_space(refs=)`, and `__builtins__` as a global, and deprecates the other `_` names on the three routes. Until 0.36, a new class-level member hides such a name from attribute access outside formulas. s05 measured it with the `_kind` of an earlier revision, which decision 14 dropped: with `ItemSpace._kind` set, `R[7]._kind` gave `'ItemSpace'` where it gave 7, while a formula in `R[7]` still read 7 (fix-spyder-snapshot/s05). The same holds for any member 0.34 does add, such as `_address`. In a static Space, `new_space('S', refs={'_kind': 'user-kind'})` makes `S._kind` return `'user-kind'` today (refute2/r07). Tools are not affected: F11 (C3) reads only class members, and T6 resolves members first.
 - Once Model defines a member, `EditableParent.__setattr__` (parent.py:87-98) refuses a global Reference of that name. Today `m._get_revision = 1` is accepted as a global Reference (measured f01).
 - Facts that have no object go into `api.py` next to `get_object` (api.py:629).
 
@@ -850,7 +850,7 @@ All are defined in `core/errors.py`, beside `FormulaError`, and api.py imports n
   - Four routes skip it today (decision 9):
     - a global Reference. `ModelImpl.set_attr` calls `new_ref` with no name check (model.py:1319-1321, 1335-1343; edit/pipeline.py:711-727). `setattr(m, n, 7)` accepted `class`, `lambda`, `None` and `for` (critic2/k01) and `a-b`, `1x`, `a b` and `''` (refute2/r06), and every Space lists them in `refs` (both re-run in fix-final). A keyword global survives a write and a read; `'a-b'`, `'1x'` and `'a b'` make `read_model` fail, and `''` makes `write_model` fail;
     - `new_space(refs=)` on a Model or a Space (edit/pipeline.py:572-574). It accepted `class`, `None`, `a-b`, `1x`, `a b`, `''` and `_` names (refute2/r06, r07). A keyword or a non-identifier name then makes `read_model` fail: `'a-b'` with TypeError (r07), `'class'` and `'None'` with `ValueError: Invalid name` (fix-final/e04). The writer drops `_` names (serializer_8.py:277);
-    - the parameter names of a Space formula, and the refs a Space formula returns. `lambda _is_dynamic: None` and a returned ref `'_kind'` are both accepted (refuter/r12, re-run).
+    - the parameter names of a Space formula, and the refs a Space formula returns. `lambda _is_dynamic: None` and a returned ref `'_kind'` are both accepted (refuter/r12, re-run). From 0.34 fumitoh/modelx#302 refuses a `_` parameter of a Space or of a Cells.
 
     Space attribute assignment, `set_ref`, `new_cells`, `new_space` and `new_macro` refused each of `class`, `None`, `a-b`, `1x`, `a b` and `''` (refute2/r06). `new_cells` checks the rule, but renames an invalid name instead of refusing it (decision 9).
   - It is necessary, not sufficient. A name that passes can still be refused, or be accepted and then hidden, because of the object that would hold it.
@@ -1047,7 +1047,7 @@ Probes `s01`–`s06` below were run for C2(2) and C3 in `fix-spyder-snapshot/`, 
    - `__builtins__`, in every `refs` view (model.py:1220-1222);
    - global References named with `_`. The Model takes any such name (r03), and it shows in the `refs` view of the Model and of every Space, ItemSpace and DynamicSpace. Decision 9 warns from 0.34 and refuses from 0.36;
    - Space References made by `new_space(refs=)` under `_` names, which that call never checks: `S.refs` lists `_is_derived` and `_kind` (refute2/r07). Decision 9 refuses the system names at once and warns for the others;
-   - in an ItemSpace, arguments whose parameter names start with `_`, and refs a Space formula returns under `_` names. Neither is checked today (r12): `Q[1].refs` lists `_a` and `_fr` (s01). Decision 9 gives them the same path, a warning in 0.34 and an error in 0.36.
+   - in an ItemSpace, arguments whose parameter names start with `_`, and refs a Space formula returns under `_` names. Neither is checked today (r12): `Q[1].refs` lists `_a` and `_fr` (s01). From 0.34 fumitoh/modelx#302 refuses such a parameter, and decision 9 gives such refs the same path as the other `_` names, a warning in 0.34 and an error in 0.36.
 
    The system bindings `_self`, `_space` and `_model` are never listed. They live in `sys_refs` (space.py:1973-1977), but the public view is built on `refs_outer` (space.py:400, :2269; dynamic.py:124-128), which leaves them out (s01). A user Reference of one of those names is listed: `T.refs` lists a `_space` and a `_self` made by `new_space(refs=)`, and `Q[1].refs` lists `_space` and `_model` that came from a parameter or a returned ref (refute2/r07c). It also replaces the system binding for that Space's formulas (fix-final/e04). From 0.34 decision 9 refuses those names on the routes that take them.
 
@@ -1064,7 +1064,7 @@ Probes `s01`–`s06` below were run for C2(2) and C3 in `fix-spyder-snapshot/`, 
 - adding `'argvalues'` also called a Space Reference of that name, put a DataFrame into another Space's row, and put a Cells named `argvalues` into a third as a nested attrdict (s02; c01, r03c re-run);
 - the Properties list, `['formula', '_evalrepr', 'allow_none', 'parameters']`, called global References named `formula` and `parameters` on the Model (s02).
 
-An underscore does not protect a name. Global References and `new_space(refs=)` take any name until 0.36, and Space-formula parameters and refs skip the name check (C2(2)).
+An underscore does not protect a name. Global References and `new_space(refs=)` take any name until 0.36, and refs a Space formula returns skip the name check (C2(2)). Space-formula parameters are checked from 0.34 (fumitoh/modelx#302).
 
 *Fix F11 (0.34): extattrs resolve on the class only.* `_get_attrdict_extra` looks each name up on `type(self)`, never on the instance:
 - a property is read with its getter, a function is bound and called, and any other class attribute (such as ReferenceProxy's `_refmodes`) is taken as it is;
@@ -1234,7 +1234,7 @@ A class name T1 lists cannot warn (decision 14): steps 1, 2, 4 and 5 apply, and 
 - `Model.new_space` refuses a macro's name (F10). A model that holds both cannot be read back on 0.33 anyway (fix-integrate/i01).
 - ReferenceProxy equality and hash go by the binding.
 - `ReferenceProxy._is_valid()` reports stale bindings, including a binding of an ItemSpace that was deleted and built again with the same arguments.
-- Names that no saved model can hold, or that break the Space's own formulas, are refused at once with ValueError (decision 9): a global or `new_space(refs=)` name that is not an identifier, a `new_space(refs=)` keyword, `__builtins__` as a global, and `_self`, `_space`, `_model` or `__builtins__` as a `new_space(refs=)` name or a Space-formula parameter. On 0.33 each is accepted, and the model then fails to write, fails to read, or fails in its formulas (refute2/r06, r07; fix-final/e04).
+- Names that no saved model can hold, or that break the Space's own formulas, are refused at once with ValueError (decision 9): a global or `new_space(refs=)` name that is not an identifier, a `new_space(refs=)` keyword, `__builtins__` as a global, and `_self`, `_space`, `_model` or `__builtins__` as a `new_space(refs=)` name. A Space-formula parameter with any `_` name is refused by fumitoh/modelx#302, which has its own note. On 0.33 each is accepted, and the model then fails to write, fails to read, or fails in its formulas (refute2/r06, r07; fix-final/e04).
 - A relative Reference seen through an ItemSpace with its target in the tree gets its own id, name, refmode and flags (`'P.__Space1.rel'`, not `'P.__Space1.Child'`). It equals neither `P.rel` nor another item's slot. `_space.<ref>` in its formulas stops raising AssertionError (space.py:1888; fix-reference-identity/g01, g02).
 - `_get_repr` of nested ItemSpaces changes (Bug Fix).
 - A dynamic Cells is a `DynamicCells` and a proxy of a dynamic Reference a `DynamicReferenceProxy` (decision 15). `isinstance` against `Cells` and `ReferenceProxy` is unchanged, `type(c) is Cells` is False for them, and the attrdict `'type'` keeps `'Cells'` and `'Reference'`. `repr()` and `.info` print the new names.
@@ -1249,7 +1249,7 @@ A class name T1 lists cannot warn (decision 14): steps 1, 2, 4 and 5 apply, and 
 - Calling a Space that has no formula raises TypeError "takes no arguments" instead of `AttributeError: 'NoneType' object has no attribute 'signature'` (Bug Fix, T6; execution/trace.py:109-112).
 - A Reference from `P` to a sibling whose name starts with `P`, such as `PX`, is no longer `None` inside `P`'s ItemSpaces, and their formulas stop raising AttributeError (Bug Fix, T5's `wrap_impl` boundary; fix-reference-identity/g06, g06b).
 - A reserved name, and a clash between a Space-formula parameter or returned ref and a member of its Space, warn (Enhancements; warnings only, T13 and decision 9).
-- The six cases of decision 9 warn (Deprecations).
+- The five cases of decision 9 warn (Deprecations).
 
 ---
 
@@ -1325,7 +1325,7 @@ Each PR stands alone and keeps `test_spyder_surface.py` byte-identical.
   - execution/executor.py:108-113, 195, 428-429; execution/trace.py:109-112;
   - formula.py:217-239, 311-319;
   - cells.py:166-169, 443-453, 466-470, 518-523, 588-590, 670-681.
-- Decision 9's checks, refusals and warnings: global names in `ModelImpl.set_attr` (model.py:1335-1343), skipped while `System.serializing` is set; `new_space(refs=)` names and Space-formula parameter names in `NewSpace.validate` (edit/pipeline.py:514), and parameter names also in the six UserSpace formula members (space.py:1581-1662), never in `ItemSpaceParent.set_formula`; ref names a Space formula returns, where formula refs are made (dynamic.py:97-101); clashes inside an ItemSpace at the same three places and in `new_cells`/`new_space`; lambda truncation (F5, formula.py:217-239); `new_cells` renaming an invalid name (cells.py:670-681).
+- Decision 9's checks, refusals and warnings: global names in `ModelImpl.set_attr` (model.py:1335-1343), skipped while `System.serializing` is set; `new_space(refs=)` names in `NewSpace.validate` (edit/pipeline.py:514); ref names a Space formula returns, where formula refs are made (dynamic.py:97-101); clashes inside an ItemSpace in `NewSpace.validate`, in the six UserSpace formula members (space.py:1581-1662), where formula refs are made, and in `new_cells`/`new_space`, never in `ItemSpaceParent.set_formula`; no check of parameter names, which fumitoh/modelx#302 makes; lambda truncation (F5, formula.py:217-239); `new_cells` renaming an invalid name (cells.py:670-681).
 - Tests:
   - `core/model/test_resolver.py`:
     - `_address` and `_idstr` round trips for every object of both fixtures; `''`; globals; `as_proxy`; misses caught by both `except NameError` and `except KeyError`; 0 ItemSpaces created; a Cells named `bases`; after `clear_items`, a rebind and write/read, never a different-arguments match;
@@ -1337,7 +1337,7 @@ Each PR stands alone and keeps `test_spyder_surface.py` byte-identical.
   - `core/space/test_space_formula_refusal.py`: the old formula and ItemSpaces survive a refused source;
   - F9: a test that calls `clear_formula()` by name and checks the NullFormula and the cleared values (fix-validation-and-fixes/v04). `test_clear_formula` (test_cells.py:48-75) never calls it;
   - decision 9 (refute2/r06, r07; critic2/k01, k04; fix-final/e04):
-    - each of the six cases warns once, and a valid name does not;
+    - each of the five cases warns once, and a valid name does not;
     - each name refused at once raises ValueError on its route: `setattr(m, 'a-b', 1)`, `setattr(m, '__builtins__', {})`, `new_space(refs={'class': 1})`, `new_space(refs={'_space': 5})`, `new_space(formula='lambda _space: None')`;
     - `m.new_space(formula=)`, `S.new_space(formula=)`, `copy` and `S.formula = ` all run the parameter check;
     - reading BasicTerm_S warns nothing, and a model saved on 0.33 with a keyword global reads with no warning and keeps the global;
@@ -1378,7 +1378,7 @@ Each PR stands alone and keeps `test_spyder_surface.py` byte-identical.
 
 **PR 7: Model files (T13, F8)**
 - Files: serialize/__init__.py:26-158; api.py:999-1138; serialize/serializer_1.py:410-428, :477, :590-592; serializer_2.py:842-880, :1270-1271, :1302-1305.
-- The reserved-name warning (T13) at `SpaceManager.new_cells`, `Cells.rename`, `new_space` and `new_macro`, and in `NewSpace.validate` and the six UserSpace formula members beside decision 9's parameter check (PR 4). In a Space with a formula the test includes the ItemSpace class.
+- The reserved-name warning (T13) at `SpaceManager.new_cells`, `Cells.rename`, `new_space` and `new_macro`, and in `NewSpace.validate` and the six UserSpace formula members beside decision 9's clash check (PR 4). In a Space with a formula the test includes the ItemSpace class.
 - The `read_model` docstring's failure guarantee widens to serializer versions 1–3.
 - Tests:
   - `serialize/test_model_info.py`. For each case, `read_model`'s accept or refuse agrees with `get_model_info`:
@@ -1407,7 +1407,7 @@ Each PR stands alone and keeps `test_spyder_surface.py` byte-identical.
 - "Enhancements": "API for tools", T1–T14 with measured numbers. For example, the change check at about 0.15 µs against 5–20 µs today, and the static link table rebuilt in about 0.3 ms with F3's cache, against 6.6 ms uncached, on BasicTerm_S (fix-used-by/u08). Also the reserved-name warning (T13), which is not a deprecation.
 - "Bug Fixes": F1 with before and after strings (`'Syn.__Space1'` → `'Syn.P[1]'`), F3–F6, F8, F9, F11 with the `refs` view's non-str keys, F10's read-only-property error, T5's `wrap_impl` boundary, and T6's TypeError for a call on a Space without a formula.
 - "Backward Incompatible Changes": the §5 list, including F10's `set_ref` and `new_space` refusals and decision 9's names refused at once.
-- "Deprecations": the six cases of decision 9: global `_` and keyword Reference names; `_` names in `new_space(refs=)`; Space-formula parameter names and returned ref names that fail `is_valid_name`; lambda truncation; `new_cells` renaming an invalid name.
+- "Deprecations": the five cases of decision 9: global `_` and keyword Reference names; `_` names in `new_space(refs=)`; returned ref names that fail `is_valid_name`; lambda truncation; `new_cells` renaming an invalid name.
 - A "Tool API" section listing S1–S3.
 - Also an `updates.rst` bullet and a `whatsnew.rst` toctree entry.
 
@@ -1771,7 +1771,7 @@ It sees every call, because modelx calls `warnings.warn` through the module ever
 10. **"No formula" does not persist**, and the obvious encoder fix breaks 0.33 readers (f04). Documented; decision 10.
 11. **No thread safety is promised.** Core state is unlocked (api.py:1469-1470) and the stamps are not atomic. Cold O(model) scans (6.6–76 ms for the T10 prototype, fix-used-by/u08) block Pyodide's single thread; T10's cache, with F3's code-object keys for global names and chains, brings a rebuild to 0.32–1.94 ms on CPython.
 12. **`id()` reuse in spyder's `'id'` key remains** (198 of 200), because a per-object uid is deferred (decision 8).
-13. **Every new class member reserves a name.** A new public member hides a user's member of that name from attribute access and `get_object` (T13). Until 0.36 a new underscore member also hides a user's `_` global, `_` Space Reference made by `new_space(refs=)`, `_` argument or `_` formula ref (§3.0). Formulas, F11's walk and T6's resolver still find the user's member. No lifelib model collides today: 0 of 5,347 member names (fix-validation-and-fixes/v02).
+13. **Every new class member reserves a name.** A new public member hides a user's member of that name from attribute access and `get_object` (T13). Until 0.36 a new underscore member also hides a user's `_` global, `_` Space Reference made by `new_space(refs=)` or `_` formula ref (§3.0). Formulas, F11's walk and T6's resolver still find the user's member. No lifelib model collides today: 0 of 5,347 member names (fix-validation-and-fixes/v02).
 14. **A frozen class name is deprecated without a warning** (decision 14). Nothing at run time tells a consumer that a listed name will change, and §8's audit, which records ToolAPIDeprecationWarning, cannot see it. The notice is toolapi.rst and the release notes, two minor releases ahead, and the downstream job is the gate.
 15. **Two names for a Cells and for a Reference** (decision 15). A tool that tests `kind(v) == 'Cells'` or `'ReferenceProxy'` misses the dynamic ones, silently; modelx-mcp 0.1.0's walk already does (§8). The recipe documents `{'Cells', 'DynamicCells'}` and `{'ReferenceProxy', 'DynamicReferenceProxy'}`.
 

@@ -60,7 +60,8 @@ from modelx.core.cells import (
     DynamicCellsImpl,
     shareable_parameters,
 )
-from modelx.core.util import AutoNamer, is_valid_name, get_module
+from modelx.core.util import (
+    AutoNamer, is_valid_name, check_param_names, get_module)
 
 
 class ParamFunc(Formula):
@@ -1758,16 +1759,20 @@ class ItemSpaceParent(NodeFactoryImpl, AlteredFunction):
             if self.formula is not None:
                 self.del_formula()
         else:
-            if self.formula is None:
-                if isinstance(formula, ParamFunc):
-                    self.formula = formula
-                else:
-                    self.formula = ParamFunc(formula, name="_formula")
+            # A ParamFunc is reused as it is: an ItemSpace and a copy of a
+            # Space get the formula object of their source, which was
+            # checked when it was made. A new one is made and checked before
+            # the old one is deleted, so that a formula that is refused or
+            # fails to parse leaves the Space as it was.
+            if not isinstance(formula, ParamFunc):
+                formula = ParamFunc(formula, name="_formula")
+                check_param_names(formula.parameters, self)
 
-                self.is_altfunc_updated = False
-            else:
+            if self.formula is not None:
                 self.del_formula()
-                self.set_formula(formula)
+
+            self.formula = formula
+            self.is_altfunc_updated = False
 
     def del_formula(self):
         """Delete formula

@@ -535,25 +535,6 @@ def test_warns_below_unlocked_parameterized_space(lock_sample):
         resolve_locked_spaces(lock_sample, ['Data', 'Table', 'Table.Child'])
 
 
-@pytest.mark.parametrize('use_slots', [True, False])
-def test_parameter_named_after_the_lock_is_rejected(tmp_path, use_slots):
-    m = mx.new_model('LockParam')
-    try:
-        parent = m.new_space('Parent')
-        parent.new_space('Child')
-        parent.parameters = (LOCK_ATTR,)
-
-        for locked in (['Parent'], ['Parent.Child']):
-            with pytest.raises(ValueError) as excinfo:
-                m.export(tmp_path / 'clash', use_slots=use_slots,
-                         locked_spaces=locked)
-            assert LOCK_ATTR in str(excinfo.value)
-
-        m.export(tmp_path / 'ok', use_slots=use_slots)     # unlocked is fine
-    finally:
-        m.close()
-
-
 # ---------------------------------------------------------------------------
 # Exactly once under threads
 

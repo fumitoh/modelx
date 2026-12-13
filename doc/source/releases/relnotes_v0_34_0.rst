@@ -135,9 +135,46 @@ Backward Incompatible Changes
   :obj:`False`, while ``((1, 1), (1, 1)) in g.items()`` is :obj:`True`
   as before.
 
+* No parameter of a Cells formula or of a Space formula may start with an
+  underscore (:ref:`formula-parameter-names`).
+  modelx raises :obj:`ValueError`, naming the parameter and the Cells or the
+  Space, wherever a Cells or a Space is given such a formula:
+  ``new_cells``, :func:`~modelx.defcells`, ``new_cells_from_module``,
+  ``new_space(formula=...)``, the ``formula`` property and ``set_formula``
+  of a Cells and of a Space, the ``parameters`` property of a Space, and
+  ``reload``. Every kind of parameter is checked: positional, keyword-only,
+  ``*args`` and ``**kwargs``. These routes accepted such a parameter without
+  a warning.
+  :func:`~modelx.read_model` raises the same error for a model saved with
+  such a parameter, and leaves no model behind. Rename the parameter in the
+  files of the model, which are Python source.
+  Macros are not affected.
+
+  :meth:`Model.export <modelx.core.model.Model.export>` generates names that
+  start with an underscore beside the parameters, as attributes and methods
+  of the Space classes and as local variables of their methods.
+  A parameter with such a name could break the exported model after a
+  successful export. For example, with a Space parameter named
+  ``_mx_roots`` the exported model raised :obj:`AttributeError` where
+  modelx returned a value, with one named ``_mx_space`` the exported
+  package raised :obj:`SyntaxError` when it was imported, and one named
+  ``_mx_base`` held a Space object in place of the argument.
+  The exporter no longer checks the names of parameters itself: it refused a
+  Space parameter named ``_mx_lock`` in a locked Space and, under
+  ``use_slots=True``, one named after a member of ``_mx_sys.BaseSpace``
+  (:doc:`relnotes_v0_33_0`).
+  No model of lifelib 0.17.5, and no sample model in the tests of modelx,
+  has such a parameter.
+
 
 Bug Fixes
 ============
+
+* A Space that is given a new formula, by its ``formula`` or ``parameters``
+  property or by ``set_formula``, keeps its formula and its ItemSpaces when
+  the new formula fails to parse or is refused. It was left without a
+  formula, because the old formula and its ItemSpaces were deleted before
+  the new formula was made.
 
 * :meth:`Cells.values<modelx.core.cells.Cells.values>` and
   :meth:`Cells.items<modelx.core.cells.Cells.items>` now return the stored

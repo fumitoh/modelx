@@ -69,6 +69,9 @@ an underscore:
 :meth:`~modelx.core.space.UserSpace.absref` and
 :meth:`~modelx.core.space.UserSpace.relref` raise :obj:`ValueError`
 for such a name.
+Every route that gives a Cells or a Space a formula raises
+:obj:`ValueError` for a parameter whose name starts with an underscore
+(:ref:`formula-parameter-names`).
 
 .. admonition:: Known limitation
 
@@ -82,8 +85,7 @@ for such a name.
      :meth:`Model.new_pandas <modelx.core.model.Model.new_pandas>`,
      :meth:`~modelx.core.model.Model.new_module` and
      :meth:`~modelx.core.model.Model.new_excel_range`),
-     References created by ``new_space(refs=...)``,
-     the parameters of a Space formula
+     References created by ``new_space(refs=...)``
      and the ``refs`` that a Space formula returns accept it.
    * :meth:`UserSpace.rename <modelx.core.space.UserSpace.rename>`
      checks no name. It accepts ``'_x'``, and also ``''``, ``'1x'``,

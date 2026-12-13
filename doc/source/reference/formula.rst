@@ -80,6 +80,40 @@ Formulas of Cells and Spaces
   the same object. Compare :attr:`~Formula.source` to compare definitions.
 
 
+.. _formula-parameter-names:
+
+Names of parameters
+-------------------
+
+No parameter of a Cells formula or of a Space formula may start with
+an underscore. modelx keeps such names for itself:
+:meth:`Model.export <modelx.core.model.Model.export>` generates them
+beside the parameters.
+
+modelx raises :obj:`ValueError`, naming the parameter and the Cells or
+the Space, wherever a Cells or a Space is given such a formula:
+``new_cells``, :func:`~modelx.defcells`, ``new_cells_from_module``,
+``new_space(formula=...)``,
+the ``formula`` property and ``set_formula`` of a Cells and of a Space,
+the ``parameters`` property of a Space, and ``reload``::
+
+    >>> space.new_cells("baz", formula=lambda _x: 2 * _x)
+    Traceback (most recent call last):
+      ...
+    ValueError: invalid parameter '_x' of Model1.Space1.baz: a parameter of a Space or a Cells must not start with an underscore
+
+* Every kind of parameter is checked: positional, keyword-only,
+  ``*args`` and ``**kwargs``.
+* A refused formula changes nothing. No Cells or Space is created,
+  and a Cells or a Space that had a formula keeps it.
+* :func:`~modelx.read_model` raises the same error for a model
+  saved with such a parameter, and leaves no model behind.
+  Rename the parameter in the files of the model, which are Python source.
+* The rule does not cover the formula of a :class:`~modelx.core.macro.Macro`,
+  nor a name that a formula binds inside its body, such as
+  the parameter of a lambda expression in it.
+
+
 Formula class
 -------------
 

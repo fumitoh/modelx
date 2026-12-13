@@ -61,6 +61,26 @@ def is_valid_name(word):
     return False
 
 
+def check_param_names(params, owner):
+    """Raise :obj:`ValueError` for a parameter name that is not valid.
+
+    ``params`` are the names of the parameters of the formula of a Space or
+    of a Cells, of every kind: positional, keyword-only, ``*args`` and
+    ``**kwargs``. ``owner`` is the impl of that Space or Cells, which names
+    it in the message. Python itself refuses a parameter that is a keyword
+    or not an identifier, so the test of :func:`is_valid_name` fails here
+    only on a name that starts with an underscore. Such names are left to
+    what the exporter generates beside the parameters (fumitoh/modelx#302).
+    Macros are not covered.
+    """
+    for name in params:
+        if not is_valid_name(name):
+            raise ValueError(
+                "invalid parameter '%s' of %s: a parameter of a Space or "
+                "a Cells must not start with an underscore"
+                % (name, owner.get_repr(fullname=True, add_params=False)))
+
+
 def get_module(module):
 
     if isinstance(module, types.ModuleType):
