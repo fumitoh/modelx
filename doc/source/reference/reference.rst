@@ -63,6 +63,52 @@ and the bound objects are always referenced by the names.
 To access the attributes of
 Reference objects, :class:`~reference.ReferenceProxy` objects are used.
 
+
+.. _reference-names:
+
+Names of References
+-------------------
+
+No Reference that is set on a :class:`~model.Model` or on a
+:class:`~space.UserSpace` may start with an underscore.
+modelx keeps such names for itself:
+the files of a saved model hold the model's own settings under them,
+and :meth:`Model.export <modelx.core.model.Model.export>` generates them
+as attributes and methods of the exported Spaces.
+So :func:`~modelx.write_model` saves no Reference with such a name,
+and the exported model has none.
+
+modelx raises :obj:`ValueError` for such a name where a Reference is set
+by assigning to an attribute of a Model or of a UserSpace, and in
+:meth:`UserSpace.set_ref <modelx.core.space.UserSpace.set_ref>`,
+:meth:`~modelx.core.space.UserSpace.absref` and
+:meth:`~modelx.core.space.UserSpace.relref`::
+
+    >>> model._rate = 0.05
+    Traceback (most recent call last):
+      ...
+    ValueError: Invalid name '_rate'
+
+* ``new_pandas``, ``new_module`` and ``new_excel_range``,
+  of a Model and of a UserSpace, raise :obj:`KeyError` for such a name,
+  and create neither a Reference nor an IOSpec.
+* ``__builtins__``, which modelx itself puts among the References of
+  every Model, cannot be assigned.
+* :func:`~modelx.read_model` raises the same :obj:`ValueError` for a
+  model whose files were edited to hold such a Reference,
+  and leaves no model behind.
+  No model that modelx saved holds one.
+
+.. admonition:: Known limitation
+
+   On this release the ``refs`` parameter of ``new_space`` and
+   the ``'refs'`` that a Space formula returns accept such a name.
+   A Reference made by ``new_space(refs=...)`` under such a name is lost
+   when the model is written and read back,
+   and the exported model has no such Reference.
+   A later release may refuse these names
+   (see :ref:`toolapi-underscore`).
+
 ReferenceProxy
 ---------------
 

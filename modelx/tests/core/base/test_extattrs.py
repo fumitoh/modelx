@@ -14,17 +14,24 @@ looks on Interface, for properties and functions only, as its
 skipped, and so is a property whose getter raises AttributeError.
 
 The ``hostile`` model has members named like spyder-modelx's requests:
-global References ``__len__``, ``_is_derived``, ``formula`` and
-``parameters``, a Space Reference and a Cells named ``argvalues``, and a
-Space formula that returns a ref named ``_is_derived``, each a function
-that records its calls. Measured with the 0.33 rule (``extra_033`` below,
-copied from 10188ae): spyder's tree list called them 20 times in one
-whole-model walk, the same list with ``argvalues`` and ``_is_dynamic`` 21
-times and put the Cells named ``argvalues`` into a Space's record, and
-the Properties list called the globals ``formula`` and ``parameters`` on
-the Model, 2 times. With the class-only rule: 0 calls, and the only keys
-that go are the 44 whose values came from those members
-(``test_only_member_keys_go``).
+global References ``formula`` and ``parameters``, References of a Space
+named ``__len__``, ``_is_derived`` and ``argvalues``, a Cells named
+``argvalues``, and a Space formula that returns a ref named
+``_is_derived``, each a function that records its calls. Measured with
+the 0.33 rule (``extra_033`` below, copied from 10188ae): spyder's tree
+list called them 3 times in one whole-model walk, the same list with
+``argvalues`` and ``_is_dynamic`` 4 times and put the Cells named
+``argvalues`` into a Space's record, and the Properties list called the
+globals ``formula`` and ``parameters`` on the Model, 2 times. With the
+class-only rule: 0 calls, and the only keys that go are the 10 whose
+values came from those members (``test_only_member_keys_go``).
+
+``__len__`` and ``_is_derived`` were global References of this model
+until modelx refused a Reference of the model whose name starts with an
+underscore (fumitoh/modelx#303). Every Space sees a global Reference, so
+the two tree lists then called the members 20 and 21 times, and 44 keys
+went. They are now References of one Space, made by ``new_space(refs=)``,
+which still takes such a name.
 
 ``extra_033`` is kept as an oracle. On models with no member named like a
 request, the spyder fixture and lifelib's BasicTerm_S and simplelife, the
@@ -106,7 +113,7 @@ def member(tag):
 
 def build_hostile(name):
     m = mx.new_model(name)
-    for ref in ("__len__", "_is_derived", "formula", "parameters"):
+    for ref in ("formula", "parameters"):
         setattr(m, ref, member("global " + ref))
 
     s = m.new_space("S")
@@ -114,7 +121,12 @@ def build_hostile(name):
     s.k = 1
     s.f = member("Space Reference f")
 
-    m.new_space("A").argvalues = member("Space Reference argvalues")
+    # A Reference of the model cannot have a name that starts with an
+    # underscore (fumitoh/modelx#303). new_space(refs=) still takes one.
+    a = m.new_space("A", refs={
+        ref: member("Space Reference " + ref)
+        for ref in ("__len__", "_is_derived")})
+    a.argvalues = member("Space Reference argvalues")
     m.new_space("C").new_cells("argvalues", formula="lambda: 1")
 
     p = m.new_space("P", formula="lambda i: {'refs': {'_is_derived': fr}}")
@@ -200,8 +212,8 @@ PROPS_KEYS = {
 def test_tree_list(hostile):
     """spyder's tree list on the whole model: no user function is called,
     and each record has the names its class defines, with modelx's
-    answers. The Model record has no ``_is_derived`` or ``__len__``,
-    though globals of those names exist."""
+    answers. The record of the Space ``A`` has no ``_is_derived`` or
+    ``__len__``, though ``A`` has References of those names."""
     m = hostile
     tree = m._get_attrdict(TREE, recursive=True)
     assert CALLS == []
@@ -219,7 +231,7 @@ def test_tree_list(hostile):
 
     assert kinds == {"Model": 1, "UserSpace": 5, "ItemSpace": 1,
                      "DynamicSpace": 1, "Cells": 6, "Reference": 23}
-    assert {"__len__", "_is_derived"} <= set(m.refs)
+    assert {"__len__", "_is_derived"} <= set(m.A.refs)
     assert CALLS == []
 
 
@@ -306,10 +318,10 @@ def test_only_member_keys_go(hostile, monkeypatch):
     old, calls = outputs_033(m, monkeypatch)
     # The 0.33 tree walk makes the Model's record and 9 Space records: the
     # Model's 4 Spaces, P[1], and P.Child and P[1].Child twice each, under
-    # 'spaces' and 'named_spaces'. Each read __len__ from the global, and
-    # each but P[1]'s read _is_derived from the global; P[1]'s read the
-    # formula ref.
-    tree = {"global __len__": 1 + 9, "global _is_derived": 1 + 8,
+    # 'spaces' and 'named_spaces'. A's record read __len__ and _is_derived
+    # from A's References, and P[1]'s read _is_derived from the formula
+    # ref.
+    tree = {"Space Reference __len__": 1, "Space Reference _is_derived": 1,
             "formula ref _is_derived": 1}
     assert calls == {
         "tree": tree,
@@ -342,10 +354,10 @@ def test_only_member_keys_go(hostile, monkeypatch):
         else:
             assert isinstance(value, str) and value.startswith("called "), (
                 path, key, value)
-    # 2 keys in each of the 10 records of each tree walk, argvalues in A's
-    # and C's records of the second, and formula and parameters in the
-    # Model's Properties record.
-    assert len(gone) == 2 * 10 + (2 * 10 + 2) + 2
+    # 3 keys in each tree walk, __len__ and _is_derived in A's record and
+    # _is_derived in P[1]'s, argvalues in A's and C's records of the
+    # second, and formula and parameters in the Model's Properties record.
+    assert len(gone) == 3 + (3 + 2) + 2
 
 
 # --------------------------------------------------------------------------
@@ -423,7 +435,7 @@ def test_getter_raising_attributeerror_is_skipped(hostile, monkeypatch):
     kind, and no member of its name is read instead, though a global of
     that name exists. Any other error is raised, as on 0.33."""
     m = hostile
-    m._probe = member("global _probe")
+    m.probe = member("global probe")
 
     def absent(self):
         raise AttributeError("absent")
@@ -431,12 +443,12 @@ def test_getter_raising_attributeerror_is_skipped(hostile, monkeypatch):
     def broken(self):
         raise KeyError("broken")
 
-    monkeypatch.setattr(Interface, "_probe", property(absent), raising=False)
+    monkeypatch.setattr(Interface, "probe", property(absent), raising=False)
     monkeypatch.setattr(Interface, "_broken", property(broken), raising=False)
     objs = [m, m.S, m.S.foo, m.P[1], m.P[1].h,
             *(get(m) for get in PROXIES.values())]
     for obj in objs:
-        assert "_probe" not in obj._get_attrdict(["_probe"], recursive=False)
+        assert "probe" not in obj._get_attrdict(["probe"], recursive=False)
         with pytest.raises(KeyError):
             obj._get_attrdict(["_broken"], recursive=False)
     assert CALLS == []
@@ -499,11 +511,11 @@ def test_same_as_033(load, tmp_path, monkeypatch):
 def refs_model():
     m = mx.new_model("ExtAttrsRefs")
     m.g = 3
-    m._ug = 4
     s = m.new_space("S", refs={"_u": 2})
     s.k = 1
     q = m.new_space(
-        "Q", formula="lambda i: {'refs': {1: 'one', '': 0, 'two': 2}}")
+        "Q",
+        formula="lambda i: {'refs': {1: 'one', '': 0, 'two': 2, '_fr': 4}}")
     q[1]
     yield m
     m._impl._check_sanity()
@@ -543,21 +555,30 @@ VIEWS = {
     "ItemSpace": lambda m: m.Q[1].refs,
 }
 
+# The names in each view that start with an underscore. No Reference of the
+# model has one (fumitoh/modelx#303), so the Model's view has only the
+# ``__builtins__`` that modelx puts there. ``_u`` was made by
+# ``new_space(refs=)``, and ``_fr`` is returned by the formula of ``Q``.
+UNDERSCORE_NAMES = {
+    "Model": {"__builtins__"},
+    "UserSpace": {"__builtins__", "_u"},
+    "ItemSpace": {"__builtins__", "_fr"},
+}
 
-@pytest.mark.parametrize("get", VIEWS.values(), ids=list(VIEWS))
-def test_refview_baseattrs_private(refs_model, get):
+
+@pytest.mark.parametrize("kind", list(VIEWS))
+def test_refview_baseattrs_private(refs_model, kind):
     """``_baseattrs_private`` of a ``refs`` view lists every str name,
     ``__builtins__`` and the other names that start with an underscore
     included, each with the Reference's ``_baseattrs``; for the other
     names, the same as ``_baseattrs``."""
-    view = get(refs_model)
+    view = VIEWS[kind](refs_model)
     private = view._baseattrs_private
     public = view._baseattrs
     assert private["type"] == public["type"] == "RefView"
 
     names = {n for n in view if isinstance(n, str)}
-    assert "__builtins__" in names and any(
-        n.startswith("_") and n != "__builtins__" for n in names)
+    assert {n for n in names if n.startswith("_")} == UNDERSCORE_NAMES[kind]
     assert set(private["items"]) == names
     for name, record in private["items"].items():
         assert record["type"] == "Reference"
