@@ -175,6 +175,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 40 | When the option becomes public | Once the cap for a single Space works in the exported and in the compiled model: PR F1 of section 12, after E3. Until the PRs for trees are in, a model whose parameterized Space has a child Space or a nested parameterized Space is refused at export with the option on. |
 | 41 | The companion changes of section 8 | One byte per flag is in the plan: PR C1 of section 12. `del` that frees the ItemSpace at once and no cache for a Cells with a single caller are left out of it and stay proposals. Section 10.20 has the size of each. |
 | 42 | How modelx-cython follows the `_self` rename | In one line: `MX_SELF` becomes `"_self"`. modelx-cython does not accept both names. The modelx PR (B2) merges first and this one (B1) follows at once, so the CI of modelx-cython `main` fails in between. The tests of modelx-cython that are written with `self` change in the same PR, and modelx-cython then compiles only exports that have `_self` (sections 10.10 and 12.4). Reading the name from the package, so that both are accepted, is in section 9. |
+| 43 | The instance in the class of the model | `_self` too, as in the Space classes, although no formula is compiled into that class and no name can clash there. One name then covers every generated class, and PR B1 stays one line (decision 42). The class keeping `self` was tried and works, with one more line in modelx-cython (section 9). |
 
 ## 5. Semantics
 
@@ -1584,6 +1585,15 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   is switched off on free-threaded builds in Cython 3.3.2; and on an object of 52 KB it saves
   nothing, because a reused object is zeroed in full again (1,184 ns against 1,191 ns on a
   class without a base). Reuse makes both irrelevant.
+- **The class of the model keeping `self`** while the Space classes take `_self` (decision
+  43). No name can clash in that class, so the rename is not needed there, and the generated
+  model module would stay as it is. It takes two things. The exporter has to write two
+  names, because the class of the model and the Space classes share the code that builds
+  their References and child Spaces. And modelx-cython needs one more line than PR B1: its
+  tracer finds the instance of `_mx_assign_refs` by name, in the class of the model too, and
+  has to take the first argument instead. Tried on 13 December on `BasicTerm_SC`: with
+  those two lines mx2cy compiled the package, and `pv_net_cf` of 500 model points was
+  bit-identical. The maintainer kept one name for every generated class.
 - **modelx-cython accepting both `self` and `_self`**, by reading the name of the instance
   parameter from the package it translates. One modelx-cython would then compile exports
   from before and after the rename, and its CI would pass between the two merges. It was
@@ -3124,9 +3134,9 @@ fumitoh/modelx#299). *Golden*
 - Files: the templates of `SpaceTranslator` in `modelx/export/exporter.py`; the strings
   that build `self.<name>`; two places of `modelx/export/transformer.py`, which also leaves
   a `_self` written in a formula as it is. `_mx_sys.py` keeps `self`: it is not generated.
-- The class of the model changes too, although no formula is compiled into it.
-  modelx-cython reads `_mx_assign_refs` of that class as well, and with the one-line change
-  of B1 it stops on a package whose model class keeps `self` (section 10.10).
+- The class of the model changes too, although no formula is compiled into it (decision
+  43). modelx-cython reads `_mx_assign_refs` of that class as well, and with the one-line
+  change of B1 it stops on a package whose model class keeps `self` (section 10.10).
 - Tests: a parameter named `self`; a local variable and a nested function's parameter named
   `self`; a formula that reads `_self`; each with `use_slots` on and off and with
   `locked_spaces`.
