@@ -1333,6 +1333,28 @@ class ModelImpl(*_model_impl_base):
             )
 
     def set_attr(self, name, value, refmode=None):
+        """Implementation of attribute setting
+
+        ``model.name = value`` by user script
+        Called from ``Model.__setattr__``, and from ``new_pandas``,
+        ``new_module`` and ``new_excel_range`` of the model.
+
+        A name that starts with an underscore is refused, as a Space
+        refuses it (fumitoh/modelx#303): no writer saves a Reference of
+        the model with such a name, and the exporter leaves it out. The
+        ``__builtins__`` that ``__init__`` puts among the References
+        cannot be rebound here either.
+
+        Only the underscore is tested, not ``is_valid_name``. A keyword
+        and a name that is not an identifier, which a Space refuses too,
+        are still accepted: a saved model can hold a Reference named with
+        a keyword, and ``read_model`` sets it through this method.
+        """
+        # The three methods pass on any name that the caller gives, so it
+        # may not be a str.
+        if isinstance(name, str) and name.startswith("_"):
+            raise ValueError("Invalid name '%s'" % name)
+
         if name in self.spaces:
             raise KeyError("Space named '%s' already exist" % self.name)
         elif name in self._macros:
