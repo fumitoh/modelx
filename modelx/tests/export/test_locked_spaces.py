@@ -107,7 +107,7 @@ def methods(class_node):
 
 
 def lock_withs(func_node):
-    """The ``with self._mx_lock:`` statements anywhere in ``func_node``."""
+    """The ``with _self._mx_lock:`` statements anywhere in ``func_node``."""
     result = []
     for node in ast.walk(func_node):
         if isinstance(node, ast.With):
@@ -115,21 +115,21 @@ def lock_withs(func_node):
                 expr = item.context_expr
                 if (isinstance(expr, ast.Attribute)
                         and isinstance(expr.value, ast.Name)
-                        and expr.value.id == 'self'
+                        and expr.value.id == '_self'
                         and expr.attr == LOCK_ATTR):
                     result.append(node)
     return result
 
 
 def assigned_attrs(func_node):
-    """Names assigned as ``self.<name>`` in ``func_node``, in order."""
+    """Names assigned as ``_self.<name>`` in ``func_node``, in order."""
     names = []
     for node in ast.walk(func_node):
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 if (isinstance(target, ast.Attribute)
                         and isinstance(target.value, ast.Name)
-                        and target.value.id == 'self'):
+                        and target.value.id == '_self'):
                     names.append(target.attr)
     return names
 
@@ -411,7 +411,7 @@ def test_model_module(exports):
     code = (pathlib.Path(slots.__file__).parent / '_mx_model.py').read_text(
         encoding='utf-8')
     assert 'import threading' in code
-    assert code.index('self._mx_lock = threading.RLock()') < code.index('# Space assignments')
+    assert code.index('_self._mx_lock = threading.RLock()') < code.index('# Space assignments')
 
 
 def test_lock_is_shared(exports):

@@ -49,6 +49,13 @@ MACRO_MODULE = '_mx_macros'
 SPACE_PKG_PREFIX = '_m_'
 SPACE_CLS_PREFIX = '_c_'
 
+# The methods of the generated classes name their instance ``_self``, not
+# ``self``, so that a formula is free to use ``self``. The templates below
+# write the name out. The methods made from formulas get it from
+# FormulaTransformer: see SELF_NAME in transformer.py, which also says why
+# no parameter can have that name. _mx_sys.py is not generated and keeps
+# ``self``.
+
 # The attribute of the generated Model class and of every locked Space class
 # that holds the threading.RLock shared by the locked Spaces of a model. Its
 # assignment in a Space __init__ is also the marker modelx-cython reads to tell
@@ -291,7 +298,7 @@ class ParentTranslator:
     module_template = ''
     threading_import = ''   # set by ModelTranslator when the model has a lock
     space_dict_template = textwrap.dedent("""\
-    self._mx_spaces = {{
+    _self._mx_spaces = {{
     {elements}
     }}
     """)
@@ -350,10 +357,10 @@ class ParentTranslator:
         result = []
         for k in self.ref_names(parent):
             if copy:
-                result.append('self.' + k + ' = other.' + k)
+                result.append('_self.' + k + ' = other.' + k)
             else:
                 result.append(
-                    'self.' + k + ' = '
+                    '_self.' + k + ' = '
                     + self.ref_value(parent, parent.refs[k]))
 
         if result:
@@ -369,7 +376,7 @@ class ParentTranslator:
             v = parent.refs[k]
 
             base_k = 'base.' + k
-            self_k = 'self.' + k
+            self_k = '_self.' + k
 
             if isinstance(v, (Cells, BaseSpace)):
 
@@ -402,8 +409,8 @@ class ParentTranslator:
             if value._is_valid():
                 ids = list(abs_to_rel_tuple(value._idtuple, parent._idtuple))
                 # example of ids -> attrs:
-                # ('...', 'foo', 'bar') -> ['self', '_parent', '_parent', 'foo', 'bar']
-                attrs = ['self'] + ['_parent'] * (len(ids[0]) - 1) + ids[1:]
+                # ('...', 'foo', 'bar') -> ['_self', '_parent', '_parent', 'foo', 'bar']
+                attrs = ['_self'] + ['_parent'] * (len(ids[0]) - 1) + ids[1:]
                 return '.'.join(attrs)
             else:
                 return 'None'
@@ -419,7 +426,7 @@ class ParentTranslator:
     def space_dict(self, parent):
         elms = []
         for k in self.space_names(parent):
-            elms.append("'" + k + "'" + ': self.' + k)
+            elms.append("'" + k + "'" + ': _self.' + k)
 
         return self.space_dict_template.format(
             elements=textwrap.indent(",\n".join(elms), ' ' * 4)
@@ -440,26 +447,26 @@ class ModelTranslator(ParentTranslator):
     class_template = textwrap.dedent("""\
     class _c_{name}(_mx_sys.BaseModel):
     
-        def __init__(self):
+        def __init__(_self):
         
             # modelx variables
-            self._parent = None
-            self._model = self
-            self._name = "{name}"
+            _self._parent = None
+            _self._model = _self
+            _self._name = "{name}"
                 
     {space_assigns}
     {space_dict}
     
-            self._mx_load_io()
+            _self._mx_load_io()
     
-        def _mx_assign_refs(self, io_data, pickle_data):
+        def _mx_assign_refs(_self, io_data, pickle_data):
 
     {ref_assigns}
     """)
 
     lock_init = textwrap.dedent("""\
     # Lock shared by the locked Spaces
-    self.{LOCK_ATTR} = threading.RLock()
+    _self.{LOCK_ATTR} = threading.RLock()
 
     """).format(LOCK_ATTR=LOCK_ATTR)
 
@@ -488,7 +495,7 @@ class ModelTranslator(ParentTranslator):
         result = []
         for k in self.space_names(parent):
             result.append(
-                'self.' + k + " = " + SPACE_MODULE + "." + SPACE_CLS_PREFIX + k + "(self)")
+                '_self.' + k + " = " + SPACE_MODULE + "." + SPACE_CLS_PREFIX + k + "(_self)")
         if result:
             result.insert(0, "# Space assignments")
 
@@ -512,28 +519,28 @@ class SpaceTranslator(ParentTranslator):
 
     class _c_{name}(_mx_sys.BaseSpace):
     {slots_decl}
-        def __init__(self, parent):
+        def __init__(_self, parent):
 
             # modelx variables
-            self._space = self
-            self._parent = parent
-            self._model = parent._model
-            self._name = "{name}"
+            _self._space = _self
+            _self._parent = parent
+            _self._model = parent._model
+            _self._name = "{name}"
 
     {space_assigns}
     {space_dict}
-            self._mx_cells = {{}}     # Populated on calling self._cells
-            self._mx_is_cells_set = False
+            _self._mx_cells = {{}}     # Populated on calling _self._cells
+            _self._mx_is_cells_set = False
     {itemspace_dict}
-            self._mx_roots = []     # Dynamic Space only
+            _self._mx_roots = []     # Dynamic Space only
 
     {cache_vars}
 
-        def _mx_assign_refs(self, io_data, pickle_data):
+        def _mx_assign_refs(_self, io_data, pickle_data):
 
     {ref_assigns}
 
-        def _mx_copy_refs(self, base, base_root):
+        def _mx_copy_refs(_self, base, base_root):
 
     {ref_copies}
 
@@ -562,23 +569,23 @@ class SpaceTranslator(ParentTranslator):
 """
 
     cache_method_noparam = textwrap.dedent("""\
-    def {name}(self):
-        if self._has_{name}:
-            return self._v_{name}
+    def {name}(_self):
+        if _self._has_{name}:
+            return _self._v_{name}
         else:
-            val = self._v_{name} = self._f_{name}()
-            self._has_{name} = True
+            val = _self._v_{name} = _self._f_{name}()
+            _self._has_{name} = True
             return val
 
     """)
 
     cache_method = textwrap.dedent("""\
-    def {name}(self, {params}):
-        if {idx_args} in self._v_{name}:
-            return self._v_{name}[{idx_args}]
+    def {name}(_self, {params}):
+        if {idx_args} in _self._v_{name}:
+            return _self._v_{name}[{idx_args}]
         else:
-            val = self._f_{name}({args})
-            self._v_{name}[{idx_args}] = val
+            val = _self._f_{name}({args})
+            _self._v_{name}[{idx_args}] = val
             return val
 
     """)
@@ -588,56 +595,56 @@ class SpaceTranslator(ParentTranslator):
     # stored before the flag, so that a thread that reads the flag without
     # the lock sees the value once it sees the flag.
     cache_method_noparam_locked = textwrap.dedent("""\
-    def {name}(self):
-        if self._has_{name}:
-            return self._v_{name}
-        with self._mx_lock:
-            if self._has_{name}:
-                return self._v_{name}
-            val = self._v_{name} = self._f_{name}()
-            self._has_{name} = True
+    def {name}(_self):
+        if _self._has_{name}:
+            return _self._v_{name}
+        with _self._mx_lock:
+            if _self._has_{name}:
+                return _self._v_{name}
+            val = _self._v_{name} = _self._f_{name}()
+            _self._has_{name} = True
             return val
 
     """)
 
     cache_method_locked = textwrap.dedent("""\
-    def {name}(self, {params}):
-        if {idx_args} in self._v_{name}:
-            return self._v_{name}[{idx_args}]
-        with self._mx_lock:
-            if {idx_args} in self._v_{name}:
-                return self._v_{name}[{idx_args}]
-            val = self._f_{name}({args})
-            self._v_{name}[{idx_args}] = val
+    def {name}(_self, {params}):
+        if {idx_args} in _self._v_{name}:
+            return _self._v_{name}[{idx_args}]
+        with _self._mx_lock:
+            if {idx_args} in _self._v_{name}:
+                return _self._v_{name}[{idx_args}]
+            val = _self._f_{name}({args})
+            _self._v_{name}[{idx_args}] = val
             return val
 
     """)
 
     itemspace_methods = textwrap.dedent("""\
-    def _mx_copy_params(self, other):
+    def _mx_copy_params(_self, other):
     {param_copies}
 
     @staticmethod
     def _mx_assign_params(_mx_space, {args}):
     {param_assigns}
 
-    def __call__(self, {params}):
+    def __call__(_self, {params}):
         _mx_key = {idx_args}
-        if _mx_key in self._mx_itemspaces:
-            return self._mx_itemspaces[_mx_key]
+        if _mx_key in _self._mx_itemspaces:
+            return _self._mx_itemspaces[_mx_key]
         else:
-            _mx_base = self
-            _mx_root = _mx_base.__class__(self)
+            _mx_base = _self
+            _mx_root = _mx_base.__class__(_self)
             for _mx_s, _mx_b in zip(_mx_root._mx_walk(), _mx_base._mx_walk()):
                 _mx_s._mx_copy_refs(_mx_b, _mx_base)
-                for _mx_r in self._mx_roots:
+                for _mx_r in _self._mx_roots:
                     _mx_r._mx_copy_params(_mx_s)
 
-                self._mx_assign_params(_mx_s, {args})
-                _mx_s._mx_roots.extend(self._mx_roots)
+                _self._mx_assign_params(_mx_s, {args})
+                _mx_s._mx_roots.extend(_self._mx_roots)
                 _mx_s._mx_roots.append(_mx_root)
 
-            self._mx_itemspaces[_mx_key] = _mx_root
+            _self._mx_itemspaces[_mx_key] = _mx_root
             return _mx_root
 
     """)
@@ -647,63 +654,63 @@ class SpaceTranslator(ParentTranslator):
     # KeyError. The root is published into _mx_itemspaces only once its
     # whole subtree is built.
     itemspace_methods_locked = textwrap.dedent("""\
-    def _mx_copy_params(self, other):
+    def _mx_copy_params(_self, other):
     {param_copies}
 
     @staticmethod
     def _mx_assign_params(_mx_space, {args}):
     {param_assigns}
 
-    def __call__(self, {params}):
+    def __call__(_self, {params}):
         _mx_key = {idx_args}
-        _mx_root = self._mx_itemspaces.get(_mx_key)
+        _mx_root = _self._mx_itemspaces.get(_mx_key)
         if _mx_root is not None:
             return _mx_root
-        with self._mx_lock:
-            _mx_root = self._mx_itemspaces.get(_mx_key)
+        with _self._mx_lock:
+            _mx_root = _self._mx_itemspaces.get(_mx_key)
             if _mx_root is not None:
                 return _mx_root
-            _mx_base = self
-            _mx_root = _mx_base.__class__(self)
+            _mx_base = _self
+            _mx_root = _mx_base.__class__(_self)
             for _mx_s, _mx_b in zip(_mx_root._mx_walk(), _mx_base._mx_walk()):
                 _mx_s._mx_copy_refs(_mx_b, _mx_base)
-                for _mx_r in self._mx_roots:
+                for _mx_r in _self._mx_roots:
                     _mx_r._mx_copy_params(_mx_s)
 
-                self._mx_assign_params(_mx_s, {args})
-                _mx_s._mx_roots.extend(self._mx_roots)
+                _self._mx_assign_params(_mx_s, {args})
+                _mx_s._mx_roots.extend(_self._mx_roots)
                 _mx_s._mx_roots.append(_mx_root)
 
-            self._mx_itemspaces[_mx_key] = _mx_root
+            _self._mx_itemspaces[_mx_key] = _mx_root
             return _mx_root
 
     """)
 
     lock_assign = textwrap.dedent("""\
     # Lock shared by the locked Spaces
-    self.{LOCK_ATTR} = self._model.{LOCK_ATTR}""").format(LOCK_ATTR=LOCK_ATTR)
+    _self.{LOCK_ATTR} = _self._model.{LOCK_ATTR}""").format(LOCK_ATTR=LOCK_ATTR)
 
     getitem_asis = textwrap.dedent("""\
-    def __getitem__(self, item):
-        return self.__call__(item)
+    def __getitem__(_self, item):
+        return _self.__call__(item)
     """)
 
     getitem_unpack = textwrap.dedent("""\
-    def __getitem__(self, item):
-        return self.__call__(*item)
+    def __getitem__(_self, item):
+        return _self.__call__(*item)
     """)
 
     getitem_select = textwrap.dedent("""\
-    def __getitem__(self, item):
+    def __getitem__(_self, item):
         if item.__class__ is tuple:
-            return self.__call__(*item)
+            return _self.__call__(*item)
         else:
-            return self.__call__(item)
+            return _self.__call__(item)
     """)
 
     delitem_asis = textwrap.dedent("""\
-    def __delitem__(self, item):
-        del self._mx_itemspaces[item]
+    def __delitem__(_self, item):
+        del _self._mx_itemspaces[item]
     """)
 
     def __init__(self, parent: BaseParent, io_manager: DataManager,
@@ -723,7 +730,7 @@ class SpaceTranslator(ParentTranslator):
     def _get_class_def(self, space: BaseSpace):
 
         # Generate source.
-        # To make sure to prefix refs with 'self.' that have builtin names,
+        # To make sure to prefix refs with '_self.' that have builtin names,
         # Add dummy ref assignments to function definitions.
         # These assignments are removed by FormulaTransformer.
         lines = []
@@ -779,7 +786,7 @@ class SpaceTranslator(ParentTranslator):
                 value_attr = "_v_" + func.name
                 slot_names.append(value_attr)
                 cache_vars.append(
-                    "self." + value_attr + " = {}")
+                    "_self." + value_attr + " = {}")
                 cache_methods.append((
                     self.cache_method_locked if locked
                     else self.cache_method).format(
@@ -794,9 +801,9 @@ class SpaceTranslator(ParentTranslator):
                 slot_names.append(value_attr)
                 slot_names.append(has_attr)
                 cache_vars.append(
-                    "self." + value_attr + " = None")
+                    "_self." + value_attr + " = None")
                 cache_vars.append(
-                    "self." + has_attr + " = False")
+                    "_self." + has_attr + " = False")
                 cache_methods.append((
                     self.cache_method_noparam_locked if locked
                     else self.cache_method_noparam).format(name=func.name))
@@ -812,7 +819,7 @@ class SpaceTranslator(ParentTranslator):
 
         # ItemSpace
         if space.formula:
-            itemspace_dict = "self._mx_itemspaces = {}"
+            itemspace_dict = "_self._mx_itemspaces = {}"
             slot_names.append('_mx_itemspaces')
             attrs = get_space_formula_attrs(space)
             slot_names.extend(attrs.params)         # _mx_assign_params
@@ -874,7 +881,7 @@ class SpaceTranslator(ParentTranslator):
         for k in self.space_names(parent):
             pkg = SPACE_PKG_PREFIX + parent.name + '.'
             result.append(
-                'self.' + k + " = " + pkg + SPACE_MODULE + "." + SPACE_CLS_PREFIX + k + "(self)")
+                '_self.' + k + " = " + pkg + SPACE_MODULE + "." + SPACE_CLS_PREFIX + k + "(_self)")
         if result:
             result.insert(0, "# Space assignments")
 
@@ -905,8 +912,8 @@ class SpaceTranslator(ParentTranslator):
         the order they are assigned, possibly with duplicates and not
         necessarily normalised. ``class_names`` are the names the class body
         binds, which a slot must not repeat. Returns an empty string when ``use_slots`` is false,
-        in which case the generated class is byte-identical to the one
-        modelx v0.32.0 generates.
+        in which case the generated class declares no ``__slots__``, as the
+        one that modelx v0.32.0 generates.
         """
         if not self.use_slots:
             return ''
@@ -921,7 +928,7 @@ class SpaceTranslator(ParentTranslator):
                     "exported class also defines it, as a Cells of the same "
                     "name. __slots__ cannot declare a name that the class "
                     "already binds. Rename one of the two, or pass "
-                    "use_slots=False to export as modelx v0.32.0 does."
+                    "use_slots=False to export without __slots__."
                     % (space.fullname, name))
             if name not in slots:
                 slots.append(name)
@@ -940,7 +947,7 @@ class SpaceTranslator(ParentTranslator):
         result = []
         for k in params:
             if copy:
-                result.append('other.' + k + ' = self.' + k)
+                result.append('other.' + k + ' = _self.' + k)
             else:
                 result.append('_mx_space.' + k + ' = ' + k)
 
