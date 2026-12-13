@@ -2023,6 +2023,12 @@ The two packages have to change together. modelx-cython with only `MX_SELF` set 
 
 - The constant is used at 17 places of `parser.py`, `tracer.py`, `usage.py` and
   `transformer.py`.
+- The tracer of modelx-cython reads the instance from `_mx_assign_refs` of the class of
+  the model as well as of the Space classes. On an export in which only the Space classes
+  have `_self` and the class of the model keeps `self`, mx2cy with the constant changed
+  stopped with the same `KeyError: '_self'`. With `_self` in every generated class it
+  compiled `BasicTerm_SC`, and `pv_net_cf` of 500 model points was bit-identical to the
+  package compiled from the export of modelx before the change.
 - One other place writes the name without the constant: the `.pxd` class template in
   `transformer.py`, which declares `_mx_copy_refs` with `self`. In the two compiled
   prototypes that declaration kept `self` while the method had `_self`, and Cython built
@@ -3035,7 +3041,7 @@ small enough to be reviewed on its own. modelx is `fumitoh/modelx`; modelx-cytho
 | A1 | modelx | A parameter that starts with an underscore is refused | | 15, fumitoh/modelx#302 |
 | A2 | modelx | A Reference of the model that starts with an underscore is refused | | 26, fumitoh/modelx#303 |
 | A3 | modelx | A formula that binds `_self` is refused. Low priority | B2 | 17, fumitoh/modelx#300 |
-| B2 | modelx | `_self` in the generated Space methods. *Golden* | A1 | 16, fumitoh/modelx#299 |
+| B2 | modelx | `_self` in the generated methods. *Golden* | A1 | 16, fumitoh/modelx#299 |
 | B1 | modelx-cython | `MX_SELF` becomes `"_self"`, in one line | B2 | 16, 42 |
 | B3 | modelx | `_mx_val` in the cache methods. *Golden* | A1, B2 | 37, fumitoh/modelx#298 |
 | B4 | modelx-cython | `_mx_val` in the compiled cache methods | | 37, fumitoh/modelx#298 |
@@ -3113,12 +3119,14 @@ fumitoh/modelx#300)
 
 ### 12.4 Phase B: the text of every generated method
 
-**B2 (modelx): `_self` in the generated Space methods** (decision 16,
+**B2 (modelx): `_self` in the generated methods** (decision 16,
 fumitoh/modelx#299). *Golden*
 - Files: the templates of `SpaceTranslator` in `modelx/export/exporter.py`; the strings
   that build `self.<name>`; two places of `modelx/export/transformer.py`, which also leaves
-  a `_self` written in a formula as it is. The class of the model and `_mx_sys.py` keep
-  `self`: no formula is compiled into them.
+  a `_self` written in a formula as it is. `_mx_sys.py` keeps `self`: it is not generated.
+- The class of the model changes too, although no formula is compiled into it.
+  modelx-cython reads `_mx_assign_refs` of that class as well, and with the one-line change
+  of B1 it stops on a package whose model class keeps `self` (section 10.10).
 - Tests: a parameter named `self`; a local variable and a nested function's parameter named
   `self`; a formula that reads `_self`; each with `use_slots` on and off and with
   `locked_spaces`.
