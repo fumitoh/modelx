@@ -410,7 +410,7 @@ def comprehension_scopes(tmp_path_factory):
     from a global of the same name.
 
     ``a``, ``b``, ``c`` and ``d`` are Cells, so every reference to them must be
-    exported as ``self.a``, ``self.b``, ``self.c`` and ``self.d``, except where the
+    exported as ``_self.a``, ``_self.b``, ``_self.c`` and ``_self.d``, except where the
     name is bound by the comprehension itself.
     """
     m = mx.new_model()
@@ -542,9 +542,9 @@ def test_comprehension_after_genexp(comprehension_scopes):
     m, nomx = comprehension_scopes
 
     assert _formula_source(nomx, 'after_genexp') == dedent("""\
-    def _f_after_genexp(self):
+    def _f_after_genexp(_self):
         ys = [1, 2]
-        return [sum(self.b(t) for t in range(y)) for y in ys], [self.c(y) for y in ys]
+        return [sum(_self.b(t) for t in range(y)) for y in ys], [_self.c(y) for y in ys]
     """)
     assert nomx.Space1.after_genexp() == m.Space1.after_genexp()
 
@@ -554,10 +554,10 @@ def test_comprehension_after_lambda(comprehension_scopes):
     m, nomx = comprehension_scopes
 
     assert _formula_source(nomx, 'after_lambda') == dedent("""\
-    def _f_after_lambda(self):
+    def _f_after_lambda(_self):
         ys = [1, 2]
-        f = lambda t: self.b(t)
-        return f(1), [self.c(y) for y in ys]
+        f = lambda t: _self.b(t)
+        return f(1), [_self.c(y) for y in ys]
     """)
     assert nomx.Space1.after_lambda() == m.Space1.after_lambda()
 
@@ -567,29 +567,29 @@ def test_comprehension_after_nested_def(comprehension_scopes):
     m, nomx = comprehension_scopes
 
     assert _formula_source(nomx, 'after_nested_def') == dedent("""\
-    def _f_after_nested_def(self):
+    def _f_after_nested_def(_self):
         ys = [1, 2]
         def g(t):
-            return self.b(t)
-        return g(1), [self.c(y) for y in ys]
+            return _self.b(t)
+        return g(1), [_self.c(y) for y in ys]
     """)
     assert nomx.Space1.after_nested_def() == m.Space1.after_nested_def()
 
 
 def test_comprehension_loop_var_not_qualified(comprehension_scopes):
-    """A loop variable shadowing a Cells name must not be prefixed with ``self.``
+    """A loop variable shadowing a Cells name must not be prefixed with ``_self.``
 
-    ``for self.a in ys`` is valid Python, so this mode of the defect produces code
+    ``for _self.a in ys`` is valid Python, so this mode of the defect produces code
     that imports and runs, silently rebinding the ``a`` Cells on the Space instance.
     """
     m, nomx = comprehension_scopes
 
     source = _formula_source(nomx, 'shadowing_loop_var')
-    assert 'for self.' not in source
+    assert 'for _self.' not in source
     assert source == dedent("""\
-    def _f_shadowing_loop_var(self):
+    def _f_shadowing_loop_var(_self):
         ys = [1, 2]
-        f = lambda t: self.a(t)
+        f = lambda t: _self.a(t)
         return f(1), [a for a in ys]
     """)
 
@@ -603,9 +603,9 @@ def test_nested_comprehension_after_genexp(comprehension_scopes):
     m, nomx = comprehension_scopes
 
     assert _formula_source(nomx, 'nested_comp_after_genexp') == dedent("""\
-    def _f_nested_comp_after_genexp(self):
+    def _f_nested_comp_after_genexp(_self):
         ys = [1, 2]
-        return [sum(self.b(t) for t in range(y)) for y in ys], [[self.c(v) for v in [y]] for y in ys]
+        return [sum(_self.b(t) for t in range(y)) for y in ys], [[_self.c(v) for v in [y]] for y in ys]
     """)
     assert (nomx.Space1.nested_comp_after_genexp()
             == m.Space1.nested_comp_after_genexp())
@@ -616,11 +616,11 @@ def test_loop_var_read_in_nested_comprehension(comprehension_scopes):
     m, nomx = comprehension_scopes
 
     source = _formula_source(nomx, 'outer_binds_inner_reads')
-    assert 'for self.' not in source
+    assert 'for _self.' not in source
     assert source == dedent("""\
-    def _f_outer_binds_inner_reads(self):
+    def _f_outer_binds_inner_reads(_self):
         ys = [1, 2]
-        return self.c(1), [[c for v in [0]] for c in ys]
+        return _self.c(1), [[c for v in [0]] for c in ys]
     """)
 
     assert nomx.Space1.c(3) == 30
@@ -642,8 +642,8 @@ def test_comprehension_loop_var_also_read(comprehension_scopes, name):
     m, nomx = comprehension_scopes
 
     source = _formula_source(nomx, name)
-    assert 'for self.' not in source
-    assert 'self.d(1)' in source
+    assert 'for _self.' not in source
+    assert '_self.d(1)' in source
 
     assert nomx.Space1.d(3) == 300
     assert getattr(nomx.Space1, name)() == getattr(m.Space1, name)()
@@ -654,16 +654,16 @@ def test_comprehension_loop_var_also_read(comprehension_scopes, name):
                     reason="a comprehension in a default value cannot be exported "
                            "before 3.12; see the comprehension_in_default fixture")
 def test_comprehension_in_default_value(comprehension_in_default):
-    """A comprehension in a default value is evaluated where ``self`` does not exist
+    """A comprehension in a default value is evaluated where ``_self`` does not exist
 
     The default values of the generated method are evaluated while the body of the
-    generated class is executed, so a ``self.`` there raises ``NameError`` on import
+    generated class is executed, so a ``_self.`` there raises ``NameError`` on import
     of the exported package. A default value cannot refer to a Space member anyway.
     """
     m, nomx = comprehension_in_default
 
     assert _formula_source(nomx, 'comp_in_default') == dedent("""\
-    def _f_comp_in_default(self, t, u=sum([i for i in range(3)])):
+    def _f_comp_in_default(_self, t, u=sum([i for i in range(3)])):
         return t + u
     """)
     assert nomx.Space1.comp_in_default(1) == m.Space1.comp_in_default(1) == 4
@@ -674,9 +674,9 @@ def test_comprehension_before_genexp(comprehension_scopes):
     m, nomx = comprehension_scopes
 
     assert _formula_source(nomx, 'before_genexp') == dedent("""\
-    def _f_before_genexp(self):
+    def _f_before_genexp(_self):
         ys = [1, 2]
-        return [self.c(y) for y in ys], [sum(self.b(t) for t in range(y)) for y in ys]
+        return [_self.c(y) for y in ys], [sum(_self.b(t) for t in range(y)) for y in ys]
     """)
     assert nomx.Space1.before_genexp() == m.Space1.before_genexp()
 
@@ -686,8 +686,8 @@ def test_plain_name_after_genexp(comprehension_scopes):
     m, nomx = comprehension_scopes
 
     assert _formula_source(nomx, 'bare_after_genexp') == dedent("""\
-    def _f_bare_after_genexp(self):
+    def _f_bare_after_genexp(_self):
         ys = [1, 2]
-        return [sum(self.b(t) for t in range(y)) for y in ys], self.c(1)
+        return [sum(_self.b(t) for t in range(y)) for y in ys], _self.c(1)
     """)
     assert nomx.Space1.bare_after_genexp() == m.Space1.bare_after_genexp()

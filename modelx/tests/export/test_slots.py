@@ -277,7 +277,7 @@ def test_slots_cover_class_body_assignments(kitchen_sink_exports):
                     elif (isinstance(target, ast.Attribute)
                           and isinstance(target.value, ast.Name)
                           and target.value.id in
-                          ('self', '_mx_space', 'other')):
+                          ('_self', '_mx_space', 'other')):
                         assigned.add(target.attr)
             assert declared, '%s declares no __slots__' % node.name
             assert not (assigned - declared), (
@@ -530,7 +530,7 @@ def test_non_normalised_names_are_declared_as_stored(tmp_path):
 
     A fullwidth letter is what a name pasted out of a spreadsheet carries, and
     :meth:`str.isidentifier` accepts it, so modelx keeps it verbatim. The
-    generated ``self.<name> = ...`` compiles to the normalised name, so the
+    generated ``_self.<name> = ...`` compiles to the normalised name, so the
     slot has to carry the normalised name too or the exported package does not
     even import.
     """

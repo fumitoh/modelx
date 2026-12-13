@@ -6,7 +6,7 @@ from textwrap import dedent
 def test_cacheless_cells(cache_sample, tmp_path):  # fixture defined in conftest
 
     output = dedent("""\
-    def foo(self, other, x):
+    def foo(_self, other, x):
         return other(x)
     """)
 
