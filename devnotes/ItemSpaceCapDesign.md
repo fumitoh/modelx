@@ -1,6 +1,6 @@
 # Capped ItemSpaces: many model points in bounded memory
 
-Design record of a session with the maintainer, 2026-11-29 to 2026-12-12. Self-contained.
+Design record of a session with the maintainer, 2026-11-29 to 2026-12-13. Self-contained.
 
 **Status:** design only. Nothing here is implemented in modelx or in modelx-cython. Every
 figure was measured in the session, most of them on prototypes made by patching exported and
@@ -174,6 +174,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 39 | A locked Space and the cap | A locked Space can be a parameterized Space, as today, and can have ItemSpaces without a cap. It cannot have a cap. With the option on, a locked Space and every Space below it are generated without the cap code, as today, and `_mx_set_item_cap()` raises on it (sections 5.5 and 7). |
 | 40 | When the option becomes public | Once the cap for a single Space works in the exported and in the compiled model: PR F1 of section 12, after E3. Until the PRs for trees are in, a model whose parameterized Space has a child Space or a nested parameterized Space is refused at export with the option on. |
 | 41 | The companion changes of section 8 | One byte per flag is in the plan: PR C1 of section 12. `del` that frees the ItemSpace at once and no cache for a Cells with a single caller are left out of it and stay proposals. Section 10.20 has the size of each. |
+| 42 | How modelx-cython follows the `_self` rename | In one line: `MX_SELF` becomes `"_self"`. modelx-cython does not accept both names. The modelx PR (B2) merges first and this one (B1) follows at once, so the CI of modelx-cython `main` fails in between. The tests of modelx-cython that are written with `self` change in the same PR, and modelx-cython then compiles only exports that have `_self` (sections 10.10 and 12.4). Reading the name from the package, so that both are accepted, is in section 9. |
 
 ## 5. Semantics
 
@@ -1426,7 +1427,8 @@ methods.
     the duplicate argument with this change alone.
   - In the exporter the name is in the templates of `SpaceTranslator`, the strings that
     build `self.<name>`, and two places of the formula transformer, which also has to leave
-    a `_self` written in a formula as it is. In modelx-cython it is one constant, `MX_SELF`.
+    a `_self` written in a formula as it is. In modelx-cython it is one constant, `MX_SELF`,
+    which changes in one line right after the modelx PR (decision 42).
   - A formula that binds `_self` itself, by a local variable or by a nested function's
     parameter, hides the instance as `self` does today. Decision 17: modelx refuses such a
     formula where the formula is set, beside the check of decision 15
@@ -1582,6 +1584,12 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   is switched off on free-threaded builds in Cython 3.3.2; and on an object of 52 KB it saves
   nothing, because a reused object is zeroed in full again (1,184 ns against 1,191 ns on a
   class without a base). Reuse makes both irrelevant.
+- **modelx-cython accepting both `self` and `_self`**, by reading the name of the instance
+  parameter from the package it translates. One modelx-cython would then compile exports
+  from before and after the rename, and its CI would pass between the two merges. It was
+  the first plan for PR B1, estimated at 25 to 40 changed lines over the 17 places that
+  use `MX_SELF`, and was not built. The maintainer chose the one-line change (decision
+  42): the two packages move in step.
 
 ## 10. Measurements
 
@@ -2007,6 +2015,21 @@ compared with today's export. fumitoh/modelx#299 has the full table.
 | A parameter named `_self`, which decision 15 refuses | Right values | `SyntaxError` at import |
 | The export tests, 134 collected | 1 fails (it needs QuantLib) | The same 1, and 23 that compare generated text. Every test that compares values passes. |
 | `BasicTerm_SC` compiled, with `MX_SELF` of modelx-cython set to `_self`: `pv_net_cf` of 500 model points | | Bit-identical to today's compiled package |
+
+The two packages have to change together. modelx-cython with only `MX_SELF` set to
+`_self` does not compile an export of today's modelx, which writes `self`: on
+`BasicTerm_SC`, mx2cy stopped after 9 seconds with `KeyError: '_self'` at line 812 of
+`tracer.py` (13 December, modelx-cython at `d22426f`).
+
+- The constant is used at 17 places of `parser.py`, `tracer.py`, `usage.py` and
+  `transformer.py`.
+- One other place writes the name without the constant: the `.pxd` class template in
+  `transformer.py`, which declares `_mx_copy_refs` with `self`. In the two compiled
+  prototypes that declaration kept `self` while the method had `_self`, and Cython built
+  both without a warning.
+- The tests of modelx-cython hold 45 lines of exported-style text and of assertions on
+  generated text that are written with `self`: 22 in `test_parser.py`, 12 in
+  `test_samples.py`, 5 in `test_tracer.py`, 3 in `test_powers.py` and 3 in `test_usage.py`.
 
 No formula of lifelib 0.17.5 (12,218 in 97 model folders) or of the sample models in
 `modelx/tests` (237) uses `self` or `_self` in any way.
@@ -2988,7 +3011,9 @@ small enough to be reviewed on its own. modelx is `fumitoh/modelx`; modelx-cytho
   `main` on GitHub. So where modelx changes a text that modelx-cython reads, the
   modelx-cython PR that accepts both the old and the new text merges first. A modelx-cython
   test that needs a new option of the exporter looks for it in the signature and is skipped
-  without it, as `export_has_locked_spaces()` does in `test_annuallife.py`.
+  without it, as `export_has_locked_spaces()` does in `test_annuallife.py`. The one
+  exception is the `_self` rename (decision 42): B2 merges in modelx first and B1 follows
+  in modelx-cython at once, and the CI of modelx-cython `main` fails in between.
 - **The switch is internal until F1.** `Exporter(model, path, use_item_cap=True)` reaches
   the cap code from D2 on. `Model.export` and `export_model` get the parameter in F1.
 - **A locked Space is generated as today** (decision 39), with the switch on or off, and so
@@ -3010,8 +3035,8 @@ small enough to be reviewed on its own. modelx is `fumitoh/modelx`; modelx-cytho
 | A1 | modelx | A parameter that starts with an underscore is refused | | 15, fumitoh/modelx#302 |
 | A2 | modelx | A Reference of the model that starts with an underscore is refused | | 26, fumitoh/modelx#303 |
 | A3 | modelx | A formula that binds `_self` is refused. Low priority | B2 | 17, fumitoh/modelx#300 |
-| B1 | modelx-cython | The name of the instance parameter is read from the package | | 16 |
-| B2 | modelx | `_self` in the generated Space methods. *Golden* | A1, B1 | 16, fumitoh/modelx#299 |
+| B2 | modelx | `_self` in the generated Space methods. *Golden* | A1 | 16, fumitoh/modelx#299 |
+| B1 | modelx-cython | `MX_SELF` becomes `"_self"`, in one line | B2 | 16, 42 |
 | B3 | modelx | `_mx_val` in the cache methods. *Golden* | A1, B2 | 37, fumitoh/modelx#298 |
 | B4 | modelx-cython | `_mx_val` in the compiled cache methods | | 37, fumitoh/modelx#298 |
 | C1 | modelx-cython | One byte per flag | | 41, section 8.2 |
@@ -3035,6 +3060,8 @@ small enough to be reviewed on its own. modelx is `fumitoh/modelx`; modelx-cytho
 | H2 | modelx | The cap of a nested Space | H1 | 32 |
 | H3 | modelx | The handle over nested ItemSpaces | H2, G2 | 6, 9 |
 | H4 | modelx-cython | Nested ItemSpaces in the compiled model | H3, G3 | 6 |
+
+B1 keeps its id although it now merges after B2 (decision 42).
 
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
@@ -3086,13 +3113,6 @@ fumitoh/modelx#300)
 
 ### 12.4 Phase B: the text of every generated method
 
-**B1 (modelx-cython): The name of the instance parameter is read from the package**
-- Today `MX_SELF` in `consts.py` is the fixed string `"self"`, used in `parser.py`,
-  `transformer.py`, `tracer.py` and `usage.py`. The translator accepts generated methods
-  whose instance parameter is `self` or `_self`.
-- Tests: today's suite, and one sample whose exported text has `_self`.
-- Done when the CI passes against modelx before and after B2.
-
 **B2 (modelx): `_self` in the generated Space methods** (decision 16,
 fumitoh/modelx#299). *Golden*
 - Files: the templates of `SpaceTranslator` in `modelx/export/exporter.py`; the strings
@@ -3102,6 +3122,27 @@ fumitoh/modelx#299). *Golden*
 - Tests: a parameter named `self`; a local variable and a nested function's parameter named
   `self`; a formula that reads `_self`; each with `use_slots` on and off and with
   `locked_spaces`.
+- The CI of modelx-cython `main` fails from the merge of this PR until B1 is in (decision
+  42), so B1 is ready before this one merges.
+
+**B1 (modelx-cython): `MX_SELF` becomes `"_self"`** (decisions 16 and 42)
+- One line in `modelx_cython/consts.py`. The 17 places that use the constant, in
+  `parser.py`, `tracer.py`, `usage.py` and `transformer.py`, need no change: with only
+  this line changed, the compiled `BasicTerm_SC` was bit-identical in the prototype
+  (section 10.10).
+- The `.pxd` class template in `transformer.py` writes `self` for `_mx_copy_refs` without
+  the constant. It builds as it is (section 10.10); making it use the constant is one more
+  line and can go in the same PR.
+- It merges right after B2, not before. Its CI installs modelx from `main`, so it passes
+  only once B2 is there. Before B2 merges, its tests are run by hand against the branch
+  of B2.
+- Tests: the 45 lines of exported-style text and of assertions on generated text that are
+  written with `self` change to `_self` (section 10.10).
+- From this PR on, modelx-cython compiles only exports that have `_self`; on an export of
+  modelx 0.33 mx2cy stops with `KeyError: '_self'`. `pyproject.toml` names `modelx`
+  without a version today. The minimum version cannot go into this PR: modelx `main`
+  still carries 0.33.0 as its version, and the CI installs it from there. It is set when
+  the modelx release that has B2 exists (F2 at the latest).
 
 **B3 (modelx): `_mx_val` in the cache methods** (decision 37, fumitoh/modelx#298).
 *Golden*
