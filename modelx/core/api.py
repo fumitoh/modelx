@@ -1476,6 +1476,13 @@ def export_model(model, path, use_slots=True, locked_spaces=None):
       Users should ensure that such Cells are called using ``()``
       in the original model's formulas.
 
+    * The formulas are exported as methods whose instance is named
+      ``_self``, so a formula can use the name ``self`` freely.
+      A formula that binds ``_self`` itself, as a local variable or as
+      a parameter of a nested function, hides the instance: the
+      exported model then raises :obj:`AttributeError` where modelx
+      returns a value. ``_self`` is modelx's own name for the Space.
+
     **__slots__**
 
     The generated Space classes declare ``__slots__`` by default. This makes
@@ -1495,8 +1502,8 @@ def export_model(model, path, use_slots=True, locked_spaces=None):
       its name with a parameter of its own Space or of an enclosing Space,
       or with a Reference, including a model-level global.
 
-    Pass ``use_slots=False`` in any of these cases to export as
-    modelx v0.32.0 and earlier does.
+    Pass ``use_slots=False`` in any of these cases to export classes
+    without ``__slots__``, as modelx v0.32.0 and earlier does.
 
     **Free threading**
 

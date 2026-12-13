@@ -194,9 +194,46 @@ Backward Incompatible Changes
   formula returns still accept such a name
   (see the known limitation under :ref:`toolapi-underscore`).
 
+* The methods that :meth:`Model.export <modelx.core.model.Model.export>`
+  generates name their instance ``_self``, where they named it ``self``
+  (see Bug Fixes). The text of every generated class changes with it,
+  the class of the Model included. The values are the same.
+
+  * A tool that reads the generated source has to follow the name.
+    modelx-cython does: a version that looks for ``self`` cannot compile
+    a package exported by this version of modelx, so update modelx-cython
+    together with modelx.
+  * A formula that binds ``_self`` itself, as a local variable or as a
+    parameter of a nested function, now hides the instance in the
+    exported model, as one that bound ``self`` did: the exported model
+    raises :obj:`AttributeError` where modelx returns a value.
+    ``_self`` is modelx's own name for the Space in a formula.
+  * With ``use_slots=False`` the generated classes declare no
+    ``__slots__``, as before, but their text is no longer the one that
+    modelx v0.32.0 generates.
+
 
 Bug Fixes
 ============
+
+* A formula that uses the name ``self`` no longer breaks the exported
+  model. :meth:`Model.export <modelx.core.model.Model.export>` turns each
+  formula into a method, and it named the instance of that method
+  ``self``:
+
+  * With a parameter named ``self``, of a Cells or of a Space, the
+    generated method was ``def f(self, self)``. The exported package
+    raised :obj:`SyntaxError` when it was imported, so the whole model
+    was lost, not only that Cells.
+  * A local variable named ``self``, or a parameter of a nested function
+    with that name, hid the instance, and the exported model raised
+    :obj:`AttributeError` where modelx returned a value.
+
+  The instance is now named ``_self``, which no parameter can be
+  (:ref:`formula-parameter-names`).
+  A formula that reads ``_self``, modelx's own name for the Space, works
+  in the exported model too; it raised :obj:`AttributeError`.
+  A Reference or a Cells named ``self`` worked before and still does.
 
 * A Space that is given a new formula, by its ``formula`` or ``parameters``
   property or by ``set_formula``, keeps its formula and its ItemSpaces when
