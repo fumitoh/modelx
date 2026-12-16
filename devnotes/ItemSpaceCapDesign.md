@@ -3185,6 +3185,10 @@ fumitoh/modelx-cython#72.
   4, 8; the Cells with two parameters and the recursive one of the issue; with `use_slots`
   on and off and with `locked_spaces`.
 - After B2 only because both regenerate the same golden file.
+- It does not break modelx-cython, as B2 did: the test suite of modelx-cython `main`, with
+  B1 in, passes against it (253 passed, 16 December). The compiled model keeps the
+  fault until B4: compiled from the new export, `twice(1)` and then `twice(2)` of the
+  issue's example still give 2 and 2.
 
 **B4 (modelx-cython): `_mx_val` in the compiled cache methods** (decision 37,
 fumitoh/modelx#298)
