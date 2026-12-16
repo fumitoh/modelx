@@ -3086,7 +3086,8 @@ small enough to be reviewed on its own. modelx is `fumitoh/modelx`; modelx-cytho
 B1 keeps its id although it now merges after B2 (decision 42).
 
 Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
-(fumitoh/modelx#311), B2 (fumitoh/modelx#313), B1 (fumitoh/modelx-cython#72) and B3.
+(fumitoh/modelx#311), B2 (fumitoh/modelx#313), B1 (fumitoh/modelx-cython#72), B3
+(fumitoh/modelx#314) and B4 (fumitoh/modelx-cython#74). With B4, phase B is complete.
 
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
@@ -3186,17 +3187,27 @@ fumitoh/modelx-cython#72.
   on and off and with `locked_spaces`.
 - After B2 only because both regenerate the same golden file.
 - It does not break modelx-cython, as B2 did: the test suite of modelx-cython `main`, with
-  B1 in, passes against it (253 passed, 16 December). The compiled model keeps the
+  B1 in, passes against it (253 passed, 16 December). The compiled model kept the
   fault until B4: compiled from the new export, `twice(1)` and then `twice(2)` of the
-  issue's example still give 2 and 2.
+  issue's example still gave 2 and 2.
 
 **B4 (modelx-cython): `_mx_val` in the compiled cache methods** (decision 37,
-fumitoh/modelx#298)
-- Files: the two templates of the cache methods in `modelx_cython/transformer.py`.
-  modelx-cython builds these methods itself, so B3 does not reach the compiled model: with
-  only the exported model fixed, the compiled one still gives 2, 2, 8 (section 7).
-- Tests: the reproduction, compiled, gives 2, 4, 8.
-- Independent of B3. mx2cy compiles the export of B3 as it is.
+fumitoh/modelx#298). Done: fumitoh/modelx-cython#74.
+- Files: the two templates of the cache methods in `modelx_cython/transformer.py`: the
+  method of a Cells cached in an array, and its form for a locked Space. The name is a
+  new constant, `MX_VAL` in `modelx_cython/consts.py`, as the instance name is `MX_SELF`.
+  modelx-cython builds these methods itself, so B3 did not reach them: with only the
+  exported model fixed, the compiled one still gave 2, 2, 8 (section 7).
+- A Cells cached in a dict is not built from these templates. It keeps the body that
+  modelx exports, so it has the name from B3.
+- In the compiled model the fault was more than a wrong value. The method checked the
+  range of the array with the argument and then wrote at the result, which can lie
+  outside the array.
+- Tests: the reproduction, compiled, gives 2, 4, 8. A test compiles a model made in the
+  test, with the three Cells of the issue and one that takes a string, in a plain Space
+  and in a locked one. Another checks the text of both templates and of the body kept
+  for a Cells cached in a dict. Both fail on the templates as they were.
+- Independent of B3. mx2cy compiled the export of B3 as it was.
 
 If the organizing of the prefixes (fumitoh/modelx#308) is taken up, it belongs here,
 before phase D: it renames what phase D adds, and it regenerates the same golden file.
