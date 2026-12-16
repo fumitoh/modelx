@@ -1,11 +1,13 @@
 # Capped ItemSpaces: many model points in bounded memory
 
-Design record of a session with the maintainer, 2026-11-29 to 2026-12-13. Self-contained.
+Design record of a session with the maintainer, 2026-11-29 to 2026-12-16. Self-contained.
 
-**Status:** design only. Nothing here is implemented in modelx or in modelx-cython. Every
-figure was measured in the session, most of them on prototypes made by patching exported and
-mx2cy-generated code. The prototype scripts lived in the session's scratchpad and are not in
-the repository, so section 6 reproduces the code that matters.
+**Status:** the design is decided, and it is being implemented by the plan of section 12,
+which says which PRs are done. The cap itself, phases D to H of that plan, is not
+implemented in modelx or in modelx-cython yet. Every figure was measured in the session,
+most of them on prototypes made by patching exported and mx2cy-generated code. The
+prototype scripts lived in the session's scratchpad and are not in the repository, so
+section 6 reproduces the code that matters.
 
 **Scope:** the model exported by `Model.export` and its version compiled by modelx-cython.
 Live modelx models are not supported.
@@ -2043,9 +2045,13 @@ The two packages have to change together. modelx-cython with only `MX_SELF` set 
   `transformer.py`, which declares `_mx_copy_refs` with `self`. In the two compiled
   prototypes that declaration kept `self` while the method had `_self`, and Cython built
   both without a warning.
-- The tests of modelx-cython hold 45 lines of exported-style text and of assertions on
-  generated text that are written with `self`: 22 in `test_parser.py`, 12 in
-  `test_samples.py`, 5 in `test_tracer.py`, 3 in `test_powers.py` and 3 in `test_usage.py`.
+- The tests of modelx-cython hold about 180 lines of exported-style text and of
+  assertions on generated text that are written with `self`, in seven files: the name
+  occurs 43 times in `test_parser.py`, 22 in `test_powers.py`, 3 in
+  `test_review_regressions.py`, 43 in `test_samples.py`, 18 in `test_tracer.py`, 61 in
+  `test_usage.py` and 5 in `test_uslib.py`. A first count of 45 lines, made with a search
+  for three patterns, missed most of them. One more check reads the generated C code,
+  where Cython names the instance `__pyx_v__self`.
 
 No formula of lifelib 0.17.5 (12,218 in 97 model folders) or of the sample models in
 `modelx/tests` (237) uses `self` or `_self` in any way.
@@ -3079,6 +3085,9 @@ small enough to be reviewed on its own. modelx is `fumitoh/modelx`; modelx-cytho
 
 B1 keeps its id although it now merges after B2 (decision 42).
 
+Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
+(fumitoh/modelx#311), B2 (fumitoh/modelx#313), B1 (fumitoh/modelx-cython#72) and B3.
+
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
 the release of the option, phases G and H the trees. Decisions 1 and 14 need no code: the
@@ -3143,24 +3152,30 @@ fumitoh/modelx#299). *Golden*
 - The CI of modelx-cython `main` fails from the merge of this PR until B1 is in (decision
   42), so B1 is ready before this one merges.
 
-**B1 (modelx-cython): `MX_SELF` becomes `"_self"`** (decisions 16 and 42)
+**B1 (modelx-cython): `MX_SELF` becomes `"_self"`** (decisions 16 and 42). Done:
+fumitoh/modelx-cython#72.
 - One line in `modelx_cython/consts.py`. The 17 places that use the constant, in
-  `parser.py`, `tracer.py`, `usage.py` and `transformer.py`, need no change: with only
-  this line changed, the compiled `BasicTerm_SC` was bit-identical in the prototype
-  (section 10.10).
-- The `.pxd` class template in `transformer.py` writes `self` for `_mx_copy_refs` without
-  the constant. It builds as it is (section 10.10); making it use the constant is one more
-  line and can go in the same PR.
-- It merges right after B2, not before. Its CI installs modelx from `main`, so it passes
-  only once B2 is there. Before B2 merges, its tests are run by hand against the branch
-  of B2.
-- Tests: the 45 lines of exported-style text and of assertions on generated text that are
-  written with `self` change to `_self` (section 10.10).
+  `parser.py`, `tracer.py`, `usage.py` and `transformer.py`, needed no change.
+- The `.pxd` class template in `transformer.py` wrote `self` for `_mx_copy_refs` without
+  the constant, and takes the constant now.
+- It merged after B2, not before. Its CI installs modelx from `main`, so it could pass
+  only once B2 was there.
+- Tests: about 180 lines of exported-style text and of assertions on generated text
+  changed to `_self`, not the 45 counted beforehand (section 10.10). Some were checks
+  that would have gone on passing without testing anything: assertions that a generated
+  line is absent, the decoys of the code filter, and chains expected not to resolve. A
+  new test translates a model whose formulas use `self` and `_self`.
+- Not foreseen: the repository keeps two example exports, `examples/BasicTerm_S_nomx`
+  and `examples/BasicTerm_SC_nomx`, made by a modelx that wrote `self`. mx2cy stopped on
+  them, so they were exported again. The docstrings and the documentation that quote
+  generated code were brought in line too.
+- Not foreseen: the CI could not set up Python 3.9 on `ubuntu-latest`, which is Ubuntu
+  26.04. The matrix now runs 3.10 to 3.14 (fumitoh/modelx-cython#73), as modelx's does.
 - From this PR on, modelx-cython compiles only exports that have `_self`; on an export of
   modelx 0.33 mx2cy stops with `KeyError: '_self'`. `pyproject.toml` names `modelx`
-  without a version today. The minimum version cannot go into this PR: modelx `main`
-  still carries 0.33.0 as its version, and the CI installs it from there. It is set when
-  the modelx release that has B2 exists (F2 at the latest).
+  without a version. The minimum version did not go into this PR: modelx `main` still
+  carries 0.33.0 as its version, and the CI installs it from there. It is set when the
+  modelx release that has B2 exists (F2 at the latest).
 
 **B3 (modelx): `_mx_val` in the cache methods** (decision 37, fumitoh/modelx#298).
 *Golden*
