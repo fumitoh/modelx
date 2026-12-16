@@ -577,9 +577,9 @@ class SpaceTranslator(ParentTranslator):
         if {SELF}._has_{name}:
             return {SELF}._v_{name}
         else:
-            val = {SELF}._v_{name} = {SELF}._f_{name}()
+            _mx_val = {SELF}._v_{name} = {SELF}._f_{name}()
             {SELF}._has_{name} = True
-            return val
+            return _mx_val
 
     """)
 
@@ -588,9 +588,9 @@ class SpaceTranslator(ParentTranslator):
         if {idx_args} in {SELF}._v_{name}:
             return {SELF}._v_{name}[{idx_args}]
         else:
-            val = {SELF}._f_{name}({args})
-            {SELF}._v_{name}[{idx_args}] = val
-            return val
+            _mx_val = {SELF}._f_{name}({args})
+            {SELF}._v_{name}[{idx_args}] = _mx_val
+            return _mx_val
 
     """)
 
@@ -605,9 +605,9 @@ class SpaceTranslator(ParentTranslator):
         with {SELF}._mx_lock:
             if {SELF}._has_{name}:
                 return {SELF}._v_{name}
-            val = {SELF}._v_{name} = {SELF}._f_{name}()
+            _mx_val = {SELF}._v_{name} = {SELF}._f_{name}()
             {SELF}._has_{name} = True
-            return val
+            return _mx_val
 
     """)
 
@@ -618,9 +618,9 @@ class SpaceTranslator(ParentTranslator):
         with {SELF}._mx_lock:
             if {idx_args} in {SELF}._v_{name}:
                 return {SELF}._v_{name}[{idx_args}]
-            val = {SELF}._f_{name}({args})
-            {SELF}._v_{name}[{idx_args}] = val
-            return val
+            _mx_val = {SELF}._f_{name}({args})
+            {SELF}._v_{name}[{idx_args}] = _mx_val
+            return _mx_val
 
     """)
 

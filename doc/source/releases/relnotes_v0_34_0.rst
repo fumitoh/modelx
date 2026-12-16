@@ -211,6 +211,10 @@ Backward Incompatible Changes
   * With ``use_slots=False`` the generated classes declare no
     ``__slots__``, as before, but their text is no longer the one that
     modelx v0.32.0 generates.
+  * The methods that cache the values of a Cells keep a value in a local
+    variable named ``_mx_val``, where it was ``val`` (see Bug Fixes).
+    modelx-cython writes these methods itself for the compiled model,
+    which needs the same change there.
 
 
 Bug Fixes
@@ -234,6 +238,25 @@ Bug Fixes
   A formula that reads ``_self``, modelx's own name for the Space, works
   in the exported model too; it raised :obj:`AttributeError`.
   A Reference or a Cells named ``self`` worked before and still does.
+
+* A Cells with a parameter named ``val`` no longer returns wrong values
+  in the exported model. The method that
+  :meth:`Model.export <modelx.core.model.Model.export>` generates to
+  cache the values of a Cells kept the result of the formula in a local
+  variable named ``val`` before it stored it. With a parameter of that
+  name the result replaced the argument, and was stored under itself:
+
+  * A call whose argument equalled an earlier result returned that
+    result, with no error. For ``lambda val: 2 * val`` asked for 1, 2
+    and 4, the exported model returned 2, 2 and 8, where modelx returns
+    2, 4 and 8.
+  * Nothing was cached under the argument, so the formula ran again at
+    every call.
+
+  The variable is now named ``_mx_val``, which no parameter can be
+  (:ref:`formula-parameter-names`).
+  A Cells without parameters, and a parameter of a Space named ``val``,
+  were not affected.
 
 * A Space that is given a new formula, by its ``formula`` or ``parameters``
   property or by ``set_formula``, keeps its formula and its ItemSpaces when
