@@ -63,6 +63,13 @@ SPACE_CLS_PREFIX = '_c_'
 # a locked Space class from an unlocked one.
 LOCK_ATTR = '_mx_lock'
 
+# The cap on the ItemSpaces of a Space (devnotes/ItemSpaceCapDesign.md),
+# generated only when the Exporter is given ``use_item_cap``. Each object of
+# a parameterized Space class then has a generation, which CLEAR_METHOD
+# raises when it empties the values of the object's Cells.
+GEN_ATTR = '_mx_gen'
+CLEAR_METHOD = '_mx_clear'
+
 
 def resolve_locked_spaces(model: Model, spec):
     """Return the fullnames of the Spaces that ``spec`` asks to lock.
@@ -139,6 +146,43 @@ def _resolve_space(model: Model, item):
             % (item,))
 
 
+def check_item_cap_spaces(model: Model, locked_spaces):
+    """Refuse the Spaces that the cap code does not support yet.
+
+    The cap code is generated for every parameterized Space that is not
+    locked. For now such a Space can have no Space below it: an ItemSpace
+    with child Spaces, and one with nested ItemSpaces, cannot be reused
+    yet. ``locked_spaces`` holds the fullnames of the locked Spaces, as
+    :func:`resolve_locked_spaces` returns them. Validation happens here,
+    before the export writes anything.
+    """
+    que = collections.deque(model.spaces.values())
+    while que:
+        space = que.popleft()
+        que.extend(space.spaces.values())
+        if space.formula is None or space.fullname in locked_spaces:
+            continue
+
+        below = collections.deque(space.spaces.values())
+        while below:
+            s = below.popleft()
+            if s.formula is not None:
+                raise NotImplementedError(
+                    "use_item_cap: %r is a parameterized Space below the "
+                    "parameterized Space %r. The cap code does not support "
+                    "nested ItemSpaces yet."
+                    % (s.fullname, space.fullname))
+            below.extend(s.spaces.values())
+
+        if space.spaces:
+            child = next(iter(space.spaces.values()))
+            raise NotImplementedError(
+                "use_item_cap: the parameterized Space %r has the child "
+                "Space %r. The cap code does not support an ItemSpace with "
+                "child Spaces yet."
+                % (space.fullname, child.fullname))
+
+
 def normalize(name):
     """Return ``name`` as the compiler stores it.
 
@@ -167,11 +211,16 @@ def get_space_formula_attrs(space: BaseSpace):
 class Exporter:
 
     def __init__(self, model: Model, path, use_slots: bool = True,
-                 locked_spaces=None):
+                 locked_spaces=None, use_item_cap: bool = False):
         self.model = model
         self.path = pathlib.Path(path)
         self.use_slots = use_slots
         self.locked_spaces = resolve_locked_spaces(model, locked_spaces)
+        # Whether the cap code is generated. Model.export and export_model
+        # do not have the parameter yet: the cap is not complete.
+        self.use_item_cap = bool(use_item_cap)
+        if self.use_item_cap:
+            check_item_cap_spaces(model, self.locked_spaces)
 
     def gen_parents(self):
         """Generator yielding model and spaces in breadth-first order"""
@@ -220,7 +269,8 @@ class Exporter:
                 # Write space modules
                 write_str_utf8(
                     SpaceTranslator(parent, io_manager, self.use_slots,
-                                    self.locked_spaces).code,
+                                    self.locked_spaces,
+                                    self.use_item_cap).code,
                     cur_dir / (SPACE_MODULE + '.py'))
 
         # Write IO metadata
@@ -717,11 +767,24 @@ class SpaceTranslator(ParentTranslator):
         del {SELF}._mx_itemspaces[item]
     """).format(SELF=SELF_NAME)
 
+    # Generated with the cap code, for the class of a parameterized Space.
+    # It makes the Cells of one object calculate again: the caches are
+    # emptied by the statements that __init__ assigns them with, so that
+    # the two cannot drift apart. The arguments and the References of the
+    # object stay.
+    clear_method = textwrap.dedent("""\
+    def {CLEAR_METHOD}({SELF}):
+        {SELF}.{GEN_ATTR} += 1
+    {cache_assigns}
+    """)
+
     def __init__(self, parent: BaseParent, io_manager: DataManager,
-                 use_slots: bool = True, locked_spaces=frozenset()):
+                 use_slots: bool = True, locked_spaces=frozenset(),
+                 use_item_cap: bool = False):
         super().__init__(parent, io_manager)
         self.use_slots = use_slots
         self.locked_spaces = locked_spaces
+        self.use_item_cap = use_item_cap
 
     @cached_property
     def class_defs(self):
@@ -813,6 +876,7 @@ class SpaceTranslator(ParentTranslator):
                     self.cache_method_noparam_locked if locked
                     else self.cache_method_noparam).format(
                     SELF=SELF_NAME, name=func.name))
+        cache_assigns = list(cache_vars)    # the statements alone
         if cache_vars:
             cache_vars.insert(0, "# Cache variables")
         if locked:
@@ -854,6 +918,19 @@ class SpaceTranslator(ParentTranslator):
                     self.param_assigns(attrs.params), ' ' * 4)
             )
             delitem = self.delitem_asis
+
+            # The cap code. A locked Space has none.
+            if self.use_item_cap and not locked:
+                itemspace_dict += (
+                    "\n" + SELF_NAME + "." + GEN_ATTR + " = 0")
+                slot_names.append(GEN_ATTR)
+                class_names.add(CLEAR_METHOD)
+                delitem += "\n" + self.clear_method.format(
+                    SELF=SELF_NAME, GEN_ATTR=GEN_ATTR,
+                    CLEAR_METHOD=CLEAR_METHOD,
+                    cache_assigns=textwrap.indent(
+                        "\n".join(cache_assigns), ' ' * 4)
+                ).rstrip() + "\n"
         else:
             itemspace_dict = ''
             itemspace_methods = ''
