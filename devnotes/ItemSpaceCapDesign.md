@@ -3087,7 +3087,8 @@ B1 keeps its id although it now merges after B2 (decision 42).
 
 Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
 (fumitoh/modelx#311), B2 (fumitoh/modelx#313), B1 (fumitoh/modelx-cython#72), B3
-(fumitoh/modelx#314) and B4 (fumitoh/modelx-cython#74). With B4, phase B is complete.
+(fumitoh/modelx#314), B4 (fumitoh/modelx-cython#74) and C1 (fumitoh/modelx-cython#75).
+Phases B and C are complete. A3 and the cap itself, phases D to H, remain.
 
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
@@ -3217,15 +3218,36 @@ before phase D: it renames what phase D adds, and it regenerates the same golden
 Decision 41. Of the three companion changes of section 8, this one is in the plan. It is
 independent of the cap.
 
-**C1 (modelx-cython): One byte per flag** (decision 41, section 8.2)
-- The `_has_` flags as `unsigned char` in place of C `int`: 49,728 to 37,488 bytes for an
-  ItemSpace of `BasicTerm_SC`, at the same speed. Built in a copy of modelx-cython in
-  section 10.20: 11 lines in `typedefs.py`, `transformer.py` and `_mx_sys.pxd`.
+**C1 (modelx-cython): One byte per flag** (decision 41, section 8.2). Done:
+fumitoh/modelx-cython#75.
+- The `_has_` flags are `unsigned char` in place of C `int`: 49,728 to 37,488 bytes for an
+  ItemSpace of `BasicTerm_SC` by `sys.getsizeof`, as on the prototype of section 10.20,
+  with the same values. The release note of modelx-cython gives the size of the class,
+  which is 16 bytes less in each.
+- 12 lines in `typedefs.py`, `transformer.py` and `_mx_sys.pxd`, where the prototype had
+  11: two constants for the type, `CY_FLAG_T` and `CY_FLAG_T_P`, the four places that
+  declare a flag, the two accessors, and a cast in the store of a build with the GIL.
+- The whole saving is in the arrays, three bytes for each entry. The flag of a Cells
+  without parameters is one byte too, but the alignment of the next field takes the three
+  bytes back.
 - The flags of locked Spaces are read and written through `_mx_load_flag` and
-  `_mx_store_flag`, which become the one-byte accessors `_Py_atomic_load_uint8` and
-  `_Py_atomic_store_uint8`. Run under 8 threads on free-threaded 3.14.
-- Tests: the values of the samples do not change; the size of an ItemSpace; the four lines
-  of the tests that name `bint`; a locked sample under threads.
+  `_mx_store_flag`, which are `_Py_atomic_load_uint8` and `_Py_atomic_store_uint8` on a
+  free-threaded build. These are sequentially consistent, where the accessors of an `int`
+  were an acquire load and a release store.
+- Speed, which the prototype had measured for the plain model only. No difference shows:
+  66.5 µs per point before and 66.4 after on CPython 3.13, and 287.6 before and 282.6
+  after with `Projection` locked on free-threaded 3.14. Eight threads over 300 shared
+  ItemSpaces of the locked Space gave no wrong value in 15 rounds, and the fastest round
+  of each run took 0.35 to 0.38 s, before and after.
+- Tests: one of the generated declarations, and one that compiles two Spaces which differ
+  only in the length of an array, 1,000 entries against 2,000, plain and locked. Their
+  classes differ in size by nine bytes an entry.
+- Not foreseen: the compiled test also guards the accessors. With one-byte flags behind
+  accessors that still load a C `int`, a locked Space on a free-threaded build returns a
+  value that was never filled, because the load reads the flags of the next three entries
+  as well. The test fails there, and the existing test under eight threads does not.
+- The four lines of the tests that name `bint` are about boolean values and stayed as they
+  are.
 
 ### 12.6 Phase D: the cap for a single Space, in the exported model
 
