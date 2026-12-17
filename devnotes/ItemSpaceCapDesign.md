@@ -1,6 +1,6 @@
 # Capped ItemSpaces: many model points in bounded memory
 
-Design record of a session with the maintainer, 2026-11-29 to 2026-12-16. Self-contained.
+Design record of a session with the maintainer, 2026-11-29 to 2026-12-17. Self-contained.
 
 **Status:** the design is decided, and it is being implemented by the plan of section 12,
 which says which PRs are done. The cap itself, phases D to H of that plan, is not
@@ -178,6 +178,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 41 | The companion changes of section 8 | One byte per flag is in the plan: PR C1 of section 12. `del` that frees the ItemSpace at once and no cache for a Cells with a single caller are left out of it and stay proposals. Section 10.20 has the size of each. |
 | 42 | How modelx-cython follows the `_self` rename | In one line: `MX_SELF` becomes `"_self"`. modelx-cython does not accept both names. The modelx PR (B2) merges first and this one (B1) follows at once, so the CI of modelx-cython `main` fails in between. The tests of modelx-cython that are written with `self` change in the same PR, and modelx-cython then compiles only exports that have `_self` (sections 10.10 and 12.4). Reading the name from the package, so that both are accepted, is in section 9. |
 | 43 | The instance in the class of the model | `_self` too, as in the Space classes, although no formula is compiled into that class and no name can clash there. One name then covers every generated class, and PR B1 stays one line (decision 42). The class keeping `self` was tried and works, with one more line in modelx-cython (section 9). |
+| 44 | Where the pull requests of a phase go | Into an intermediate branch, which then goes into `main` as one pull request. Each task keeps its own small pull request against that branch and is reviewed on its own. Phase D is the first: D1 to D6 go into `feature/item-cap-d`. A group stays within one repository and one phase. The CI runs for pull requests into `feature/**` by a permanent trigger in the workflow, so nothing is reverted at the end (section 12.1). |
 
 ## 5. Semantics
 
@@ -3016,7 +3017,8 @@ Not tested:
 
 A draft for the maintainer's review. Each pull request (PR) is one task, in one repository,
 small enough to be reviewed on its own. modelx is `fumitoh/modelx`; modelx-cython is
-`fumitoh/modelx-cython`.
+`fumitoh/modelx-cython`. The PRs of a phase can go into an intermediate branch, which
+reaches `main` as one PR (decision 44, section 12.1).
 
 ### 12.1 Rules for every PR
 
@@ -3049,6 +3051,24 @@ small enough to be reviewed on its own. modelx is `fumitoh/modelx`; modelx-cytho
   (fumitoh/modelx#308).
 - **Tests come from the session.** The prototypes and their test scripts are not in the
   repository. Each PR writes its tests anew, after the tables of section 10 that it names.
+- **Intermediate branches** (decision 44). The PRs of a phase can go into a branch named
+  `feature/...`, which then goes into `main` as one PR. Each task keeps its own PR against
+  that branch, under the rules above. Phase D is the first, with `feature/item-cap-d`.
+  - The CI of both repositories ran only for PRs into `main`. In modelx it now runs for
+    PRs into `feature/**` as well. The trigger is permanent, so nothing is reverted at the
+    end. modelx-cython gets the same line when its first group starts. The trigger was not
+    seen to run when it was added: the first PR into `feature/item-cap-d` shows it.
+  - A group stays within one repository and one phase. The CI of modelx-cython installs
+    modelx from `main`, so E1 to E3 can be tested only once D1 to D6 are on `main`.
+  - When `main` moves, it is merged into the branch. The branch is not rebased, so the
+    commits of the PRs that were merged into it stay as they were reviewed.
+  - The switch is internal until F1, as above, so a phase that reaches `main` this way is
+    no more public than one that reaches it PR by PR.
+  - How the last PR is merged, as one commit or with a commit for each task, is chosen
+    when it is opened.
+  - Proposed in the session for the later groups, each to be decided when it starts: E1 to
+    E3, G1 to G2, and H1 to H3. A task that stands alone, such as A3 or F1, goes to `main`
+    directly.
 
 ### 12.2 Overview
 
@@ -3251,9 +3271,11 @@ fumitoh/modelx-cython#75.
 
 ### 12.6 Phase D: the cap for a single Space, in the exported model
 
-All in modelx. The tests go into a new `modelx/tests/export/test_item_cap.py` and run with
-`use_slots` on and off (decision 27). The thread tests also run in the free-threaded job of
-the CI, which runs `modelx/tests/export`.
+All in modelx. The PRs of this phase go into `feature/item-cap-d`, which then goes into
+`main` as one PR (decision 44). The tests go into a new
+`modelx/tests/export/test_item_cap.py` and run with `use_slots` on and off (decision 27).
+The thread tests also run in the free-threaded job of the CI, which runs
+`modelx/tests/export`.
 
 **D1 (modelx): What every exported model has** (decisions 22, 23, 24, 25, 30)
 - In the hand-written `modelx/export/_mx_sys.py`:
