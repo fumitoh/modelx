@@ -3056,8 +3056,8 @@ reaches `main` as one PR (decision 44, section 12.1).
   that branch, under the rules above. Phase D is the first, with `feature/item-cap-d`.
   - The CI of both repositories ran only for PRs into `main`. In modelx it now runs for
     PRs into `feature/**` as well. The trigger is permanent, so nothing is reverted at the
-    end. modelx-cython gets the same line when its first group starts. The trigger was not
-    seen to run when it was added: the first PR into `feature/item-cap-d` shows it.
+    end. modelx-cython gets the same line when its first group starts. The trigger ran
+    for the first PR into `feature/item-cap-d`, fumitoh/modelx#318.
   - A group stays within one repository and one phase. The CI of modelx-cython installs
     modelx from `main`, so E1 to E3 can be tested only once D1 to D6 are on `main`.
   - When `main` moves, it is merged into the branch. The branch is not rebased, so the
@@ -3109,6 +3109,8 @@ Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
 (fumitoh/modelx#311), B2 (fumitoh/modelx#313), B1 (fumitoh/modelx-cython#72), B3
 (fumitoh/modelx#314), B4 (fumitoh/modelx-cython#74) and C1 (fumitoh/modelx-cython#75).
 Phases B and C are complete. A3 and the cap itself, phases D to H, remain.
+
+On `feature/item-cap-d` and not on `main` yet: D1 (fumitoh/modelx#318).
 
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
@@ -3277,8 +3279,9 @@ All in modelx. The PRs of this phase go into `feature/item-cap-d`, which then go
 The thread tests also run in the free-threaded job of the CI, which runs
 `modelx/tests/export`.
 
-**D1 (modelx): What every exported model has** (decisions 22, 23, 24, 25, 30)
-- In the hand-written `modelx/export/_mx_sys.py`:
+**D1 (modelx): What every exported model has** (decisions 22, 23, 24, 25, 30). Done:
+fumitoh/modelx#318, into `feature/item-cap-d`.
+- In the hand-written `modelx/export/_mx_sys.py`, 55 lines:
   - the two errors, `ItemDiscardedError(LookupError)` and `ItemInUseError(RuntimeError)`;
   - on `BaseSpace`: `_mx_item_cap`, which is `None`; `_mx_set_item_cap(cap)`, which raises
     `RuntimeError` saying that the model was exported without the cap code, that the
@@ -3291,13 +3294,27 @@ The thread tests also run in the free-threaded job of the CI, which runs
 - Tests, on a default export: the five members; `_mx_clear_items()` deletes every
   ItemSpace, asking again creates and calculates again, and an object that the script kept
   keeps its values; the errors are found in `<package>._mx_sys` and survive pickling.
-  `test_mx_sys_is_copied_verbatim` passes as it is.
-- Documentation: `_mx_clear_items()` goes into the `export_model` docstring and the
-  release notes here. It is useful without the cap: an exported model has no other way to
-  delete every ItemSpace of a Space (section 10.13).
-- modelx-cython needs no change. In the session, mx2cy at `d22426f` compiled an export
-  with the two methods and one with the two errors (sections 10.13 and 10.16); the two
-  properties were compiled in the prototype only.
+  `test_mx_sys_is_copied_verbatim` passes as it is. They are the first 86 tests of
+  `modelx/tests/export/test_item_cap.py`, on exports with and without `__slots__` and
+  with locked Spaces, and on twelve kinds of Space object.
+- Documentation: `_mx_clear_items()` is in the `export_model` docstring and the release
+  notes. It is useful without the cap: an exported model has no other way to delete every
+  ItemSpace of a Space (section 10.13). The other four members and the two errors are not
+  documented: they do nothing yet, and F1 documents them with the option.
+- What the docstring states about `_mx_clear_items()`, agreed at the review:
+  - It is not safe while another thread asks for ItemSpaces of the same Space, as
+    `del Space[args]` is not: the default `__call__` tests the dictionary and then reads
+    it (section 10.13).
+  - The memory of the deleted ItemSpaces is returned at the garbage collector's next run.
+    With the collector off, 20 of 20 were alive right after the call, and none after a
+    collection.
+  - The values that other Cells calculated from the deleted ItemSpaces are kept, unlike
+    `clear_items()` of modelx.
+- modelx-cython needed no change. In the session, mx2cy at `d22426f` compiled an export
+  with the two methods and one with the two errors (sections 10.13 and 10.16), and the
+  two properties in the prototype only. Its `main` at `14863cf` compiles an export of this
+  PR as it is, plain and with locked Spaces, the two properties of the base class
+  included, and its tests pass against it (259 passed).
 
 **D2 (modelx): The internal switch, and clearing** (decision 13)
 - `Exporter.__init__(..., use_item_cap=False)`, passed on to `SpaceTranslator`. Not in
@@ -3424,6 +3441,9 @@ where modelx does not have it.
   a Reference of a Space is assigned only before any run, a Reference of the model is not
   changed, and the cap and the setting of the ordering check are changed only before any
   calculation.
+- The messages of `_mx_set_item_cap()` and `_mx_set_item_order()` in `_mx_sys.py` say
+  "exported without the cap code", which no documentation explains before this PR. They
+  name the option from here on (agreed at the review of D1).
 - Golden files for the output with the option on, beside those of the default output.
 - A sample for threads in the documentation, after section 5.14.
 - The release notes.
