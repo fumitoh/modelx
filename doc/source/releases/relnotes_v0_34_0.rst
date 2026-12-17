@@ -82,6 +82,24 @@ Enhancements
   fixed below: on a model without ItemSpaces, 37 nodes gave the same
   strings as with the code it replaces.
 
+* A Space of a model exported by
+  :meth:`Model.export <modelx.core.model.Model.export>` has
+  ``_mx_clear_items()``, which deletes every ItemSpace of the Space, as
+  :meth:`UserSpace.clear_items<modelx.core.space.UserSpace.clear_items>`
+  does in modelx. An exported model could delete its ItemSpaces only one
+  at a time, with ``del space[args]``, so a script that ran many of them
+  had to remember every key it had asked for.
+
+  * An ItemSpace that is asked for again is created and calculated again,
+    and one that the script kept keeps its values.
+  * The values that other Cells have calculated from the deleted
+    ItemSpaces are kept, unlike in modelx.
+  * On a Space without parameters it does nothing.
+
+  The method is in ``_mx_sys.py``, the module that is the same in every
+  exported package, so no generated class changes, and a model compiled
+  by modelx-cython has it as well. See :func:`~modelx.export_model`.
+
 
 Backward Incompatible Changes
 ==============================

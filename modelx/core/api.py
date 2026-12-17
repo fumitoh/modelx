@@ -1505,6 +1505,29 @@ def export_model(model, path, use_slots=True, locked_spaces=None):
     Pass ``use_slots=False`` in any of these cases to export classes
     without ``__slots__``, as modelx v0.32.0 and earlier does.
 
+    **Deleting ItemSpaces**
+
+    The exported model keeps every ItemSpace that it creates, as modelx
+    does. ``del space[args]`` deletes one ItemSpace of a parameterized
+    Space, and ``space._mx_clear_items()`` deletes all of them, as
+    :meth:`~modelx.core.space.UserSpace.clear_items` does in modelx:
+
+    * An ItemSpace that is asked for again is created and calculated
+      again.
+    * An ItemSpace object that a script has kept is not changed. It
+      keeps its values and still calculates.
+    * The values that other Cells have calculated from the deleted
+      ItemSpaces are kept, unlike in modelx: the exported model does not
+      track which value depends on which.
+    * The memory of the deleted ItemSpaces is returned when the garbage
+      collector of Python next runs, not at once.
+    * On a Space without parameters ``_mx_clear_items()`` does nothing.
+      It does not clear the values of any Cells.
+
+    The name starts with ``_mx_`` because the method is on the Space
+    object beside the Cells, the References and the Spaces of the model,
+    none of which can have a name that starts with an underscore.
+
     **Free threading**
 
     The exported model can be used from several threads at once on a
@@ -1548,7 +1571,8 @@ def export_model(model, path, use_slots=True, locked_spaces=None):
     * Cells whose ``is_cached`` is :obj:`False` are not locked. They run
       under the lock only while called from a locked Cells.
     * ``del space[args]`` on an ItemSpace is not safe while other threads
-      call that Space, as before.
+      call that Space, as before, and neither is
+      ``space._mx_clear_items()``.
     * A locked Space below a parameterized Space that is not locked is
       copied into each of its ItemSpaces, and each copy calculates its
       Cells once. The export warns about such lists.
@@ -1583,6 +1607,8 @@ def export_model(model, path, use_slots=True, locked_spaces=None):
     .. versionchanged:: 0.33.0
         The ``use_slots`` and ``locked_spaces`` parameters are added, and
         the generated Space classes declare ``__slots__`` by default.
+    .. versionchanged:: 0.34.0
+        The Spaces of the exported model have ``_mx_clear_items()``.
     """
     from ..export.exporter import Exporter
     Exporter(model, path, use_slots=use_slots,
