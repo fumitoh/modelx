@@ -11,6 +11,19 @@ except ImportError:
     has_io = False
 
 
+# The two errors of a cap on the ItemSpaces of a Space. A model that was
+# exported without the cap code never raises them. They are defined in
+# every export, so that a script can name them whichever way its model was
+# exported: ``from <package>._mx_sys import ItemDiscardedError``.
+
+class ItemDiscardedError(LookupError):
+    """An ItemSpace that was discarded is asked for again, or is used"""
+
+
+class ItemInUseError(RuntimeError):
+    """An ItemSpace that is being calculated would have to be discarded"""
+
+
 class BaseMxObject:
 
     __slots__ = ()
@@ -114,6 +127,48 @@ class BaseSpace(BaseParent):
                 obj = getattr(obj, name)
 
         return obj
+
+    # What every Space answers about a cap on its ItemSpaces. The class of
+    # a parameterized Space that is exported with the cap code defines
+    # these members itself, and they take the place of the ones below.
+
+    @property
+    def _mx_item_cap(self):
+        """The cap on the ItemSpaces of this Space: None, it has none"""
+        return None
+
+    def _mx_set_item_cap(self, cap):
+        """Set the cap, which this Space does not have"""
+        raise RuntimeError(
+            "this Space has no cap to set: it has no parameters, it is "
+            "locked, or the model was exported without the cap code")
+
+    @property
+    def _mx_item_order(self):
+        """The parameters that the ordering check covers: False, none"""
+        return False
+
+    def _mx_set_item_order(self, order):
+        """Set the ordering check, which this Space does not have"""
+        raise RuntimeError(
+            "this Space has no ordering check to set: it has no parameters, "
+            "it is locked, or the model was exported without the cap code")
+
+    def _mx_clear_items(self):
+        """Delete every ItemSpace of this Space
+
+        An ItemSpace that is asked for again is created and calculated
+        again. One that a script kept keeps its values. Nothing happens
+        on a Space without parameters.
+        """
+        try:
+            itemspaces = self._mx_itemspaces
+        except AttributeError:
+            return                  # a Space without parameters has none
+        # In a model compiled by modelx-cython the field is on every Space,
+        # and holds None where the Space has no parameters.
+        if itemspaces is not None:
+            itemspaces.clear()
 
 
 class MiniBaseSharedIO:
