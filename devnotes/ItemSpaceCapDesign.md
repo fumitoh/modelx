@@ -3110,7 +3110,8 @@ Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
 (fumitoh/modelx#314), B4 (fumitoh/modelx-cython#74) and C1 (fumitoh/modelx-cython#75).
 Phases B and C are complete. A3 and the cap itself, phases D to H, remain.
 
-On `feature/item-cap-d` and not on `main` yet: D1 (fumitoh/modelx#318).
+On `feature/item-cap-d` and not on `main` yet: D1 (fumitoh/modelx#318) and D2
+(fumitoh/modelx#320).
 
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
@@ -3316,16 +3317,43 @@ fumitoh/modelx#318, into `feature/item-cap-d`.
   PR as it is, plain and with locked Spaces, the two properties of the base class
   included, and its tests pass against it (259 passed).
 
-**D2 (modelx): The internal switch, and clearing** (decision 13)
+**D2 (modelx): The internal switch, and clearing** (decision 13). Done:
+fumitoh/modelx#320, into `feature/item-cap-d`.
 - `Exporter.__init__(..., use_item_cap=False)`, passed on to `SpaceTranslator`. Not in
-  `Model.export` or `export_model` yet.
-- With the switch on, each parameterized Space class gets `_mx_clear()`, generated from
-  the cache variables that the exporter already lists for `__init__` and `__slots__`, and
-  the generation number that it raises.
-- The two refusals of section 12.1 for trees.
+  `Model.export` or `export_model` yet. In `exporter.py`, 80 lines added and 3 changed.
+- With the switch on, each parameterized Space class that is not locked gets
+  `_mx_clear()`, generated from the cache variables that the exporter already lists for
+  `__init__` and `__slots__`, and the generation number that it raises.
+  - The names are the placeholders of section 6, kept: `_mx_gen` and `_mx_clear`. The
+    exporter holds them as `GEN_ATTR` and `CLEAR_METHOD`.
+  - `_mx_clear()` is written from the statements that `__init__` assigns the caches with,
+    so the two cannot drift apart: a new empty dict for a Cells with parameters, `None`
+    and `False` for one without, and nothing for a Cells without a cache.
+  - The generation is 0 when an object is made and is never set back, so a handle of an
+    earlier generation can never match again.
+  - Nothing calls `_mx_clear()` before D3.
+- The two refusals of section 12.1 for trees. `Exporter.__init__` raises them, before
+  anything is written, as it does for `locked_spaces`. For a Space that has both a child
+  Space and a nested parameterized Space below it, the message is the one about nested
+  ItemSpaces, which is lifted last.
 - Tests: after `_mx_clear()` every Cells calculates again and gives the same value, for a
   Cells without parameters, with parameters, and without a cache; the switch off generates
-  nothing.
+  nothing. 43 tests in `test_item_cap.py`. Broken in five ways in a copy, the change was
+  caught each time.
+- What the switch does to the exported source, over 25 sample models: 12 of the tests of
+  modelx and 13 of lifelib 0.17.5.
+  - Off: no `.py` file of any of them changes.
+  - On: 19 are exported and 6 are refused for a Space below a parameterized Space. Of the
+    19, `_mx_classes.py` changes in the 8 that have a parameterized Space, by 7 to 139
+    lines (65 for `BasicTerm_SC`), and no other file changes.
+- Found for D3: an ItemSpace made from an ItemSpace, such as `P[1][5]`, is kept in the
+  dictionary of that object, which `_mx_clear()` leaves alone. In modelx and in the export
+  alike its values are those of `P[5]` and do not depend on the outer argument, so they
+  stay right when the object is reused. Whether reuse empties that dictionary is settled
+  in D3.
+- Seen for E1: mx2cy at `14863cf` stops on an export made with the switch on, at
+  `_self._v_val = None` in `_mx_clear()`, with "Cannot assign None to long long". That is
+  the reason E1 gives for writing `_mx_clear` anew from the compiled cache layout.
 
 **D3 (modelx): The capped `__call__`** (decisions 2, 3, 5, 7, 10, 24, 31, 33, 38, 39)
 - In `_mx_sys.py`: the per-thread record and `BaseSpace._mx_state()` (section 6).
@@ -3337,6 +3365,8 @@ fumitoh/modelx#318, into `feature/item-cap-d`.
 - A locked Space (decision 39): with the switch on, a locked Space and every Space below
   it are generated as today, without the cap code. Its `_mx_set_item_cap()` is the one of
   the base class, which raises.
+- To settle in the PR: whether reuse empties the ItemSpaces that were made from the
+  reused object itself, such as `P[1][5]`, which `_mx_clear()` leaves alone (see D2).
 - Tests:
   - cap `None`: the same objects and values as today;
   - caps 1, 3 and one larger than the number of keys: every value equals the uncapped
