@@ -233,3 +233,51 @@ def test_smithwilson(tmp_path_factory):
     finally:
         sys.path.pop(0)
         model.close()
+
+@pytest.fixture(scope="module")
+def basicterm_sc(tmp_path_factory):
+    import lifelib
+
+    tmp = tmp_path_factory.mktemp('tmp') / 'basiclife'
+    lifelib.create('basiclife', tmp)
+    model = mx.read_model(tmp / 'BasicTerm_SC')
+    yield model
+    model.close()
+
+
+@pytest.mark.parametrize('cap', [1, 10])
+def test_basicterm_sc_item_cap(basicterm_sc, tmp_path, cap):
+    """Under a cap the ItemSpaces are reused, and every value is the same.
+
+    ``Projection`` is the one parameterized Space of the model, with a
+    model point for each ItemSpace. The cap code is generated only when
+    the Exporter is given ``use_item_cap``, which is internal for now.
+    """
+    from test_locked_spaces import import_export
+
+    plain = import_export(
+        basicterm_sc, tmp_path, 'BasicTerm_SC_plain').mx_model.Projection
+    capped = import_export(
+        basicterm_sc, tmp_path, 'BasicTerm_SC_cap%d' % cap,
+        use_item_cap=True).mx_model.Projection
+    capped._mx_set_item_cap(cap)
+
+    objects = []
+    for point_id in range(1, 41):
+        expected = plain[point_id]
+        item = capped[point_id]
+        if all(item is not obj for obj in objects):
+            objects.append(item)
+
+        assert item.pv_net_cf() == expected.pv_net_cf()
+        pd.testing.assert_frame_equal(item.result_pv(), expected.result_pv())
+        pd.testing.assert_frame_equal(item.result_cf(), expected.result_cf())
+        for t in (0, 1, 60, 120):
+            assert item.pols_if(t) == expected.pols_if(t)
+            assert item.net_cf(t) == expected.net_cf(t)
+
+    # 40 model points in no more objects than the cap, where the model
+    # without a cap keeps 40
+    assert len(objects) == cap
+    assert len(plain._mx_itemspaces) == 40
+    assert not capped._mx_itemspaces
