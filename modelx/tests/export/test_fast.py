@@ -197,7 +197,7 @@ def test_fast_falls_back_when_formula_rebinds_self():
         s.new_space("Child").scale = 3
         s.new_cells("read", "def read():\n    _self = _space.Child\n    return scale")
         with model.execution("fast") as m:
-            assert type(m.S)._mx_plan.space_reason == "local binding of _self"
+            assert type(m.S)._mx_plan.translated == {"read": "local binding of _self"}
             assert m.S.read() == 3
 
 
