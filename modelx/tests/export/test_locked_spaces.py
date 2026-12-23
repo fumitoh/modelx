@@ -12,7 +12,6 @@ the locked Spaces of the model on a cache miss. The tests below check:
   that the same test detects the duplicate runs of an unlocked export.
 """
 import ast
-import importlib
 import json
 import math
 import pathlib
@@ -22,11 +21,13 @@ import threading
 import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import pytest
 
 import modelx as mx
 from modelx.export.exporter import Exporter, LOCK_ATTR, resolve_locked_spaces
+from export_helpers import import_export
 from test_slots import (
     BYTE_IDENTICAL_MODELS, walk_spaces, assert_slots_cover_dicts,
     generated_modules)
@@ -75,19 +76,6 @@ def regenerate_golden():
 
 # ---------------------------------------------------------------------------
 # Helpers
-
-def import_export(model, root, pkg, **kwargs):
-    """Export ``model`` as package ``pkg`` under ``root`` and import it."""
-    Exporter(model, root / pkg, **kwargs).export()
-    sys.path.insert(0, str(root))
-    try:
-        for mod in list(sys.modules):
-            if mod == pkg or mod.startswith(pkg + '.'):
-                del sys.modules[mod]
-        return importlib.import_module(pkg)
-    finally:
-        sys.path.pop(0)
-
 
 def space_fullname(model_name, root, path, class_name):
     """The fullname of the Space that ``class_name`` in ``path`` stands for."""
@@ -248,6 +236,7 @@ def lock_sample():
 
     @mx.defcells(space=data)
     def flaky():
+        attempts.append(1)
         if fail_count[0] > 0:
             fail_count[0] -= 1
             raise ValueError('not yet')
@@ -290,6 +279,7 @@ def lock_sample():
     data.nothing = None
     data.math = math
     data.fail_count = [2]           # pickled, shared by every caller
+    data.attempts = []
     data.helper = helper
     sub.data = data                 # a child sees its parent through a ref
     tchild.tbl = table              # Table['A'].Child.tbl is Table['A']
@@ -414,16 +404,19 @@ def test_model_module(exports):
     assert code.index('_self._mx_lock = threading.RLock()') < code.index('# Space assignments')
 
 
-def test_lock_is_shared(exports):
-    _, slots, noslots = exports
-    for pkg in (slots, noslots):
-        nomx = pkg.mx_model
+@pytest.mark.parametrize('use_slots', [True, False])
+def test_lock_is_shared(lock_sample, tmp_path, open_runtime, runtime_backend, use_slots):
+    with open_runtime(lock_sample, tmp_path, 'LockLayout', use_slots=use_slots,
+                      locked_spaces=LOCKED) as nomx:
         nomx.Projection[1].pv(3)        # creates the ItemSpaces
         assert isinstance(nomx._mx_lock, type(threading.RLock()))
+        shared = {'_c_Data', '_c_Table', '_c_Child'}
+        if runtime_backend == 'fast':
+            shared.add('_c_Helper')
         seen = 0
         for space in walk_spaces(nomx):
             name = type(space).__name__
-            if name in ('_c_Data', '_c_Table', '_c_Child') or (
+            if name in shared or (
                     name == '_c_Sub' and space._parent._name == 'Data'):
                 assert space._mx_lock is nomx._mx_lock
                 seen += 1
@@ -438,13 +431,14 @@ def test_slots_cover_assigned_attributes(exports):
         nomx = pkg.mx_model
         nomx.Projection[2].pv(1)
         nomx.Data.uncached(3)
-    assert_slots_cover_dicts(noslots, slots)
+    assert_slots_cover_dicts(noslots.mx_model, slots.mx_model)
 
 
-def test_values_identical(lock_sample, exports):
+@pytest.mark.parametrize('use_slots', [True, False])
+def test_values_identical(lock_sample, tmp_path, open_runtime, use_slots):
     m = lock_sample
-    for pkg in exports:
-        nomx = pkg.mx_model
+    with open_runtime(m, tmp_path, 'LockValues', use_slots=use_slots,
+                      locked_spaces=LOCKED) as nomx:
         for i in range(3):
             for t in range(4):
                 assert nomx.Projection[i].pv(t) == m.Projection[i].pv(t)
@@ -588,50 +582,73 @@ def test_unlocked_export_runs_formulas_twice(lock_sample, tmp_path):
         assert value == lock_sample.Projection[i].pv(t)
 
 
-def test_recursion_and_reentrancy_from_threads(lock_sample, tmp_path):
+@pytest.mark.parametrize('use_slots', [True, False])
+def test_equivalent_shared_keys_run_once(tmp_path, open_runtime, use_slots):
+    with closing(mx.new_model()) as model:
+        data = model.new_space('Data')
+        data.calls = []
+        data.clock = time
+
+        @mx.defcells(space=data)
+        def result(key):
+            calls.append(key)
+            clock.sleep(0.01)
+            return [key]
+
+        barrier = threading.Barrier(4)
+        with open_runtime(model, tmp_path, 'SharedKeys', use_slots=use_slots,
+                          locked_spaces=['Data']) as view:
+            def work(key):
+                barrier.wait(timeout=30)
+                return view.Data.result(key)
+
+            with ThreadPoolExecutor(4) as pool:
+                futures = [pool.submit(work, key) for key in (1, 1.0, 1, 1.0)]
+                results = [f.result(timeout=30) for f in futures]
+
+            assert all(value is results[0] for value in results)
+            assert view.Data.calls == [1]
+            assert data.calls == []
+
+
+def test_recursion_and_reentrancy_from_threads(lock_sample, tmp_path, open_runtime):
     """Locked -> unlocked -> locked chains and deep recursion do not deadlock."""
-    nomx = import_export(lock_sample, tmp_path, 'LockSample_reentrant',
-                         locked_spaces=LOCKED).mx_model
+    with open_runtime(lock_sample, tmp_path, 'LockSample_reentrant', locked_spaces=LOCKED) as nomx:
+        def work(k):
+            return (nomx.Data.via_helper(k), nomx.Table['A'].rec(110),
+                    nomx.Table['B'].Child.child_val())
 
-    def work(k):
-        return (nomx.Data.via_helper(k), nomx.Table['A'].rec(110),
-                nomx.Table['B'].Child.child_val())
-
-    with ThreadPoolExecutor(4) as pool:
-        futures = [pool.submit(work, k) for k in range(8)]
-        values = [f.result(timeout=60) for f in futures]
+        with ThreadPoolExecutor(4) as pool:
+            futures = [pool.submit(work, k) for k in range(8)]
+            values = [f.result(timeout=60) for f in futures]
 
     m = lock_sample
     assert values == [(m.Data.via_helper(k), m.Table['A'].rec(110),
                        m.Table['B'].Child.child_val()) for k in range(8)]
 
 
-def test_raising_formula_is_retried(lock_sample, tmp_path):
+def test_raising_formula_is_retried(lock_sample, tmp_path, open_runtime):
     """A formula that raises caches nothing; the next caller runs it again."""
-    pkg = import_export(lock_sample, tmp_path, 'LockSample_flaky',
-                        locked_spaces=LOCKED)
-    nomx = pkg.mx_model
-    runs = count_formula_runs(pkg, sleep=0)
     barrier = threading.Barrier(4)
+    with open_runtime(lock_sample, tmp_path, 'LockSample_flaky', locked_spaces=LOCKED) as nomx:
+        def work():
+            barrier.wait(timeout=60)
+            try:
+                return nomx.Data.flaky()
+            except ValueError as e:
+                return str(e)
 
-    def work(k):
-        barrier.wait(timeout=60)
-        try:
-            return nomx.Data.flaky()
-        except ValueError as e:
-            return str(e)
+        with ThreadPoolExecutor(4) as pool:
+            futures = [pool.submit(work) for _ in range(4)]
+            values = [f.result(timeout=60) for f in futures]
 
-    with ThreadPoolExecutor(4) as pool:
-        values = [f.result(timeout=60)
-                  for f in [pool.submit(work, k) for k in range(4)]]
-
-    flaky_runs = lambda: [r for r in runs if r[:2] == ('_c_Data', '_f_flaky')]
-    assert sorted(values, key=str) == [42, 42, 'not yet', 'not yet']
-    assert len(flaky_runs()) == 3
-    assert nomx.Data.flaky() == 42
-    assert len(flaky_runs()) == 3
+        assert sorted(values, key=str) == [42, 42, 'not yet', 'not yet']
+        assert len(nomx.Data.attempts) == 3
+        assert nomx.Data.flaky() == 42
+        assert len(nomx.Data.attempts) == 3
 
 
 @pytest.mark.skipif(not is_free_threaded(), reason='needs a free-threaded build')
-def test_gil_stays_disabled(exports):
-    assert not sys._is_gil_enabled()
+def test_gil_stays_disabled(lock_sample, tmp_path, open_runtime):
+    with open_runtime(lock_sample, tmp_path, 'LockSample_gil', locked_spaces=LOCKED):
+        assert not sys._is_gil_enabled()

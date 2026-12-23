@@ -19,7 +19,7 @@ from textwrap import dedent
 import pytest
 
 import modelx as mx
-from test_locked_spaces import import_export
+from export_helpers import import_export
 from test_slots import generated_modules
 
 

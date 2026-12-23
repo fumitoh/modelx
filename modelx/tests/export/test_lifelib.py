@@ -1,15 +1,13 @@
-import importlib
 import shutil
-import sys
 import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import numpy as np
 import pandas as pd
 import modelx as mx
 import pytest
-from modelx.export.exporter import Exporter
 
 
 samples = [
@@ -23,24 +21,17 @@ samples = [
 ]
 
 @pytest.fixture(scope="session", params=samples)
-def basiclife_and_savings(request, tmp_path_factory):
+def basiclife_and_savings(request, tmp_path_factory, open_runtime):
     import lifelib
     library, name, arg = request.param
 
     tmp = tmp_path_factory.mktemp('tmp') / library
     lifelib.create(library, tmp)
 
-    model = mx.read_model(tmp / name)
-    nomx_path = tmp_path_factory.mktemp('nomx_models')
-    model.export(nomx_path / (name + '_nomx'))
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        nomx = importlib.import_module((name + '_nomx')).mx_model
-        yield model, nomx, arg
-    finally:
-        sys.path.pop(0)
-        model.close()
+    with closing(mx.read_model(tmp / name)) as model:
+        nomx_path = tmp_path_factory.mktemp('nomx_models')
+        with open_runtime(model, nomx_path, name + '_nomx') as target:
+            yield model, target, arg
 
 
 def test_basiclife_and_savings(basiclife_and_savings):
@@ -53,69 +44,43 @@ def test_basiclife_and_savings(basiclife_and_savings):
     if arg:
         pd.testing.assert_frame_equal(
             source.Projection[arg].result_pv(),
-            source.Projection[arg].result_pv()
+            target.Projection[arg].result_pv()
         )
 
 
-def test_appliedlife(tmp_path_factory):
+def test_appliedlife(tmp_path_factory, open_runtime):
     import lifelib
     library, name = 'appliedlife', 'IntegratedLife'
 
     work_dir = tmp_path_factory.mktemp('tmp') / library
     lifelib.create(library, work_dir)
 
-    model = mx.read_model(work_dir / name)
-    model.export(work_dir / (name + '_nomx'))
-
-    try:
-        sys.path.insert(0, str(work_dir))
-        nomx = importlib.import_module((name + '_nomx')).mx_model
-
-        pd.testing.assert_frame_equal(
-            model.Run[1].GMXB.result_pv(),
-            nomx.Run[1].GMXB.result_pv()
-        )
-
-        pd.testing.assert_frame_equal(
-            model.Run[1].GMXB.result_sample(),
-            nomx.Run[1].GMXB.result_sample()
-        )
-
-    finally:
-        sys.path.pop(0)
-        model.close()
+    with closing(mx.read_model(work_dir / name)) as model:
+        with open_runtime(model, work_dir, name + '_nomx') as target:
+            pd.testing.assert_frame_equal(
+                model.Run[1].GMXB.result_pv(), target.Run[1].GMXB.result_pv())
+            pd.testing.assert_frame_equal(
+                model.Run[1].GMXB.result_sample(), target.Run[1].GMXB.result_sample())
 
 
-def test_annuallife(tmp_path_factory):
+def test_annuallife(tmp_path_factory, open_runtime):
     import lifelib
     library, name = 'annuallife', 'TradLife_A_EX1'
 
     tmp = tmp_path_factory.mktemp('tmp') / library
     lifelib.create(library, tmp)
 
-    model = mx.read_model(tmp / name)
-
-    # Export next to the source model so that input.xlsx, which the model
-    # reads from its parent directory at run time, is found by the exported
-    # model as well. Remove a bundled copy of the exported model if any.
-    nomx_dir = tmp / (name + '_nomx')
-    shutil.rmtree(nomx_dir, ignore_errors=True)
-    model.export(nomx_dir)
-
-    try:
-        sys.path.insert(0, str(tmp))
-        nomx = importlib.import_module(name + '_nomx').mx_model
-        for i in (0, 299):
-            assert math.isclose(
-                model.Projection[i].risk_margin(0),
-                nomx.Projection[i].risk_margin(0)
-            )
-    finally:
-        sys.path.pop(0)
-        model.close()
+    # Export next to the source so both paths can read input.xlsx from
+    # their model path's parent. Remove a bundled export if present.
+    shutil.rmtree(tmp / (name + '_nomx'), ignore_errors=True)
+    with closing(mx.read_model(tmp / name)) as model:
+        with open_runtime(model, tmp, name + '_nomx') as target:
+            for i in (0, 299):
+                assert math.isclose(model.Projection[i].risk_margin(0),
+                                    target.Projection[i].risk_margin(0))
 
 
-def test_annuallife_threaded(tmp_path_factory):
+def test_annuallife_threaded(tmp_path_factory, monkeypatch, open_runtime):
     """TradLife_A with its shared Spaces locked, run from a thread pool.
 
     Every model point shares InputData, Economic, Assumptions, PolicyAttrs and
@@ -123,6 +88,7 @@ def test_annuallife_threaded(tmp_path_factory):
     values must equal those of the modelx model.
     """
     import lifelib
+    import openpyxl
     library, name = 'annuallife', 'TradLife_A'
     locked = ['InputData', 'Economic', 'Assumptions', 'PolicyAttrs',
               'CommTable']
@@ -130,32 +96,28 @@ def test_annuallife_threaded(tmp_path_factory):
     tmp = tmp_path_factory.mktemp('tmp') / library
     lifelib.create(library, tmp)
 
-    model = mx.read_model(tmp / name)
-    nomx_dir = tmp / (name + '_nomx')
-    shutil.rmtree(nomx_dir, ignore_errors=True)
-    model.export(nomx_dir, locked_spaces=locked)
+    shutil.rmtree(tmp / (name + '_nomx'), ignore_errors=True)
 
     points = list(range(0, 300, 10))
-    try:
-        sys.path.insert(0, str(tmp))
-        nomx = importlib.import_module(name + '_nomx').mx_model
-        assert nomx.InputData._mx_lock is nomx._mx_lock
+
+    def check(nomx):
+        # Economic and CommTable are shared despite being parameterized.
+        for helper in locked:
+            assert getattr(nomx, helper)._mx_lock is nomx._mx_lock
 
         loads = []
-        cls = type(nomx.InputData)
-        orig = cls._f_input_workbook
+        orig = openpyxl.load_workbook
 
-        def counted(self):
+        def counted(*args, **kwargs):
             loads.append(threading.get_ident())
-            return orig(self)
-
-        cls._f_input_workbook = counted
+            return orig(*args, **kwargs)
 
         def run(chunk):
             return {i: nomx.Projection[i].pv_net_cf(0) for i in chunk}
 
         results = {}
-        with ThreadPoolExecutor(4) as pool:
+        with monkeypatch.context() as patch, ThreadPoolExecutor(4) as pool:
+            patch.setattr(openpyxl, "load_workbook", counted)
             futures = [pool.submit(run, points[k::4]) for k in range(4)]
             for f in futures:
                 results.update(f.result(timeout=300))
@@ -163,73 +125,49 @@ def test_annuallife_threaded(tmp_path_factory):
         assert len(loads) == 1
         for i in points:
             assert math.isclose(model.Projection[i].pv_net_cf(0), results[i])
-    finally:
-        sys.path.pop(0)
-        model.close()
+
+    with closing(mx.read_model(tmp / name)) as model:
+        with open_runtime(model, tmp, name + '_nomx', locked_spaces=locked) as target:
+            check(target)
 
 
-def test_assets(tmp_path_factory):
+def test_assets(tmp_path_factory, open_runtime):
     import lifelib
-    library, name, arg = 'assets', 'BasicBonds', None
+    library, name = 'assets', 'BasicBonds'
 
     tmp = tmp_path_factory.mktemp('tmp') / library
     lifelib.create(library, tmp)
 
-    model = mx.read_model(tmp / name)
-    nomx_path = tmp_path_factory.mktemp('nomx_models')
-    model.export(nomx_path / (name + '_nomx'))
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        nomx = importlib.import_module((name + '_nomx')).mx_model
-        assert model.Bonds.market_values() == nomx.Bonds.market_values()
-    finally:
-        sys.path.pop(0)
-        model.close()
+    with closing(mx.read_model(tmp / name)) as model:
+        with open_runtime(model, tmp, name + '_nomx') as target:
+            assert model.Bonds.market_values() == target.Bonds.market_values()
 
 
-def test_economic(tmp_path_factory):
+def test_economic(tmp_path_factory, open_runtime):
     import lifelib
-    library, name, arg = 'economic', 'BasicHullWhite', None
+    library, name = 'economic', 'BasicHullWhite'
 
     tmp = tmp_path_factory.mktemp('tmp') / library
     lifelib.create(library, tmp)
 
-    model = mx.read_model(tmp / name)
-    nomx_path = tmp_path_factory.mktemp('nomx_models')
-    model.export(nomx_path / (name + '_nomx'))
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        nomx = importlib.import_module((name + '_nomx')).mx_model.HullWhite
-        space = model.HullWhite
-        for cells in ['mean_short_rate', 'mean_disc_factor', 'var_short_rate']:
-            assert np.array_equal(getattr(nomx, cells)(),
-                                  getattr(space, cells)(),
-                                  equal_nan=True)
-    finally:
-        sys.path.pop(0)
-        model.close()
+    with closing(mx.read_model(tmp / name)) as model:
+        root = tmp_path_factory.mktemp('nomx_models')
+        with open_runtime(model, root, name + '_nomx') as target:
+            for cell in ['mean_short_rate', 'mean_disc_factor', 'var_short_rate']:
+                assert np.array_equal(getattr(target.HullWhite, cell)(),
+                                      getattr(model.HullWhite, cell)(),
+                                      equal_nan=True)
 
 
-def test_smithwilson(tmp_path_factory):
+def test_smithwilson(tmp_path_factory, open_runtime):
     import lifelib
-    library, name, arg = 'smithwilson', 'model', None
+    library, name = 'smithwilson', 'model'
 
     tmp = tmp_path_factory.mktemp('tmp') / library
     lifelib.create(library, tmp)
 
-    model = mx.read_model(tmp / name)
-    nomx_path = tmp_path_factory.mktemp('nomx_models')
-    model.export(nomx_path / 'smithwilson_nomx')
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        nomx = importlib.import_module('smithwilson_nomx').mx_model.SmithWilson
-        space = model.SmithWilson
-        for i in range(10, 101, 5):
-            assert math.isclose(nomx.R(i), space.R[i])
-
-    finally:
-        sys.path.pop(0)
-        model.close()
+    with closing(mx.read_model(tmp / name)) as model:
+        root = tmp_path_factory.mktemp('nomx_models')
+        with open_runtime(model, root, 'smithwilson_nomx') as target:
+            for i in range(10, 101, 5):
+                assert math.isclose(target.SmithWilson.R(i), model.SmithWilson.R[i])
