@@ -560,6 +560,47 @@ class Model(IOSpecOperation, EditableParent):
                     backup=backup, log_input=log_input,
                     compression=compression, compresslevel=compresslevel)
 
+    def execution(self, mode, *, use_slots=True):
+        """Return a context manager for an independent execution snapshot.
+
+        Use the returned model to calculate with a separate cache::
+
+            with model.execution("fast") as fast:
+                result = fast.Projection[0].result_cf()
+
+        The original model keeps its dependency graph and normal behaviour.
+        Each entry takes a new snapshot of the formulas and references.
+        The formula limitations of :func:`modelx.export_model` apply.
+        Cached Cells and parameterized Spaces require ordinary parameters
+        that can be passed by position or keyword.
+        Static top-level Spaces and those referenced by other top-level
+        trees are locked automatically, including their descendants.
+        Assign distinct ItemSpaces to independent workers and finish
+        their work before deleting items. Arbitrary Python side effects
+        and indirect access to shared state require external coordination.
+
+        With the GIL disabled, shared cached Cells returning a pandas
+        DataFrame, Series or Index directly, and direct references to
+        these objects, provide a private copy per reading thread. The
+        shared formula still runs once. A Cell forwarding one of these tables
+        preserves its identity within the reading thread. Budget for the copies and
+        the serialized snapshot. Treat inputs as read-only. This does
+        not isolate tables inside arbitrary containers or global state.
+
+        Fast reuses the original Python code for formulas whose bindings and
+        signatures can be preserved. Other formulas use export's scoped
+        translation with Fast's caches. Formula functions and result stores
+        are initialized individually when each Cell is first called. Fast captures
+        ordinary Python builtin bindings when it prepares a view.
+        Macros are available on the returned object and in its
+        ``_mx_macros`` mapping, which also includes macros whose names are
+        already model attributes. Its path is the source model's path or the
+        current working directory for an unsaved model. The snapshot is
+        independent and remains alive as long as references to it are held.
+        """
+        from modelx.export.fast import execution
+        return execution(self, mode, use_slots)
+
     def export(self, path, use_slots=True, locked_spaces=None):
         """Export the model as a Python package.
 

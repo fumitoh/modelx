@@ -16,6 +16,17 @@ Anaconda users should use the ``conda`` command instead::
 Enhancements
 ============
 
+* :meth:`~modelx.core.model.Model.execution` builds a separate in-memory
+  model with the export interface and slotted Spaces by default.
+  Use ``with model.execution("fast") as fast:`` and call Cells on ``fast``.
+  Eligible Cells bind the original Python formula code directly. Other Cells
+  use scoped formula translation with the same Python caches. The in-memory
+  runtime creates ItemSpaces directly and prepares formulas on demand.
+
+* Export and Fast reject positional-only, keyword-only and variadic
+  parameters on cached Cells and parameterized Spaces. Previously, export
+  could silently omit arguments from the calculation and cache key.
+
 * Tools can tell what a value is from the name of its class
   (:ref:`toolapi-kinds`). A tool first checks that
   ``type(v).__module__`` is a str that starts with ``"modelx."``,
