@@ -16,11 +16,7 @@ import collections
 import pathlib
 import sys
 import textwrap
-import types
 import pprint
-import inspect
-import unicodedata
-import warnings
 try:
     from functools import cached_property
 except ImportError:     # - Python 3.7
@@ -28,16 +24,16 @@ except ImportError:     # - Python 3.7
 import pickle
 
 from modelx.core import mxsys
-from modelx.core.base import Interface
 from modelx.core.parent import BaseParent
 from modelx.core.model import Model
-from modelx.core.space import BaseSpace, DynamicSpace
+from modelx.core.space import BaseSpace
 from modelx.core.cells import Cells
 from modelx.serialize.ziputil import write_str_utf8, copy_file
-from modelx.core.util import abs_to_rel_tuple
+from ._structure import (describe_reference, item_unpack, macro_definitions, normalize, public_names,
+                         relative_copy, resolve_locked_spaces, slot_names, validate_parameters)
 
 from .transformer import (
-    FormulaTransformer, lambda_to_func, is_lambda_expr, get_func_attrs,
+    FormulaTransformer, formula_sources, lambda_to_func, is_lambda_expr, get_func_attrs,
     SELF_NAME)
 
 this_dir = pathlib.Path(__file__).parent
@@ -64,93 +60,6 @@ SPACE_CLS_PREFIX = '_c_'
 LOCK_ATTR = '_mx_lock'
 
 
-def resolve_locked_spaces(model: Model, spec):
-    """Return the fullnames of the Spaces that ``spec`` asks to lock.
-
-    ``spec`` is :obj:`None` or an iterable whose items are Spaces of
-    ``model`` or their names relative to the model, dotted for a nested
-    Space (``"Parent.Child"``). Each Space named is locked together with
-    every Space below it, so the result holds the descendants as well.
-    Validation happens here, before the export writes anything.
-    """
-    if spec is None:
-        return frozenset()
-    if isinstance(spec, (str, BaseSpace)):
-        raise TypeError(
-            "locked_spaces must be an iterable of Spaces or Space names, "
-            "not %r" % (spec,))
-
-    listed = [_resolve_space(model, item) for item in spec]
-
-    result = set()
-    for space in listed:
-        que = collections.deque([space])
-        while que:
-            s = que.popleft()
-            result.add(s.fullname)
-            que.extend(s.spaces.values())
-
-    # Exactly-once holds per Space instance. A locked Space below an
-    # unlocked parameterized Space is copied into each of its ItemSpaces,
-    # and each copy computes its Cells once.
-    for space in listed:
-        parent = space.parent
-        while isinstance(parent, BaseSpace):
-            if parent.formula is not None and parent.fullname not in result:
-                warnings.warn(
-                    "locked_spaces: %r is below the parameterized Space %r, "
-                    "which is not locked. Each ItemSpace of %r has its own "
-                    "copy of %r, so its Cells are computed once per "
-                    "ItemSpace, not once per model."
-                    % (space.fullname, parent.fullname,
-                       parent.fullname, space.fullname))
-                break
-            parent = parent.parent
-
-    return frozenset(result)
-
-
-def _resolve_space(model: Model, item):
-    """Return the Space of ``model`` that ``item`` designates."""
-    if isinstance(item, str):
-        obj = model
-        for name in item.split('.'):
-            spaces = obj.spaces
-            if name not in spaces:
-                raise ValueError(
-                    "locked_spaces: %r is not a Space of Model %r"
-                    % (item, model.name))
-            obj = spaces[name]
-        return obj
-    elif isinstance(item, DynamicSpace):
-        raise ValueError(
-            "locked_spaces: %r is an ItemSpace; pass the parameterized "
-            "Space it belongs to instead. Its ItemSpaces are locked with it."
-            % (item,))
-    elif isinstance(item, BaseSpace):
-        if item.model is not model:
-            raise ValueError(
-                "locked_spaces: %r is not a Space of Model %r"
-                % (item, model.name))
-        return item
-    else:
-        raise TypeError(
-            "locked_spaces: expected a Space or a Space name, got %r"
-            % (item,))
-
-
-def normalize(name):
-    """Return ``name`` as the compiler stores it.
-
-    Python normalises every identifier in a source file to NFKC, but a
-    ``__slots__`` entry is a string and is not normalised. A Reference named
-    with a fullwidth letter, which :meth:`str.isidentifier` accepts and modelx
-    keeps verbatim, is therefore assigned under its normalised name and has to
-    be declared under that name too.
-    """
-    return unicodedata.normalize('NFKC', name)
-
-
 def get_space_formula_attrs(space: BaseSpace):
     """Return the FuncAttrs of a parameterized Space's formula.
 
@@ -158,6 +67,7 @@ def get_space_formula_attrs(space: BaseSpace):
     ``__slots__`` entries for them are both derived from the result, so that
     the two cannot disagree.
     """
+    validate_parameters(space)
     src = space.formula.source
     if is_lambda_expr(src):
         src = lambda_to_func(src, '_formula')
@@ -343,7 +253,7 @@ class ParentTranslator:
         :meth:`ref_copies` and, in :class:`SpaceTranslator`, for the
         ``__slots__`` entries of the References.
         """
-        return [k for k in parent.refs if k[0] != "_"]
+        return public_names(parent.refs)
 
     def space_names(self, parent):
         """Names of the child Spaces assigned as attributes of ``parent``.
@@ -352,7 +262,7 @@ class ParentTranslator:
         :meth:`space_dict` and, in :class:`SpaceTranslator`, for the
         ``__slots__`` entries of the child Spaces.
         """
-        return [k for k in parent.spaces if k[0] != "_"]
+        return public_names(parent.spaces)
 
     def ref_assigns(self, parent, copy=False):
         result = []
@@ -379,20 +289,10 @@ class ParentTranslator:
             base_k = 'base.' + k
             self_k = SELF_NAME + '.' + k
 
-            if isinstance(v, (Cells, BaseSpace)):
-
-                proxy = parent._get_object(k, as_proxy=True)
-                refmode = proxy.refmode
-                if refmode == 'auto' or refmode == 'relative':
-                    if_clause = 'if ' + (base_k + '.__self__' if isinstance(v, Cells) else base_k) + '._mx_is_in(base_root) else ' + base_k
-                    result.append(self_k + ' = ' + self.ref_value(parent, v) + ' ' + if_clause)
-                elif refmode == 'absolute' or (
-                        refmode is None and isinstance(proxy.parent, Model)):
-                    # refmode is None for model-level (global) references,
-                    # which are inherited unchanged across spaces.
-                    result.append(self_k + ' = ' + base_k)
-                else:
-                    raise RuntimeError('must not happen')
+            if relative_copy(parent, k, v):
+                owner = base_k + '.__self__' if isinstance(v, Cells) else base_k
+                result.append(self_k + ' = ' + self.ref_value(parent, v)
+                              + ' if ' + owner + '._mx_is_in(base_root) else ' + base_k)
             else:
                 result.append(self_k + ' = ' + base_k)
 
@@ -405,24 +305,14 @@ class ParentTranslator:
 
     def ref_value(self, parent, value):
 
-        literal_types = [bool, int, float, str, type(None)]
-        if isinstance(value, Interface):
-            if value._is_valid():
-                ids = list(abs_to_rel_tuple(value._idtuple, parent._idtuple))
-                # example of ids -> attrs:
-                # ('...', 'foo', 'bar') -> ['_self', '_parent', '_parent', 'foo', 'bar']
-                attrs = [SELF_NAME] + ['_parent'] * (len(ids[0]) - 1) + ids[1:]
-                return '.'.join(attrs)
-            else:
-                return 'None'
-        elif any(type(value) is t for t in literal_types):
-            return pprint.pformat(value)
-        elif (isinstance(value, types.ModuleType)
-              and value in sys.modules.values()):
-            # Module
-            return "_mx_sys.import_module('" + value.__name__ + "')"
-        else:   # Save Data or Pickle
-            return self.io_manager.get_code(value)
+        kind, target = describe_reference(parent, value)
+        if kind == 'path':
+            return '.'.join((SELF_NAME, *target))
+        if kind == 'literal':
+            return pprint.pformat(target)
+        if kind == 'module':
+            return "_mx_sys.import_module('" + target + "')"
+        return self.io_manager.get_code(target)
 
     def space_dict(self, parent):
         elms = []
@@ -731,33 +621,18 @@ class SpaceTranslator(ParentTranslator):
 
         return '\n'.join(defs)
 
-    def _get_class_def(self, space: BaseSpace):
-
-        # Generate source.
-        # To make sure to prefix refs with '_self.' that have builtin names,
-        # Add dummy ref assignments to function definitions.
-        # These assignments are removed by FormulaTransformer.
-        lines = []
-        for k in self.ref_names(space):
-            lines.append(k + ' = None')
-
-        for k, v in space.cells.items():
-            src = v.formula.source
-            if is_lambda_expr(src):
-                src = lambda_to_func(src, k)
-            lines.append(src)
-
-        source = '\n'.join(lines)
-
-        cells = set()   # Pass cells names for replacing subscription
-        for d in [space.cells, space.refs]:
-            for k, v in d.items():
-                if isinstance(v, Cells):
-                    cells.add(k)
-
-        cacheless = set(k for k, v in space.cells.items() if v.is_cached == False)
-
+    @staticmethod
+    def _transform(source, cells, cacheless):
         trans = FormulaTransformer(source, cells, cacheless)
+        return trans.func_attrs, trans.transformed.code
+
+    def _formula_defs(self, space):
+        source, cells, cacheless = formula_sources(space, self.ref_names(space))
+        attrs_by_name, methods = self._transform(source, cells, cacheless)
+        return attrs_by_name, methods, cacheless
+
+    def _get_class_def(self, space: BaseSpace):
+        attrs_by_name, methods, cacheless = self._formula_defs(space)
 
         locked = space.fullname in self.locked_spaces
 
@@ -769,7 +644,7 @@ class SpaceTranslator(ParentTranslator):
         # and a parameter (fumitoh/modelx#302), and the exporter leaves out
         # such a Reference.
         class_names = {'__init__', '_mx_assign_refs', '_mx_copy_refs'}
-        for name in trans.func_attrs:
+        for name in attrs_by_name:
             name = normalize(name)
             class_names.add(name)                   # the Cells method
             if name not in cacheless:
@@ -783,7 +658,7 @@ class SpaceTranslator(ParentTranslator):
 
         cache_vars = []
         cache_methods = []
-        for func in trans.func_attrs.values():
+        for func in attrs_by_name.values():
             if func.name in cacheless:
                 continue
             elif len(func.params) > 0:
@@ -834,12 +709,10 @@ class SpaceTranslator(ParentTranslator):
                 '__call__', '__getitem__', '__delitem__'])
 
             # How to pass args from __getitem__ to __call__
-            if len(attrs.params) == len(attrs.required_params) == 1:
-                getitem = self.getitem_asis
-            elif len(attrs.required_params) > 1:
-                getitem = self.getitem_unpack
-            else:
-                getitem = self.getitem_select
+            getitem = {
+                "never": self.getitem_asis, "always": self.getitem_unpack,
+                "tuple": self.getitem_select,
+            }[item_unpack(len(attrs.params), len(attrs.required_params))]
 
             itemspace_methods = (
                 self.itemspace_methods_locked if locked
@@ -877,7 +750,7 @@ class SpaceTranslator(ParentTranslator):
             ref_copies=textwrap.indent(
                 self.ref_copies(space), ' ' * 8),
             ref_assigns=textwrap.indent(self.ref_assigns(space), ' ' * 8),
-            methods=textwrap.indent(trans.transformed.code, ' ' * 4),
+            methods=textwrap.indent(methods, ' ' * 4),
             cache_methods=textwrap.indent(''.join(cache_methods), ' ' * 4),
             itemspace_methods=textwrap.indent(itemspace_methods, ' ' * 4),
             getitem=textwrap.indent(getitem, ' ' * 4),
@@ -927,21 +800,7 @@ class SpaceTranslator(ParentTranslator):
         if not self.use_slots:
             return ''
 
-        slots = []
-        for name in names:
-            name = normalize(name)
-            if name in class_names:
-                raise ValueError(
-                    "%s cannot be exported with use_slots=True: the name %r "
-                    "is assigned as an attribute of the Space, but the "
-                    "exported class also defines it, as a Cells of the same "
-                    "name. __slots__ cannot declare a name that the class "
-                    "already binds. Rename one of the two, or pass "
-                    "use_slots=False to export without __slots__."
-                    % (space.fullname, name))
-            if name not in slots:
-                slots.append(name)
-
+        slots = slot_names(space, names, class_names)
         return self.slots_template.format(
             names=textwrap.fill(
                 ' '.join("'" + n + "'," for n in slots),
@@ -1011,24 +870,5 @@ class MacroTranslator:
     
     @cached_property
     def macro_defs(self):
-        """Generate function definitions for all macros"""
-        result = []
-        for name, macro in self.model.macros.items():
-            # Get the source code of the macro's formula
-            formula = macro.formula
-            if formula and formula.source:
-                result.append(formula.source)
-            else:
-                # If no source, create a stub with original signature
-                try:
-                    sig = inspect.signature(formula.func if formula else lambda: None)
-                    result.append(f"def {name}{sig}:\n    pass")
-                except (ValueError, TypeError):
-                    # Fallback if signature inspection fails
-                    # Note: This creates a parameter-less stub, which may not match
-                    # the original function signature. This is a known limitation
-                    # when source code is unavailable (e.g., in REPL contexts).
-                    result.append(f"def {name}():\n    pass")
-        
-        return "\n\n".join(result)
+        return macro_definitions(self.model)
 
