@@ -43,7 +43,6 @@ import pickle
 import random
 import re
 import threading
-import types
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -910,21 +909,12 @@ CAPS = [1, 3, 50]       # 50 is more than the number of keys asked for
 def held_by_thread(space):
     """The keys the calling thread holds for ``space``, oldest created first.
 
-    Read from the links between the ItemSpaces, and checked against the
-    dictionary of the thread.
+    The dict of the thread has them in the order they were put in, which
+    is the order of creation.
     """
     mx_sys = importlib.import_module(type(space).__module__.rsplit(
         '.', 1)[0].split('._m_')[0] + '._mx_sys')
-    items = mx_sys.thread_items(space._mx_tls)
-    keys, item, older = [], items.first, None
-    while item is not None:
-        assert item._mx_older is older
-        assert items.held[item._mx_key] is item
-        keys.append(item._mx_key)
-        older, item = item, item._mx_newer
-    assert items.last is older
-    assert len(keys) == len(items.held)
-    return keys
+    return list(mx_sys.thread_items(space._mx_tls).held)
 
 
 class Specification:
@@ -960,8 +950,7 @@ def test_capped_classes_have_the_cap_members(switched, request):
     variant = request.node.callspec.params['switched']
     locked = 'locked' in variant
     expected = CAPPED | (set() if locked else {'_c_L'})
-    fields = ['_mx_gen', '_mx_cap', '_mx_tls', '_mx_key', '_mx_older',
-              '_mx_newer']
+    fields = ['_mx_gen', '_mx_cap', '_mx_tls']
     members = ['_mx_new_item', '_mx_item_cap', '_mx_set_item_cap']
 
     for name, node in space_classes(switched).items():
@@ -974,6 +963,10 @@ def test_capped_classes_have_the_cap_members(switched, request):
             assert (('_self.%s = ' % field) in init) is capped, (name, field)
             if slots(node) is not None:
                 assert (field in slots(node)) is capped, (name, field)
+        # no field keeps the order of creation: the dict of the thread does
+        attributes = {n.attr for n in ast.walk(node)
+                      if isinstance(n, ast.Attribute)}
+        assert not attributes & {'_mx_key', '_mx_older', '_mx_newer'}, name
 
     # a class without the cap code answers by the base class
     base = switched._mx_sys.BaseSpace
@@ -996,7 +989,6 @@ def test_without_a_cap_the_space_is_as_today(switched):
     assert [space[i] for i in range(20)] == items
     assert [item.val() for item in items] == [10 * i for i in range(20)]
     assert list(space._mx_itemspaces) == list(range(20))
-    assert all(item._mx_key is None for item in items)
 
     # del is today's, and a deleted ItemSpace is created again
     del space[3]
@@ -1136,7 +1128,7 @@ def test_cap_holds_the_most_recently_created(switched, cap):
 
         # the value is that of the key, and a new or reused ItemSpace
         # calculates it, where one that is held has it
-        assert (item.i, item._mx_key) == (key, key)
+        assert item.i == key
         assert [item.val(), item.at(2)] == [10 * key, key + 2]
         calculated = [] if kind == 'held' else [('val', key), ('at', key, 2)]
         assert model.log == calculated, (key, kind)
@@ -1165,6 +1157,36 @@ def test_the_oldest_created_goes_not_the_least_used(switched):
     assert held_by_thread(space) == [4, 5, 6]
 
 
+@pytest.mark.parametrize('cap', [1, 7, 64])
+@pytest.mark.parametrize('switched', ['on', 'on_noslots'], indirect=True)
+def test_a_long_run_discards_in_the_order_of_creation(switched, cap):
+    """4,000 new keys, each of which discards the oldest once the cap is met.
+
+    The order is that of the dict of the thread, which rebuilds its table
+    many times in such a run. A key that is held is asked for again now
+    and then, which must not move it.
+    """
+    space = switched.mx_model.P
+    space._mx_set_item_cap(cap)
+    objects = []
+    for key in range(4000):
+        item = space[key]
+        if key < cap:
+            objects.append(item)
+        else:
+            # the object of the key that is cap places back, round and round
+            assert item is objects[key % cap], key
+        assert item.i == key
+        if key % 7 == 0:
+            oldest = max(key - cap + 1, 0)
+            assert space[oldest].i == oldest            # held: not moved
+        if key % 97 == 0 or key >= 3990:
+            assert held_by_thread(space) == list(
+                range(max(key - cap + 1, 0), key + 1))
+            assert item.val() == 10 * key
+    assert len(set(map(id, objects))) == cap
+
+
 @pytest.mark.parametrize('cap', [1, 2, 3, 5, 8])
 @pytest.mark.parametrize('switched', ['on', 'on_noslots'], indirect=True)
 def test_random_requests_follow_the_specification(switched, cap):
@@ -1189,7 +1211,6 @@ def test_random_requests_follow_the_specification(switched, cap):
                 assert item is expected
             spec.record(key, item)
             assert item.val() == value(item, key)
-            assert item._mx_key == key
         assert held_by_thread(space) == spec.order
         assert len(objects) == min(cap, len(keys))
 
@@ -1208,7 +1229,7 @@ def test_reuse_clears_rebinds_and_keeps_the_references(switched):
 
     second = space[2]
     assert second is first
-    assert (second.i, second._mx_key, second._mx_gen) == (2, 2, 1)
+    assert (second.i, second._mx_gen) == (2, 1)
     assert model.log == []                  # reuse calculates nothing
     # no value of the first key is left
     assert [second.val(), second.at(3), second.both(2), second.raw(4)] == [
@@ -1225,7 +1246,8 @@ def test_reuse_clears_rebinds_and_keeps_the_references(switched):
     item = pairs[3, 4]
     assert (item.a, item.b, item.val()) == (3, 4, 12)
     assert pairs[5] is item
-    assert (item.a, item.b, item._mx_key, item.val()) == (5, 2, (5, 2), 10)
+    assert (item.a, item.b, item.val()) == (5, 2, 10)
+    assert held_by_thread(pairs) == [(5, 2)]
 
     # a Space in a Space without parameters
     inner = model.Box.Item
@@ -1445,49 +1467,15 @@ def test_a_locked_space_takes_no_cap(switched):
 
 # -- the record of a thread, on its own
 
-def test_thread_items_keeps_the_order_of_creation(cap_sample, tmp_path):
-    """Linked through the objects, with removal from any place."""
-    mx_sys = import_export(cap_sample, tmp_path, 'ItemCap_record')._mx_sys
-
-    def keys(items):
-        result, item, older = [], items.first, None
-        while item is not None:
-            assert item._mx_older is older
-            result.append(item.key)
-            older, item = item, item._mx_newer
-        assert items.last is older
-        return result
-
-    def new(key):
-        return types.SimpleNamespace(key=key, _mx_older=None, _mx_newer=None)
-
-    items = mx_sys.ThreadItems()
-    assert (items.held, items.first, items.last) == ({}, None, None)
-    a, b, c, d = (new(key) for key in 'abcd')
-    for obj in (a, b, c, d):
-        items.link_last(obj)
-    assert keys(items) == ['a', 'b', 'c', 'd']
-
-    items.unlink(b)                         # from the middle
-    assert keys(items) == ['a', 'c', 'd']
-    assert (b._mx_older, b._mx_newer) == (None, None)
-    items.unlink(a)                         # the oldest
-    assert keys(items) == ['c', 'd']
-    items.unlink(d)                         # the newest
-    assert keys(items) == ['c']
-    items.link_last(a)
-    assert keys(items) == ['c', 'a']
-    items.unlink(c)
-    items.unlink(a)                         # the only one
-    assert keys(items) == [] and items.first is None and items.last is None
-
-
 def test_thread_items_are_one_for_each_thread(cap_sample, tmp_path):
     mx_sys = import_export(cap_sample, tmp_path, 'ItemCap_store')._mx_sys
     store = threading.local()
     mine = mx_sys.thread_items(store)
     assert isinstance(mine, mx_sys.ThreadItems)
     assert mx_sys.thread_items(store) is mine
+    # a plain dict, whose order is the order of creation: no links
+    assert type(mine.held) is dict and mine.held == {}
+    assert not hasattr(mine, 'first') and not hasattr(mine, 'last')
 
     theirs = []
     thread = threading.Thread(
