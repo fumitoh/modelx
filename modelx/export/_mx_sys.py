@@ -1,6 +1,7 @@
 import sys
 import collections
 import pickle
+import threading
 from importlib import import_module
 import pathlib
 from typing import Dict
@@ -22,6 +23,37 @@ class ItemDiscardedError(LookupError):
 
 class ItemInUseError(RuntimeError):
     """An ItemSpace that is being calculated would have to be discarded"""
+
+
+# What the cap code keeps for each thread. Only a model that was exported
+# with the cap code uses it, and only for a Space that has a cap.
+
+class ThreadItems:
+    """The ItemSpaces that one thread holds for one Space with a cap
+
+    ``held`` maps the key of each to the ItemSpace. A dict keeps its keys
+    in the order they were put in, and a key is put in when its ItemSpace
+    is created or reused and never again while it is held. So the keys
+    are in the order of creation, and the first is the oldest.
+    """
+
+    __slots__ = ('held',)
+
+    def __init__(self):
+        self.held = {}
+
+
+def thread_items(store):
+    """The ThreadItems of the calling thread in ``store``
+
+    ``store`` is the ``threading.local`` of a Space with a cap. Each
+    thread gets its own ThreadItems, made at its first use of the Space.
+    """
+    try:
+        return store.items
+    except AttributeError:
+        items = store.items = ThreadItems()
+        return items
 
 
 class BaseMxObject:
