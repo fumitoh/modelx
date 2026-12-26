@@ -1,13 +1,13 @@
 import sys
 import os
 import pathlib
+from contextlib import closing
 from inspect import getsource
 from textwrap import dedent
 
 import pandas as pd
 import modelx as mx
 import pytest
-from modelx.export.exporter import Exporter
 
 
 sample_dir = pathlib.Path(__file__).parent / 'samples'
@@ -50,85 +50,43 @@ def test_api(empty_model, tmp_path, api):
         sys.path.pop(0)
 
 
-def test_nested_space_ref(tmp_path):
-    nomx_path = tmp_path / 'model'
-    m = mx.read_model(sample_dir / 'NestedSpace')
-    Exporter(m, nomx_path / 'NestedSpace').export()
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        from NestedSpace import mx_model
-        assert mx_model.Pibling.sibling.Child.GrandChild.foo() == 'Hello!'
-        assert mx_model.Parent.Child.GrandChild.grandpibling.bar() == 'Hello! World.'
-    finally:
-        sys.path.pop(0)
+def test_nested_space_ref(tmp_path, open_runtime):
+    with closing(mx.read_model(sample_dir / 'NestedSpace')) as m:
+        with open_runtime(m, tmp_path, 'NestedSpace') as target:
+            assert target.Pibling.sibling.Child.GrandChild.foo() == 'Hello!'
+            assert target.Parent.Child.GrandChild.grandpibling.bar() == 'Hello! World.'
 
 
-def test_pandasio(tmp_path):
-    nomx_path = tmp_path / 'model'
-    m = mx.read_model(sample_dir / 'PandasData')
-    Exporter(m, nomx_path / 'PandasData').export()
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        from PandasData import mx_model
-        pd.testing.assert_frame_equal(mx_model.Foo.df, m.Foo.df)
-    finally:
-        sys.path.pop(0)
-        m.close()
+def test_pandasio(tmp_path, open_runtime):
+    with closing(mx.read_model(sample_dir / 'PandasData')) as m:
+        with open_runtime(m, tmp_path, 'PandasData') as target:
+            pd.testing.assert_frame_equal(target.Foo.df, m.Foo.df)
 
 
-def test_pickle(tmp_path):
-
-    m = mx.new_model('PickleSample')
-    s = m.new_space('Space1')
-
-    s.df = pd.DataFrame({
-        'Name': ['John', 'Anna', 'Peter', 'Linda'],
-        'Age': [28, 22, 35, 58],
-        'City': ['New York', 'Los Angeles', 'Berlin', 'London']
-    })
-
-    nomx_path = tmp_path / 'model'
-    Exporter(m, nomx_path / 'PickleSample').export()
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        from PickleSample import mx_model
-        pd.testing.assert_frame_equal(mx_model.Space1.df, m.Space1.df)
-    finally:
-        sys.path.pop(0)
-        m.close()
+def test_pickle(tmp_path, open_runtime):
+    with closing(mx.new_model('PickleSample')) as m:
+        s = m.new_space('Space1')
+        s.df = pd.DataFrame({
+            'Name': ['John', 'Anna', 'Peter', 'Linda'],
+            'Age': [28, 22, 35, 58],
+            'City': ['New York', 'Oslo', 'Berlin', 'London']
+        })
+        with open_runtime(m, tmp_path, 'PickleSample') as target:
+            pd.testing.assert_frame_equal(target.Space1.df, s.df)
 
 
-def test_subscript(tmp_path):
-    nomx_path = tmp_path / 'model'
-    m = mx.read_model(sample_dir / 'SampleSubscript')
-    Exporter(m, nomx_path / 'SampleSubscript').export()
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        from SampleSubscript import mx_model
-        assert mx_model.Space1.foo(1, 2, 3) == 10
-    finally:
-        sys.path.pop(0)
-        m.close()
+def test_subscript(tmp_path, open_runtime):
+    with closing(mx.read_model(sample_dir / 'SampleSubscript')) as m:
+        with open_runtime(m, tmp_path, 'SampleSubscript') as target:
+            assert target.Space1.foo(1, 2, 3) == 10
 
 
 @pytest.fixture(scope="module")
-def mortgage_model(tmp_path_factory):
-    nomx_path = tmp_path_factory.mktemp('model')
-    m = mx.read_model(sample_dir / "FixedMortgage")
-    Exporter(m, nomx_path / 'FixedMortgage').export()
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        from FixedMortgage import mx_model
-        yield m, mx_model
-    finally:
-        sys.path.pop(0)
-        m._impl._check_sanity()
-        m.close()
+def mortgage_model(tmp_path_factory, open_runtime):
+    with closing(mx.read_model(sample_dir / 'FixedMortgage')) as model:
+        with open_runtime(model, tmp_path_factory.mktemp('model'), 'FixedMortgage') as target:
+            yield model, target
+        model._impl._check_sanity()
 
 
 def test_literal_ref(mortgage_model):
@@ -141,7 +99,7 @@ def test_literal_ref(mortgage_model):
 
 def test_module_ref(mortgage_model):
     source, target = mortgage_model
-    assert source.Summary.itertools is sys.modules['itertools']
+    assert source.Summary.itertools is target.Summary.itertools is sys.modules['itertools']
 
 
 def test_itemspace(mortgage_model):
@@ -150,16 +108,10 @@ def test_itemspace(mortgage_model):
 
 
 @pytest.fixture(scope="session")
-def sample_params(tmp_path_factory):
-    nomx_path = tmp_path_factory.mktemp('model')
-    m = mx.read_model(sample_dir / "Params")
-    m.export(nomx_path / 'Params_nomx')
-
-    sys.path.insert(0, str(nomx_path))
-    from Params_nomx import mx_model
-    yield m, mx_model
-    sys.path.pop(0)
-    m.close()
+def sample_params(tmp_path_factory, open_runtime):
+    with closing(mx.read_model(sample_dir / 'Params')) as model:
+        with open_runtime(model, tmp_path_factory.mktemp('model'), 'Params_nomx') as target:
+            yield model, target
 
 
 def test_itemspace_params(sample_params):
@@ -199,79 +151,47 @@ def test_itemspace_delitem(sample_params):
     assert len(nomx.MultParamWithDefault._mx_itemspaces) == 1
 
 
-def test_itemspace_nested_params(tmp_path_factory):
-    nomx_path = tmp_path_factory.mktemp('model')
-    m = mx.read_model(sample_dir / "NestedParams")
-    m.export(nomx_path / 'NestedParams_nomx')
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        from NestedParams_nomx import mx_model
-        assert mx_model.Parent[1].x == 1
-        assert mx_model.Parent[1].Child.x == 1
-        assert mx_model.Parent[1].Child[2].x == 1
-        assert mx_model.Parent[1].Child[2].y == 2
-        assert mx_model.Parent[2].Child[3].x == 2
-        assert mx_model.Parent[2].Child[3].y == 3
-        assert mx_model.Parent[2].Child[3].SubChild.baz == 1
-
-    finally:
-        sys.path.pop(0)
-        m.close()
+@pytest.mark.parametrize("use_slots", [True, False])
+def test_itemspace_nested_params(tmp_path, open_runtime, use_slots):
+    with closing(mx.read_model(sample_dir / 'NestedParams')) as m:
+        with open_runtime(m, tmp_path, 'NestedParams_nomx', use_slots=use_slots) as target:
+            assert target.Parent[1].x == 1
+            assert target.Parent[1].Child.x == 1
+            assert target.Parent[1].Child[2].x == 1
+            assert target.Parent[1].Child[2].y == 2
+            assert target.Parent[2].Child[3].x == 2
+            assert target.Parent[2].Child[3].y == 3
+            assert target.Parent[2].Child[3].SubChild.baz == 1
 
 
-def test_relative_refs(tmp_path_factory):
-    nomx_path = tmp_path_factory.mktemp('model')
-    m = mx.read_model(sample_dir / "RelativeRefs")
-    m.export(nomx_path / 'RelativeRefs_nomx')
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        from RelativeRefs_nomx import mx_model
-        assert mx_model.Parent[1].Child2.c1 is mx_model.Parent[1].Child1
-        assert mx_model.Parent[2].Child2.foo() == 2
-        assert mx_model.Parent[3].Child2.c1abs is mx_model.Parent.Child1
-
-    finally:
-        sys.path.pop(0)
-        m.close()
+def test_relative_refs(tmp_path, open_runtime):
+    with closing(mx.read_model(sample_dir / 'RelativeRefs')) as m:
+        with open_runtime(m, tmp_path, 'RelativeRefs_nomx') as target:
+            assert target.Parent[1].Child2.c1 is target.Parent[1].Child1
+            assert target.Parent[2].Child2.foo() == 2
+            assert target.Parent[3].Child2.c1abs is target.Parent.Child1
 
 
-def test_relative_refs2(tmp_path_factory):
-    nomx_path = tmp_path_factory.mktemp('model')
-    m = mx.read_model(sample_dir / "RelativeRefs2")
-    m.export(nomx_path / 'RelativeRefs2_nomx')
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        from RelativeRefs2_nomx import mx_model
-        assert mx_model.Parent.Child.foo_ref() == 0
-        assert mx_model.Parent[1].Child.foo_ref() == 1
-        assert mx_model.Parent.Child[2].foo_ref() == 0
-        assert mx_model.Parent[1].Child[2].foo_ref() == 1
-        assert mx_model.Parent[1].Child[2].foo_ref.__self__ is mx_model.Parent[1].foo.__self__
-
-    finally:
-        sys.path.pop(0)
-        m.close()
+def test_relative_refs2(tmp_path, open_runtime):
+    with closing(mx.read_model(sample_dir / 'RelativeRefs2')) as m:
+        with open_runtime(m, tmp_path, 'RelativeRefs2_nomx') as target:
+            assert target.Parent.Child.foo_ref() == 0
+            assert target.Parent[1].Child.foo_ref() == 1
+            assert target.Parent.Child[2].foo_ref() == 0
+            for x in (1, 2):
+                item = target.Parent[x]
+                assert item.Child[2].foo_ref() == x
+                assert item.Child[2].foo_ref.__self__ is item.foo.__self__
 
 
-def test_model_path(tmp_path_factory):
-    nomx_path = tmp_path_factory.mktemp('model')
-    m = mx.read_model(sample_dir / "ModelPath")
-    m.export(nomx_path / 'ModelPath_nomx')
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        from ModelPath_nomx import mx_model
-        assert mx_model.Space1.foo() == nomx_path / 'ModelPath_nomx'
-
-    finally:
-        sys.path.pop(0)
-        m.close()
+def test_model_path(tmp_path, open_runtime, runtime_backend):
+    with closing(mx.read_model(sample_dir / 'ModelPath')) as m:
+        with open_runtime(m, tmp_path, 'ModelPath_nomx') as target:
+            path = m.path if runtime_backend == 'fast' else tmp_path / 'ModelPath_nomx'
+            assert target.Space1.foo() == target.path == path
 
 
-def test_parent(tmp_path_factory):
+def test_parent(tmp_path, open_runtime):
     """Test if _parent is available both in the mx and nomx model
 
     Code modified from: https://github.com/fumitoh/modelx/discussions/129
@@ -302,30 +222,20 @@ def test_parent(tmp_path_factory):
         else:
             return _space._parent[1].BEL_LAPSE()
 
-    assert RA.BEL_LAPSE() == 0
-    assert RA[0].BEL_LAPSE() == 0
-
-    for i in range(1, 5):
-        RA[i].BEL_LAPSE() == 120
-
-    nomx_path = tmp_path_factory.mktemp('model')
-    m.export(nomx_path / 'Parent_nomx')
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        from Parent_nomx import mx_model as nomx
-
-        assert nomx.RA.BEL_LAPSE() == 0
-        assert nomx.RA[0].BEL_LAPSE() == 0
+    with closing(m):
+        assert RA.BEL_LAPSE() == 0
+        assert RA[0].BEL_LAPSE() == 0
         for i in range(1, 5):
-            nomx.RA[i].BEL_LAPSE() == 120
+            assert RA[i].BEL_LAPSE() == 120
 
-    finally:
-        sys.path.pop(0)
-        m.close()
+        with open_runtime(m, tmp_path, 'Parent_nomx') as nomx:
+            assert nomx.RA.BEL_LAPSE() == 0
+            assert nomx.RA[0].BEL_LAPSE() == 0
+            for i in range(1, 5):
+                assert nomx.RA[i].BEL_LAPSE() == 120
 
 
-def test_space_properties(tmp_path_factory):
+def test_space_properties(tmp_path, open_runtime, runtime_backend):
     """ Test _space._parent, _space._name, _cells
 
         m----Space1[i, j]------Space2
@@ -350,52 +260,31 @@ def test_space_properties(tmp_path_factory):
     def get_name():
         return _space._name
 
-    nomx_path = tmp_path_factory.mktemp('model')
-    m.export(nomx_path / 'TestSpaceProperties_nomx')
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        from TestSpaceProperties_nomx import mx_model as nomx
-        from TestSpaceProperties_nomx._mx_classes import _v_space_params_Space1
-
+    with closing(m), open_runtime(m, tmp_path, 'TestSpaceProperties_nomx') as nomx:
         assert nomx.Space1.get_parent() is nomx
         assert nomx.Space1.Space2.get_parent() is nomx.Space1
         assert nomx.Space1.get_name() == "Space1"
-        assert _v_space_params_Space1 == ['i', 'j']
+        if runtime_backend == 'export':
+            from TestSpaceProperties_nomx._mx_classes import _v_space_params_Space1
+            assert _v_space_params_Space1 == ['i', 'j']
 
         for name in ['get_parent', 'get_name']:
-            assert name == nomx.Space1._cells[name].__name__   # method
-
-    finally:
-        sys.path.pop(0)
+            assert name == nomx.Space1._cells[name].__name__
 
 
-def test_model_level_ref(tmp_path):
-    """Model-level (global) references have refmode=None.
-
-    Regression test: Exporter.ref_copies must accept refmode=None for refs
-    owned by the Model when the space inherits them as global refs.
-    """
-    nomx_path = tmp_path / 'model'
-    m = mx.read_model(sample_dir / 'ConstExample')
-    try:
-        m.export(nomx_path / 'ConstExample_nomx')
-
-        sys.path.insert(0, str(nomx_path))
-        from ConstExample_nomx import mx_model as nomx
-
-        assert nomx.Foo.foo('TERM') == 1
-        assert nomx.Foo.foo('WL') == 2
-        assert nomx.Foo.foo('ENDW') == 3
-        assert nomx.ProductID is nomx.Consts.ProductID
-        assert nomx.Foo.ProductID is nomx.Consts.ProductID
-    finally:
-        sys.path.pop(0)
-        m.close()
+def test_model_level_ref(tmp_path, open_runtime):
+    """Global References retain their values and alias identity in Spaces."""
+    with closing(mx.read_model(sample_dir / 'ConstExample')) as m:
+        with open_runtime(m, tmp_path, 'ConstExample_nomx') as nomx:
+            assert nomx.Foo.foo('TERM') == 1
+            assert nomx.Foo.foo('WL') == 2
+            assert nomx.Foo.foo('ENDW') == 3
+            assert nomx.ProductID is nomx.Consts.ProductID
+            assert nomx.Foo.ProductID is nomx.Consts.ProductID
 
 
 @pytest.fixture(scope="module")
-def comprehension_scopes(tmp_path_factory):
+def comprehension_scopes(tmp_path_factory, open_runtime):
     """A Space whose formulas mix comprehensions with the scopes around them.
 
     Since PEP 709 (Python 3.12), list, dict and set comprehensions are inlined into
@@ -487,20 +376,12 @@ def comprehension_scopes(tmp_path_factory):
         h = lambda t: b(t)
         return d(1), h(1), [d for d in ys]
 
-    nomx_path = tmp_path_factory.mktemp('model')
-    m.export(nomx_path / 'CompScope_nomx')
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        from CompScope_nomx import mx_model as nomx
+    with closing(m), open_runtime(m, tmp_path_factory.mktemp('model'), 'CompScope_nomx') as nomx:
         yield m, nomx
-    finally:
-        sys.path.pop(0)
-        m.close()
 
 
 @pytest.fixture(scope="module")
-def comprehension_in_default(tmp_path_factory):
+def comprehension_in_default(tmp_path_factory, open_runtime):
     """A Space with a comprehension in the default value of a formula parameter
 
     Kept out of ``comprehension_scopes`` because such a formula cannot be exported
@@ -520,16 +401,8 @@ def comprehension_in_default(tmp_path_factory):
     def comp_in_default(t, u=sum([i for i in range(3)])):
         return t + u
 
-    nomx_path = tmp_path_factory.mktemp('model')
-    m.export(nomx_path / 'CompDefault_nomx')
-
-    try:
-        sys.path.insert(0, str(nomx_path))
-        from CompDefault_nomx import mx_model as nomx
+    with closing(m), open_runtime(m, tmp_path_factory.mktemp('model'), 'CompDefault_nomx') as nomx:
         yield m, nomx
-    finally:
-        sys.path.pop(0)
-        m.close()
 
 
 def _formula_source(nomx, name):
@@ -537,46 +410,46 @@ def _formula_source(nomx, name):
     return dedent(getsource(getattr(nomx.Space1, '_f_' + name)))
 
 
-def test_comprehension_after_genexp(comprehension_scopes):
+def test_comprehension_after_genexp(comprehension_scopes, runtime_backend):
     """A generator expression owns a symtable; the comprehension after it does not"""
     m, nomx = comprehension_scopes
 
-    assert _formula_source(nomx, 'after_genexp') == dedent("""\
-    def _f_after_genexp(_self):
-        ys = [1, 2]
-        return [sum(_self.b(t) for t in range(y)) for y in ys], [_self.c(y) for y in ys]
-    """)
+    if runtime_backend == "export":
+        assert _formula_source(nomx, 'after_genexp') == dedent("""\
+        def _f_after_genexp(_self):
+            ys = [1, 2]
+            return [sum(_self.b(t) for t in range(y)) for y in ys], [_self.c(y) for y in ys]
+        """)
     assert nomx.Space1.after_genexp() == m.Space1.after_genexp()
 
-
-def test_comprehension_after_lambda(comprehension_scopes):
+def test_comprehension_after_lambda(comprehension_scopes, runtime_backend):
     """A lambda owns a symtable; the comprehension after it does not"""
     m, nomx = comprehension_scopes
 
-    assert _formula_source(nomx, 'after_lambda') == dedent("""\
-    def _f_after_lambda(_self):
-        ys = [1, 2]
-        f = lambda t: _self.b(t)
-        return f(1), [_self.c(y) for y in ys]
-    """)
+    if runtime_backend == "export":
+        assert _formula_source(nomx, 'after_lambda') == dedent("""\
+        def _f_after_lambda(_self):
+            ys = [1, 2]
+            f = lambda t: _self.b(t)
+            return f(1), [_self.c(y) for y in ys]
+        """)
     assert nomx.Space1.after_lambda() == m.Space1.after_lambda()
 
-
-def test_comprehension_after_nested_def(comprehension_scopes):
+def test_comprehension_after_nested_def(comprehension_scopes, runtime_backend):
     """A nested def owns a symtable; the comprehension after it does not"""
     m, nomx = comprehension_scopes
 
-    assert _formula_source(nomx, 'after_nested_def') == dedent("""\
-    def _f_after_nested_def(_self):
-        ys = [1, 2]
-        def g(t):
-            return _self.b(t)
-        return g(1), [_self.c(y) for y in ys]
-    """)
+    if runtime_backend == "export":
+        assert _formula_source(nomx, 'after_nested_def') == dedent("""\
+        def _f_after_nested_def(_self):
+            ys = [1, 2]
+            def g(t):
+                return _self.b(t)
+            return g(1), [_self.c(y) for y in ys]
+        """)
     assert nomx.Space1.after_nested_def() == m.Space1.after_nested_def()
 
-
-def test_comprehension_loop_var_not_qualified(comprehension_scopes):
+def test_comprehension_loop_var_not_qualified(comprehension_scopes, runtime_backend):
     """A loop variable shadowing a Cells name must not be prefixed with ``_self.``
 
     ``for _self.a in ys`` is valid Python, so this mode of the defect produces code
@@ -584,44 +457,45 @@ def test_comprehension_loop_var_not_qualified(comprehension_scopes):
     """
     m, nomx = comprehension_scopes
 
-    source = _formula_source(nomx, 'shadowing_loop_var')
-    assert 'for _self.' not in source
-    assert source == dedent("""\
-    def _f_shadowing_loop_var(_self):
-        ys = [1, 2]
-        f = lambda t: _self.a(t)
-        return f(1), [a for a in ys]
-    """)
+    if runtime_backend == "export":
+        source = _formula_source(nomx, 'shadowing_loop_var')
+        assert 'for _self.' not in source
+        assert source == dedent("""\
+        def _f_shadowing_loop_var(_self):
+            ys = [1, 2]
+            f = lambda t: _self.a(t)
+            return f(1), [a for a in ys]
+        """)
 
     assert nomx.Space1.a(3) == 3
     assert nomx.Space1.shadowing_loop_var() == m.Space1.shadowing_loop_var()
     assert nomx.Space1.a(3) == 3    # 'a' would be an int here if it had been rebound
 
-
-def test_nested_comprehension_after_genexp(comprehension_scopes):
+def test_nested_comprehension_after_genexp(comprehension_scopes, runtime_backend):
     """The lexical walk crosses more than one comprehension without a symtable"""
     m, nomx = comprehension_scopes
 
-    assert _formula_source(nomx, 'nested_comp_after_genexp') == dedent("""\
-    def _f_nested_comp_after_genexp(_self):
-        ys = [1, 2]
-        return [sum(_self.b(t) for t in range(y)) for y in ys], [[_self.c(v) for v in [y]] for y in ys]
-    """)
+    if runtime_backend == "export":
+        assert _formula_source(nomx, 'nested_comp_after_genexp') == dedent("""\
+        def _f_nested_comp_after_genexp(_self):
+            ys = [1, 2]
+            return [sum(_self.b(t) for t in range(y)) for y in ys], [[_self.c(v) for v in [y]] for y in ys]
+        """)
     assert (nomx.Space1.nested_comp_after_genexp()
             == m.Space1.nested_comp_after_genexp())
 
-
-def test_loop_var_read_in_nested_comprehension(comprehension_scopes):
+def test_loop_var_read_in_nested_comprehension(comprehension_scopes, runtime_backend):
     """A name bound by an outer comprehension stays bare where an inner one reads it"""
     m, nomx = comprehension_scopes
 
-    source = _formula_source(nomx, 'outer_binds_inner_reads')
-    assert 'for _self.' not in source
-    assert source == dedent("""\
-    def _f_outer_binds_inner_reads(_self):
-        ys = [1, 2]
-        return _self.c(1), [[c for v in [0]] for c in ys]
-    """)
+    if runtime_backend == "export":
+        source = _formula_source(nomx, 'outer_binds_inner_reads')
+        assert 'for _self.' not in source
+        assert source == dedent("""\
+        def _f_outer_binds_inner_reads(_self):
+            ys = [1, 2]
+            return _self.c(1), [[c for v in [0]] for c in ys]
+        """)
 
     assert nomx.Space1.c(3) == 30
     assert (nomx.Space1.outer_binds_inner_reads()
@@ -631,7 +505,8 @@ def test_loop_var_read_in_nested_comprehension(comprehension_scopes):
 
 @pytest.mark.parametrize("name", ['loop_var_also_read',
                                   'loop_var_also_read_after_lambda'])
-def test_comprehension_loop_var_also_read(comprehension_scopes, name):
+
+def test_comprehension_loop_var_also_read(comprehension_scopes, name, runtime_backend):
     """A loop variable is not qualified even where the Cells is also read by name
 
     PEP 709 isolates the target of an inlined comprehension, so where the same name
@@ -641,9 +516,10 @@ def test_comprehension_loop_var_also_read(comprehension_scopes, name):
     """
     m, nomx = comprehension_scopes
 
-    source = _formula_source(nomx, name)
-    assert 'for _self.' not in source
-    assert '_self.d(1)' in source
+    if runtime_backend == "export":
+        source = _formula_source(nomx, name)
+        assert 'for _self.' not in source
+        assert '_self.d(1)' in source
 
     assert nomx.Space1.d(3) == 300
     assert getattr(nomx.Space1, name)() == getattr(m.Space1, name)()
@@ -653,7 +529,8 @@ def test_comprehension_loop_var_also_read(comprehension_scopes, name):
 @pytest.mark.skipif(sys.version_info < (3, 12),
                     reason="a comprehension in a default value cannot be exported "
                            "before 3.12; see the comprehension_in_default fixture")
-def test_comprehension_in_default_value(comprehension_in_default):
+
+def test_comprehension_in_default_value(comprehension_in_default, runtime_backend):
     """A comprehension in a default value is evaluated where ``_self`` does not exist
 
     The default values of the generated method are evaluated while the body of the
@@ -662,32 +539,33 @@ def test_comprehension_in_default_value(comprehension_in_default):
     """
     m, nomx = comprehension_in_default
 
-    assert _formula_source(nomx, 'comp_in_default') == dedent("""\
-    def _f_comp_in_default(_self, t, u=sum([i for i in range(3)])):
-        return t + u
-    """)
+    if runtime_backend == "export":
+        assert _formula_source(nomx, 'comp_in_default') == dedent("""\
+        def _f_comp_in_default(_self, t, u=sum([i for i in range(3)])):
+            return t + u
+        """)
     assert nomx.Space1.comp_in_default(1) == m.Space1.comp_in_default(1) == 4
 
-
-def test_comprehension_before_genexp(comprehension_scopes):
+def test_comprehension_before_genexp(comprehension_scopes, runtime_backend):
     """A comprehension preceding any generator expression stays correct"""
     m, nomx = comprehension_scopes
 
-    assert _formula_source(nomx, 'before_genexp') == dedent("""\
-    def _f_before_genexp(_self):
-        ys = [1, 2]
-        return [_self.c(y) for y in ys], [sum(_self.b(t) for t in range(y)) for y in ys]
-    """)
+    if runtime_backend == "export":
+        assert _formula_source(nomx, 'before_genexp') == dedent("""\
+        def _f_before_genexp(_self):
+            ys = [1, 2]
+            return [_self.c(y) for y in ys], [sum(_self.b(t) for t in range(y)) for y in ys]
+        """)
     assert nomx.Space1.before_genexp() == m.Space1.before_genexp()
 
-
-def test_plain_name_after_genexp(comprehension_scopes):
+def test_plain_name_after_genexp(comprehension_scopes, runtime_backend):
     """A reference outside any comprehension stays correct after a generator expression"""
     m, nomx = comprehension_scopes
 
-    assert _formula_source(nomx, 'bare_after_genexp') == dedent("""\
-    def _f_bare_after_genexp(_self):
-        ys = [1, 2]
-        return [sum(_self.b(t) for t in range(y)) for y in ys], _self.c(1)
-    """)
+    if runtime_backend == "export":
+        assert _formula_source(nomx, 'bare_after_genexp') == dedent("""\
+        def _f_bare_after_genexp(_self):
+            ys = [1, 2]
+            return [sum(_self.b(t) for t in range(y)) for y in ys], _self.c(1)
+        """)
     assert nomx.Space1.bare_after_genexp() == m.Space1.bare_after_genexp()

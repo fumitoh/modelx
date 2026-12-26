@@ -1,0 +1,76 @@
+{"name": "Cancer_KR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "digest": "6810e49dde7d95f365f83d65e419868e171000c26d1af1c4d320fe92f4e3a73b", "values": 133570}
+{"name": "Child_KR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "digest": "0933ab1d77aa5be8f7ba7a27c5c0a132c455aa2c288b81d3a14247f894d0db5a", "values": 180710}
+{"name": "RILA_US_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "digest": "6178c22cc5d8c293a6961b6b08f94def87f182c2d67c1d1138f51b444da68952", "values": 26460}
+{"name": "Cancer_JP_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8], "digest": "b8984812141d70b51592115fc25162a98758fa3a815c92815a62879f102dce51", "values": 114648}
+{"name": "VUL_US_S", "keys": [1, 2, 3, 4], "digest": "2deede68c13ba45d6cdfa6bd46259a61dc62f15414aa75e1015071cdd44335fd", "values": 28224}
+{"name": "VA_US_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9], "digest": "b02183b02c5d7c2e98853f13c755ff766968e391f5c4cc1e475759b19cdedf05", "values": 96810}
+{"name": "Pflege_DE_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], "digest": "1f160f001a69e08324054df877d17a53f89e289a513063b3be9742ba533053b2", "values": 119376}
+{"name": "MYGA_US_S", "keys": [1, 2, 3, 4, 5, 6, 7], "digest": "bd121b56834dc7ba7ca6542edcc03ddd47b859dad6dd23d4b249ffc472035f7f", "values": 36960}
+{"name": "ADE_FR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], "digest": "bce9549f32cfdf70b78e6d121ef6739d8ee4d6b5e41658070c66666ae536fbc2", "values": 41220}
+{"name": "Dep_FR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "digest": "0f175ed46bdee8e3765cb4e1e9fd89b58c9ed742e78394c34243ae29449fc369", "values": 74760}
+{"name": "FXWholeLife_JP_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8], "digest": "3d6bd5583de5a07fd59d673be6009a6974bb44e171defbff765378fd0ec7c93a", "values": 73788}
+{"name": "CI_KR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9], "digest": "60f50a915a9f3756d235b71afb8e7d4b2284baadc7fbbda3a01093b5969d77d0", "values": 85008}
+{"name": "PER_FR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], "digest": "015bf76a55efadbf6dd2eee40a9717a9da63d12bb8120c3e8f9aa5124e652c2a", "values": 21384}
+{"name": "Pension_KR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9], "digest": "06bcd2ce3c87e9d7a9bdc55f9298e9f43b7d37c7d89e83cb1642d2c28de463f6", "values": 71520}
+{"name": "IP_UK_S", "keys": [1, 2, 3, 4, 5, 6, 7], "digest": "ef4dc0127eb5991dc096473985f10d0f67bd12b82b46a4e5e2fbd1a3fe8445e6", "values": 17604}
+{"name": "Basis_DE_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], "digest": "36a97316eabe46d6b28526412329cbb749e063935a81b655495231cf4bc1552a", "values": 125400}
+{"name": "WOL_UK_S", "keys": [1, 2, 3, 4, 5, 6, 7], "digest": "4f3214e7c76f73235a021101cabd9b4a6fdcc6ce7a63aae4032fbe2e15fba3c7", "values": 44820}
+{"name": "LTC_JP_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8], "digest": "19d6b6edd023bed2166f008c945ff135e235ed3c375d5ec2653d7ae662f5ecea", "values": 78624}
+{"name": "IP_UK_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18], "digest": "0346f759f594bc521d790c79f8e83fad5ac312d246709a102c1321fbbd7a778f", "values": 42597}
+{"name": "WP_UK_S", "keys": [1, 2, 3, 4, 5, 6, 7], "digest": "6d2d9418d12e7b3dee11aebe585ff95d73d6418c082e43302818bdfe385b31ca", "values": 34430}
+{"name": "BU_DE_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], "digest": "a4d8c922ef9e7a1b07104c11c7eb368c678840544e1449a7aae97864b1a54a65", "values": 61544}
+{"name": "KLV_DE_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], "digest": "271bdd412da8e2c107707750d6d39ddfd12cefdda997389e6a9488d802136c49", "values": 34884}
+{"name": "EC_FR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "digest": "fdf36eeda4274bef3f2eced82c2a0cdb3eb1999554f3c783b4eac1c6311e7a94", "values": 16236}
+{"name": "IUL_US_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "digest": "da161b3cbf86e99099d830bb422c6fdaec625331602bd2b14aff8500c2ba8d54", "values": 80649}
+{"name": "Euro_FR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "digest": "cf5c1b53876a7734a51f1b7e0fbc229e15507f62f66a749d8b1e8caf989df023", "values": 52800}
+{"name": "TD_FR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], "digest": "5c4aeac437753360cbd91ac16b9485b052435509d88666d809caf8197cd6c41a", "values": 26136}
+{"name": "FIA_US_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9], "digest": "82313d9c632c731922d059224c24c854588646cde9e8f3713f3482060fd7acc6", "values": 79560}
+{"name": "IUL_US_S", "keys": [1, 2, 3, 4, 5], "digest": "9f8b386fa040c8b2e9d6ce24632cfee91d4797a110b3091bf0e8db42e114c629", "values": 41040}
+{"name": "DIA_US_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], "digest": "5dfca3f3d6e0681596faed8a297500ed5049d23696c925b2a404d73f9cf609a5", "values": 97920}
+{"name": "LTC_KR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9], "digest": "fa2ea74eac00432db0a24d458165e6ebff16a6258028b8be8a3163ebb49c3920", "values": 75633}
+{"name": "Sofort_DE_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], "digest": "70cca9a67eaa84c6918bb9039d97941d9450e651fb3edcc80f3647bc2ca6c4de", "values": 71712}
+{"name": "Medical_JP_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9], "digest": "0b2ba41ef5205530c6583c53fb349219a8ea23f204c7746a14e3c4d078738d72", "values": 79464}
+{"name": "UC_FR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "digest": "b854d744f4a03816f40f75dbfe1cbeb0dc3df5422afa135f79cf79f33a980d6f", "values": 21168}
+{"name": "VA_KR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "digest": "df80b60af3c04a3a95f1addaa53f3f5ec7ebefc33126ca76c6671a8b3a34ea23", "values": 98604}
+{"name": "VA_US_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22], "digest": "e57429807aa7a5a24c7ab241cbb12c833b1e13c9f4ca12a24c3a70c4929bd50d", "values": 215970}
+{"name": "RV_DE_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], "digest": "801fbe27966c616ba0da3a557f08aa98bbfaa9b3aa3fdcbb34330a199af123d7", "values": 120840}
+{"name": "SPIA_US_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "digest": "6f0ae00f1c1984aa513d7c7aebac115bc06cf7453727669c9801b2662dfb56e4", "values": 71316}
+{"name": "Annuity_JP_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9], "digest": "fe05fdcb44bbb28a1a605f114e4de277aa62ebee3a08cfe4ed440f8e589375ff", "values": 55990}
+{"name": "WholeLife_KR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "digest": "5d1f42a58f2011ebc72955917bb4fa738be007978039c88febd73ef742b666e3", "values": 78300}
+{"name": "FRV_DE_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], "digest": "93098e9ba5bef707d5113607a91e516020ee556d2a57eb79bfb5c64add505b4f", "values": 83676}
+{"name": "VUL_US_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8], "digest": "6f576a9e264c5f17c8963646d81227d5063bd3599a89a01391c04d750e95d937", "values": 52432}
+{"name": "Index_DE_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], "digest": "9f0956b062fd1cb5cc716ff08b0de2f3fa89ff0bbd2c889b14c021820ecf6eff", "values": 28992}
+{"name": "WholeLife_US_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "digest": "415cd6be30450c6793989ba52e52283883ea71f1f9fe1873bc59e6d8e2a30983", "values": 108864}
+{"name": "Term_KR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "digest": "45ca0539845da2d9c679ea4da96b5388160bd2c8dd84c5b1acede07b4a498a0a", "values": 30360}
+{"name": "DIA_US_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25], "digest": "765365f539de7334ce1f5b3e54cf34be894ea1e81bc1c741576b25dde76290aa", "values": 128784}
+{"name": "Term_JP_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9], "digest": "1a27afaf3ee50977a666b98c2ca7fa3d6b5aa36527c66eb204afd1e6be031f30", "values": 32400}
+{"name": "FIA_US_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], "digest": "c0c410de1a6db07afadcc10cd3dfe2f07405c77a37f1f96b7bf728698b041ee5", "values": 142272}
+{"name": "ULSG_US_S", "keys": [1, 2, 3, 4], "digest": "bcc6b3b6ef2ca3edfa34db19ca203ee5f3f82682b02dcbb973f9eecd2067705d", "values": 23652}
+{"name": "WholeLife_JP_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "digest": "f83473e55008688abf1cebc4e1a77a006370489141f1a8e8d707956b7d278772", "values": 75582}
+{"name": "Obseques_FR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], "digest": "7124188d299a8d35d3a5f1c30f62d2a2ad76125f65a643e30be61ff1303452dc", "values": 79488}
+{"name": "PA_UK_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "digest": "2f7e2715497bd9506cf1ddedf1c87825af0d0cbcd8f5a785f4fcaef5caa358b2", "values": 44016}
+{"name": "UL_US_S", "keys": [1, 2, 3], "digest": "9467f204acc17806bd227e1216b51f42a878dfbb6c893f7e85a3ef0fe59aaa7e", "values": 23808}
+{"name": "Medical_KR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "digest": "447081d6bec8a934e9ec51cc02c9292bc3b8b0bc86f62a46707f657396049799", "values": 13200}
+{"name": "WholeLife_US_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21], "digest": "eca922a15e7129862110c839ce49b29326c832151f4b7e47fdf41f42e9fb7f78", "values": 148440}
+{"name": "RILA_US_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23], "digest": "25ce1ec813186b6ef52d2aee587d8ae2d7adeae390a34c907e65232fa4aac43b", "values": 40914}
+{"name": "WP_UK_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23], "digest": "d8acbc429daba13839a9afcfc76e03b2dd60e6c66977c3cb1eb3de55e680a883", "values": 105171}
+{"name": "Immediate_KR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "digest": "21fac800d858a08b359e4cfe477b6f38a0df44ca5341c91a59a7da85913189e3", "values": 39600}
+{"name": "Term_UK_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8], "digest": "b3ba610622090102739efc5df67bff63edc43d193ba972db0d38a1ebe187ea44", "values": 20520}
+{"name": "SPIA_US_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21], "digest": "5640ae36ab6b51d8ad6e2aac6d1e6200c554cadeb467235d6a21038eb1dfa264", "values": 98987}
+{"name": "ULB_UK_S", "keys": [1, 2, 3, 4, 5, 6], "digest": "dba70a10ee9f379cc293481f462f41a69747500f9b88d3efd8e5cffd9d968d2c", "values": 36699}
+{"name": "MYGA_US_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], "digest": "50e764d3602fe97461a9eec17bfc76dcf560305cba4be0c1881b61a2a831ccf6", "values": 66693}
+{"name": "CI_UK_S", "keys": [1, 2, 3, 4, 5, 6, 7], "digest": "eaac79eaca82f4a2ee222569d47e2fe0f36319fe9db71e4444a610686c646560", "values": 18360}
+{"name": "PA_UK_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22], "digest": "df155d1d4988ab0901c1ca7dca0b5b6c25993256b8d04547bc45375bdb1e0ba2", "values": 88823}
+{"name": "ULSG_US_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8], "digest": "6f0e9becc1022319175a84dda284e32e6e130bda3a727ecd58a3010949690552", "values": 41904}
+{"name": "RLV_DE_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], "digest": "6421a1d277851c77dbfe69b8447d77c26896baa92cabab93c136cc2d3af3b1bb", "values": 41052}
+{"name": "UL_US_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8], "digest": "ea59a41c8089f346368fd46f4ca45ae5684ad0d91f96886e6d6b2f8a1888cc7d", "values": 58064}
+{"name": "Riester_DE_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], "digest": "f0023028489a6a69fa7cba35e4bb6f22f08f3727e02ab15892b8b74d2423896a", "values": 132384}
+{"name": "WOL_UK_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], "digest": "ac3f95825e078a74073ec5b3f5633bea53b147ff6959501c51a6f36ad34ba366", "values": 94347}
+{"name": "Rente_FR_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "digest": "5ccd5a1973304f43c08210cae4a65b8c84ff3c1a9bfbc812a509ab9bef9e9f4a", "values": 50400}
+{"name": "IncomeTerm_JP_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9], "digest": "a519180f18a74db9d6859a1b7237bad3b5ce3030968784c99aecf84b4cadc8d6", "values": 34308}
+{"name": "Endowment_JP_S", "keys": [1, 2, 3, 4, 5, 6, 7, 8, 9], "digest": "1db73f155e0aa5abce5dbc487426968d3b7023e67eb126571b4419740ac61b38", "values": 34788}
+{"name": "ULB_UK_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "digest": "98c4daa95dc7352f9a17a9dbfda21860e085ee08a38b0767be42c769341d579e", "values": 53105}
+{"name": "CI_UK_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], "digest": "e004dcb9b1907d3b2ab99f3f70034b43904c5bd3f892fb89638208c9d8ba2f22", "values": 31410}
+{"name": "Term_UK_SEC", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], "digest": "547bed71a1d5726eaf790736016e47f301d42b8cbbf864648dd08de63a2fc2fc", "values": 30762}
+{"name": "Term_US_S", "keys": [1, 2], "digest": "b258f46807694b17ea4ff1f51070214f549b4d4a014f0e7585966fced6bc0d50", "values": 11520}
+{"name": "Term_US_SEC", "keys": [0, 1, 2, 3, 4, 5], "digest": "019a6f15d96eefd86f6fe690b6c9728d52527ff69bb7ae60a17397cd2342ea4b", "values": 27728}

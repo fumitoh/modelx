@@ -11,18 +11,19 @@ runs, so the tests below check the two in both directions:
   the ``__slots__`` declarations taken out.
 """
 import ast
-import importlib
 import math
 import pathlib
 import re
-import sys
 import types
+from contextlib import closing
+from inspect import signature
 
 import pandas as pd
 import pytest
 
 import modelx as mx
 from modelx.export.exporter import Exporter
+from export_helpers import import_export, macro_namespace
 
 
 sample_dir = pathlib.Path(__file__).parent / 'samples'
@@ -45,21 +46,8 @@ def export_both(model, tmp_path, name='Sample'):
 
     Returns ``(no_slots_package, slots_package)``, both imported.
     """
-    result = []
-    for use_slots in (False, True):
-        pkg = name + ('_slots' if use_slots else '_noslots')
-        root = tmp_path / pkg
-        Exporter(model, root, use_slots=use_slots).export()
-        sys.path.insert(0, str(tmp_path))
-        try:
-            for mod in list(sys.modules):
-                if mod == pkg or mod.startswith(pkg + '.'):
-                    del sys.modules[mod]
-            result.append(importlib.import_module(pkg))
-        finally:
-            sys.path.pop(0)
-
-    return tuple(result)
+    return (import_export(model, tmp_path, name + '_noslots', use_slots=False),
+            import_export(model, tmp_path, name + '_slots'))
 
 
 def walk_spaces(parent):
@@ -71,22 +59,32 @@ def walk_spaces(parent):
             yield item
 
 
-def space_key(space, pkg_name):
-    """A key identifying a Space class across two parallel exports."""
-    module = type(space).__module__
-    return module[len(pkg_name):] + '.' + type(space).__name__
+def space_paths(model):
+    """Map each Space class to its path in the named Space tree."""
+    paths = {}
+    for space in model._mx_walk(skip_self=True):
+        names = []
+        parent = space
+        while parent is not model:
+            names.append(parent._name)
+            parent = parent._parent
+        paths[type(space)] = '.'.join(reversed(names))
+    return paths
 
 
 def declared_slots(cls):
-    """Names of the slot descriptors cls and its bases really have.
+    """Names of the slots cls and its bases use.
 
-    Not the __slots__ tuples themselves: CPython mangles a private name
-    in __slots__ with the class that declares it.
+    CPython mangles private slot names. Fast can also put a descriptor
+    for a thread-local table over an existing slot.
     """
     names = set()
     for klass in cls.__mro__:
-        names.update(name for name, value in vars(klass).items()
+        attrs = vars(klass)
+        names.update(name for name, value in attrs.items()
                      if isinstance(value, types.MemberDescriptorType))
+        names.update(name for name in attrs.get('__slots__', ())
+                     if isinstance(attrs.get(name), property))
     return names
 
 
@@ -97,17 +95,17 @@ def exercise(space, depth=0, max_depth=3):
     is to assign as many attributes as possible, not to get right answers.
     """
     for sp in space._mx_walk():
-        module = sys.modules[type(sp).__module__]
-        for name in getattr(module, '_v_cells_names_' + sp._name, []):
-            cells = getattr(sp, name)
+        for cells in getattr(sp, '_cells', {}).values():
             for args in ((), (ARGVALS[0],), ARGVALS):
                 try:
                     cells(*args)
                 except Exception:
                     continue
                 break
-        params = getattr(module, '_v_space_params_' + sp._name, [])
-        if params and depth < max_depth:
+        if callable(sp) and depth < max_depth:
+            params = signature(sp).parameters
+            if not params:
+                continue
             for val in ARGVALS:
                 try:
                     item = sp(*([val] * len(params)))
@@ -201,6 +199,16 @@ def kitchen_sink_exports(kitchen_sink, tmp_path_factory):
     return no_slots, slots
 
 
+@pytest.fixture(scope='module')
+def kitchen_sink_runtime(kitchen_sink, tmp_path_factory, open_runtime):
+    path = tmp_path_factory.mktemp('runtime_slots')
+    with open_runtime(kitchen_sink, path, 'RuntimeDict', use_slots=False) as no_slots:
+        with open_runtime(kitchen_sink, path, 'RuntimeSlots') as slots:
+            exercise(no_slots)
+            exercise(slots)
+            yield no_slots, slots
+
+
 # ---------------------------------------------------------------------------
 # The equivalence test: __slots__ must cover everything actually assigned
 
@@ -215,15 +223,17 @@ BYTE_IDENTICAL_MODELS = SAMPLE_MODELS + ['EmptyModel']
 
 
 def assert_slots_cover_dicts(no_slots, slots):
-    """Every attribute the no-slots export assigns must have a slot."""
+    """Every attribute the unslotted runtime assigns must have a slot."""
+    dict_paths = space_paths(no_slots)
     used = {}
-    for space in walk_spaces(no_slots.mx_model):
-        key = space_key(space, no_slots.__name__)
+    for space in walk_spaces(no_slots):
+        key = dict_paths[type(space)]
         used.setdefault(key, set()).update(vars(space))
 
+    slot_paths = space_paths(slots)
     available = {}
-    for space in walk_spaces(slots.mx_model):
-        available[space_key(space, slots.__name__)] = declared_slots(type(space))
+    for space in walk_spaces(slots):
+        available[slot_paths[type(space)]] = declared_slots(type(space))
 
     assert used, 'the model under test has no Spaces'
     for key, names in sorted(used.items()):
@@ -234,19 +244,17 @@ def assert_slots_cover_dicts(no_slots, slots):
 
 
 @pytest.mark.parametrize('name', SAMPLE_MODELS)
-def test_slots_cover_assigned_attributes(name, tmp_path):
-    m = mx.read_model(sample_dir / name)
-    try:
-        no_slots, slots = export_both(m, tmp_path, name)
-        exercise(no_slots.mx_model)
-        exercise(slots.mx_model)
-        assert_slots_cover_dicts(no_slots, slots)
-    finally:
-        m.close()
+def test_slots_cover_assigned_attributes(name, tmp_path, open_runtime):
+    with closing(mx.read_model(sample_dir / name)) as m:
+        with open_runtime(m, tmp_path, name + '_dict', use_slots=False) as no_slots:
+            with open_runtime(m, tmp_path, name + '_slots') as slots:
+                exercise(no_slots)
+                exercise(slots)
+                assert_slots_cover_dicts(no_slots, slots)
 
 
-def test_slots_cover_assigned_attributes_kitchen_sink(kitchen_sink_exports):
-    assert_slots_cover_dicts(*kitchen_sink_exports)
+def test_slots_cover_assigned_attributes_kitchen_sink(kitchen_sink_runtime):
+    assert_slots_cover_dicts(*kitchen_sink_runtime)
 
 
 def test_slots_cover_class_body_assignments(kitchen_sink_exports):
@@ -288,36 +296,19 @@ def test_slots_cover_class_body_assignments(kitchen_sink_exports):
     assert checked == 4    # Other, Parent, Child, GrandChild
 
 
-def test_inherited_parameters_are_declared(kitchen_sink_exports):
+def test_inherited_parameters_are_declared(kitchen_sink_runtime):
     """The parameters of every parameterized ancestor need a slot.
 
     ``__call__`` assigns them through ``_mx_assign_params`` and
     ``_mx_copy_params`` on every Space in the subtree, not just on the Space
     that owns the formula.
     """
-    _, slots = kitchen_sink_exports
-    child = type(slots.mx_model.Parent.Child)
-    grandchild = type(slots.mx_model.Parent.Child.GrandChild)
+    _, slots = kitchen_sink_runtime
+    child = type(slots.Parent.Child)
+    grandchild = type(slots.Parent.Child.GrandChild)
 
     assert 'x' in child.__slots__
     assert set(('x', 'y', 'z')) <= set(grandchild.__slots__)
-
-
-def test_nested_parameters_run(tmp_path):
-    """The values of test_itemspace_nested_params, under both settings."""
-    m = mx.read_model(sample_dir / 'NestedParams')
-    try:
-        for nomx in export_both(m, tmp_path, 'NestedParams'):
-            model = nomx.mx_model
-            assert model.Parent[1].x == 1
-            assert model.Parent[1].Child.x == 1
-            assert model.Parent[1].Child[2].x == 1
-            assert model.Parent[1].Child[2].y == 2
-            assert model.Parent[2].Child[3].x == 2
-            assert model.Parent[2].Child[3].y == 3
-            assert model.Parent[2].Child[3].SubChild.baz == 1
-    finally:
-        m.close()
 
 
 # ---------------------------------------------------------------------------
@@ -376,40 +367,38 @@ def test_mx_sys_is_copied_verbatim(tmp_path):
 # ---------------------------------------------------------------------------
 # Instance layout
 
-def test_spaces_have_no_dict_under_slots(kitchen_sink_exports):
-    no_slots, slots = kitchen_sink_exports
+def test_spaces_have_no_dict_under_slots(kitchen_sink_runtime):
+    no_slots, slots = kitchen_sink_runtime
 
-    for space in walk_spaces(slots.mx_model):
+    for space in walk_spaces(slots):
         assert not hasattr(space, '__dict__'), type(space).__name__
 
     # The Model class is deliberately left alone.
-    assert hasattr(slots.mx_model, '__dict__')
+    assert hasattr(slots, '__dict__')
 
     # Adding __slots__ to the _mx_sys base classes does not take the __dict__
     # away from classes that declare none of their own.
-    for space in walk_spaces(no_slots.mx_model):
+    for space in walk_spaces(no_slots):
         assert hasattr(space, '__dict__'), type(space).__name__
 
 
-def test_weakref_unsupported_under_slots(kitchen_sink_exports):
+def test_weakref_unsupported_under_slots(kitchen_sink_runtime):
     """Documented consequence: no __weakref__ slot is declared."""
     import weakref
 
-    no_slots, slots = kitchen_sink_exports
-    weakref.ref(no_slots.mx_model.Parent)       # unchanged
+    no_slots, slots = kitchen_sink_runtime
+    weakref.ref(no_slots.Parent)
     with pytest.raises(TypeError):
-        weakref.ref(slots.mx_model.Parent)
+        weakref.ref(slots.Parent)
 
 
 # ---------------------------------------------------------------------------
 # Results are the same either way
 
-def test_values_identical(kitchen_sink_exports, kitchen_sink):
-    no_slots, slots = kitchen_sink_exports
+def test_values_identical(kitchen_sink_runtime, kitchen_sink, runtime_backend):
     m = kitchen_sink
 
-    for pkg in (no_slots, slots):
-        nomx = pkg.mx_model
+    for package, nomx in zip(('RuntimeDict', 'RuntimeSlots'), kitchen_sink_runtime):
         assert nomx.Parent[3].parent_total() == m.Parent[3].parent_total()
         assert (nomx.Parent[3].Child[4, 5].child_sum()
                 == m.Parent[3].Child[4, 5].child_sum())
@@ -423,7 +412,7 @@ def test_values_identical(kitchen_sink_exports, kitchen_sink):
         assert nomx.Parent.Child.up is nomx.Parent
         assert nomx.Parent.Child.math is math
         assert nomx.Parent.Child.pickled == [1, 2, 3]
-        assert pkg.sample_macro(1) == m.sample_macro(1)
+        assert macro_namespace(runtime_backend, nomx, package).sample_macro(1) == m.sample_macro(1)
         pd.testing.assert_frame_equal(
             nomx.Parent.Child.GrandChild.table,
             m.Parent.Child.GrandChild.table)
@@ -465,7 +454,7 @@ def test_slots_default_is_on(tmp_path):
 # ---------------------------------------------------------------------------
 # Name clashes
 
-def test_parameter_clashing_with_cells_is_rejected(tmp_path):
+def test_parameter_clashing_with_cells_is_rejected(tmp_path, open_runtime):
     """A slot may not repeat a name bound in the class body.
 
     A Cells named after a parameter of an enclosing Space is already broken in
@@ -484,7 +473,8 @@ def test_parameter_clashing_with_cells_is_rejected(tmp_path):
             return 99
 
         with pytest.raises(ValueError) as excinfo:
-            m.export(tmp_path / 'clash')
+            with open_runtime(m, tmp_path, 'clash'):
+                pass
 
         message = str(excinfo.value)
         assert 'SlotsClash.Parent.Child' in message
@@ -492,13 +482,13 @@ def test_parameter_clashing_with_cells_is_rejected(tmp_path):
         assert 'use_slots=False' in message
 
         # The previous behaviour stays available.
-        m.export(tmp_path / 'noclash', use_slots=False)
-        assert (tmp_path / 'noclash' / '_m_Parent' / '_mx_classes.py').exists()
+        with open_runtime(m, tmp_path, 'noclash', use_slots=False) as target:
+            assert target.Parent[3].Child.t == 3
     finally:
         m.close()
 
 
-def test_macro_cannot_create_a_reference_under_slots(tmp_path):
+def test_macro_cannot_create_a_reference_under_slots(tmp_path, open_runtime, runtime_backend):
     """The attributes of a Space class are fixed when the model is exported.
 
     A macro that assigns a Reference the model does not already have works on
@@ -516,16 +506,17 @@ def test_macro_cannot_create_a_reference_under_slots(tmp_path):
             mx_model.Space1.added = 123
             return mx_model.Space1.added
 
-        no_slots, slots = export_both(m, tmp_path, 'SlotsMacro')
-        assert no_slots.add_ref() == 123
-        with pytest.raises(AttributeError) as excinfo:
-            slots.add_ref()
-        assert 'added' in str(excinfo.value)
+        with open_runtime(m, tmp_path, 'SlotsMacroDict', use_slots=False) as no_slots:
+            assert macro_namespace(runtime_backend, no_slots, 'SlotsMacroDict').add_ref() == 123
+        with open_runtime(m, tmp_path, 'SlotsMacroSlots') as slots:
+            with pytest.raises(AttributeError) as excinfo:
+                macro_namespace(runtime_backend, slots, 'SlotsMacroSlots').add_ref()
+            assert 'added' in str(excinfo.value)
     finally:
         m.close()
 
 
-def test_non_normalised_names_are_declared_as_stored(tmp_path):
+def test_non_normalised_names_are_declared_as_stored(tmp_path, open_runtime):
     """Python normalises identifiers to NFKC; a ``__slots__`` string is not.
 
     A fullwidth letter is what a name pasted out of a spreadsheet carries, and
@@ -544,20 +535,21 @@ def test_non_normalised_names_are_declared_as_stored(tmp_path):
         setattr(child, ref_name, 0.03)
         parent.parameters = (param_name,)
 
-        no_slots, slots = export_both(m, tmp_path, 'SlotsUnicode')
-        declared = declared_slots(type(slots.mx_model.Parent.Child))
-        assert 'Rate' in declared
-        assert 't' in declared
+        with open_runtime(m, tmp_path, 'SlotsUnicodeDict', use_slots=False) as no_slots:
+            with open_runtime(m, tmp_path, 'SlotsUnicodeSlots') as slots:
+                declared = declared_slots(type(slots.Parent.Child))
+                assert 'Rate' in declared
+                assert 't' in declared
 
-        for nomx in (no_slots.mx_model, slots.mx_model):
-            assert nomx.Parent.Child.Rate == 0.03
-            assert nomx.Parent[9].Child.t == 9
-        assert_slots_cover_dicts(no_slots, slots)
+                for nomx in (no_slots, slots):
+                    assert nomx.Parent.Child.Rate == 0.03
+                    assert nomx.Parent[9].Child.t == 9
+                assert_slots_cover_dicts(no_slots, slots)
     finally:
         m.close()
 
 
-def test_reference_named_after_a_cells_is_rejected(tmp_path):
+def test_reference_named_after_a_cells_is_rejected(tmp_path, open_runtime):
     """The guard covers References, not only parameters.
 
     ``space.refs`` includes the model-level globals, so a global sharing its
@@ -577,10 +569,12 @@ def test_reference_named_after_a_cells_is_rejected(tmp_path):
         m.rate = space.rate     # a model-level alias for the Cells
 
         with pytest.raises(ValueError) as excinfo:
-            m.export(tmp_path / 'clash')
+            with open_runtime(m, tmp_path, 'clash'):
+                pass
         assert "'rate'" in str(excinfo.value)
         assert 'SlotsGlobalRef.Space1' in str(excinfo.value)
 
-        m.export(tmp_path / 'noclash', use_slots=False)
+        with open_runtime(m, tmp_path, 'noclash', use_slots=False) as target:
+            assert target.Space1.rate(3) == target.rate(3) == 6
     finally:
         m.close()

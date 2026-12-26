@@ -1,8 +1,7 @@
-import sys
-import tempfile
-import pathlib
+from contextlib import closing
 import pytest
 import modelx as mx
+from export_helpers import macro_namespace
 
 
 @pytest.fixture
@@ -70,28 +69,12 @@ def test_export_macros_in_init(macro_model, tmp_path):
     assert 'call_other_macro' in content
 
 
-def test_export_macros_executable(macro_model, tmp_path):
-    """Test that exported macros can be executed"""
-    export_path = tmp_path / 'exported_model'
-    macro_model.export(export_path)
-    
-    try:
-        sys.path.insert(0, str(tmp_path))
-        
-        # Import the exported module
-        from exported_model import get_model_name, add_numbers, call_other_macro
-        
-        # Test macros
-        assert get_model_name() == 'MacroTestModel'
-        assert add_numbers(3, 4) == 7
-        assert call_other_macro() == 'MacroTestModel_suffix'
-        
-    finally:
-        sys.path.pop(0)
-        # Clean up imported modules
-        for mod in list(sys.modules.keys()):
-            if 'exported_model' in mod:
-                del sys.modules[mod]
+def test_export_macros_executable(macro_model, tmp_path, open_runtime, runtime_backend):
+    with open_runtime(macro_model, tmp_path, 'exported_model') as view:
+        macros = macro_namespace(runtime_backend, view, 'exported_model')
+        assert macros.get_model_name() == 'MacroTestModel'
+        assert macros.add_numbers(3, 4) == 7
+        assert macros.call_other_macro() == 'MacroTestModel_suffix'
 
 
 def test_export_model_without_macros(tmp_path):
@@ -112,58 +95,40 @@ def test_export_model_without_macros(tmp_path):
     m.close()
 
 
-def test_export_macros_with_kwargs(tmp_path):
-    """Test that macros with default parameters are exported correctly"""
-    m = mx.new_model('KwargsModel')
-    
-    @mx.defmacro
-    def greet(name, greeting="Hello"):
-        return f"{greeting}, {name}!"
-    
-    export_path = tmp_path / 'exported_kwargs'
-    m.export(export_path)
-    
-    try:
-        sys.path.insert(0, str(tmp_path))
-        from exported_kwargs import greet
-        
-        assert greet("World") == "Hello, World!"
-        assert greet("World", greeting="Hi") == "Hi, World!"
-        
-    finally:
-        sys.path.pop(0)
-        for mod in list(sys.modules.keys()):
-            if 'exported_kwargs' in mod:
-                del sys.modules[mod]
-        m.close()
+def test_export_macros_with_kwargs(tmp_path, open_runtime, runtime_backend):
+    with closing(mx.new_model('KwargsModel')) as m:
+        @mx.defmacro
+        def greet(name, greeting="Hello"):
+            return f"{greeting}, {name}!"
+
+        with open_runtime(m, tmp_path, 'exported_kwargs') as view:
+            macros = macro_namespace(runtime_backend, view, 'exported_kwargs')
+            assert macros.greet("World") == "Hello, World!"
+            assert macros.greet("World", greeting="Hi") == "Hi, World!"
 
 
-def test_export_macro_access_model(tmp_path):
-    """Test that exported macros can access the model via mx_model"""
-    m = mx.new_model('AccessModel')
-    s = m.new_space('TestSpace')
-    
-    @mx.defcells
-    def foo(x):
-        return x * 2
-    
-    @mx.defmacro
-    def use_model():
-        return mx_model.TestSpace.foo(5)
-    
-    export_path = tmp_path / 'exported_access'
-    m.export(export_path)
-    
-    try:
-        sys.path.insert(0, str(tmp_path))
-        from exported_access import use_model, mx_model as exported_model
-        
-        assert use_model() == 10
-        assert exported_model.TestSpace.foo(5) == 10
-        
-    finally:
-        sys.path.pop(0)
-        for mod in list(sys.modules.keys()):
-            if 'exported_access' in mod:
-                del sys.modules[mod]
-        m.close()
+def test_export_macro_access_model(tmp_path, open_runtime, runtime_backend):
+    with closing(mx.new_model('AccessModel')) as m:
+        s = m.new_space('TestSpace')
+
+        @mx.defcells(space=s)
+        def foo(x):
+            return x * 2
+
+        @mx.defmacro
+        def use_model():
+            return mx_model.TestSpace.foo(5)
+
+        with open_runtime(m, tmp_path, 'exported_access') as view:
+            macros = macro_namespace(runtime_backend, view, 'exported_access')
+            assert macros.use_model() == 10
+            assert view.TestSpace.foo(5) == 10
+
+
+def test_macro_named_path(tmp_path, open_runtime, runtime_backend):
+    with closing(mx.new_model('PathMacro')) as model:
+        model.new_macro('path', 'def path():\n    return mx_model.path')
+        with open_runtime(model, tmp_path, 'PathMacroExport') as view:
+            macro = (macro_namespace(runtime_backend, view, 'PathMacroExport').path
+                     if runtime_backend == 'export' else view._mx_macros['path'])
+            assert macro() == view.path
