@@ -793,22 +793,22 @@ class SpaceTranslator(ParentTranslator):
             return _mx_root
 
         # A cap: the ItemSpaces that the calling thread holds
-        _mx_st = _mx_sys.thread_items({SELF}._mx_tls)
-        _mx_root = _mx_st.held.get(_mx_key)
+        _mx_items = _mx_sys.thread_items({SELF}._mx_tls)
+        _mx_root = _mx_items.held.get(_mx_key)
         if _mx_root is None:
-            if len(_mx_st.held) >= _mx_cap:
+            if len(_mx_items.held) >= _mx_cap:
                 # Reuse the object of the oldest one the thread created
-                _mx_root = _mx_st.first
-                _mx_st.unlink(_mx_root)
-                del _mx_st.held[_mx_root._mx_key]
+                _mx_root = _mx_items.first
+                _mx_items.unlink(_mx_root)
+                del _mx_items.held[_mx_root._mx_key]
                 _mx_root.{CLEAR_METHOD}()
                 _mx_root._mx_itemspaces.clear()
                 {SELF}._mx_assign_params(_mx_root, {args})
             else:
                 _mx_root = {SELF}._mx_new_item({args})
             _mx_root._mx_key = _mx_key
-            _mx_st.link_last(_mx_root)
-            _mx_st.held[_mx_key] = _mx_root
+            _mx_items.link_last(_mx_root)
+            _mx_items.held[_mx_key] = _mx_root
         return _mx_root
 
     """)
