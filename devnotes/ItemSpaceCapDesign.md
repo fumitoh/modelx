@@ -1,6 +1,6 @@
 # Capped ItemSpaces: many model points in bounded memory
 
-Design record of a session with the maintainer, 2026-11-29 to 2026-12-17. Self-contained.
+Design record of a session with the maintainer, 2026-11-29 to 2026-12-26. Self-contained.
 
 **Status:** the design is decided, and it is being implemented by the plan of section 12,
 which says which PRs are done. The cap itself, phases D to H of that plan, is not
@@ -179,6 +179,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 42 | How modelx-cython follows the `_self` rename | In one line: `MX_SELF` becomes `"_self"`. modelx-cython does not accept both names. The modelx PR (B2) merges first and this one (B1) follows at once, so the CI of modelx-cython `main` fails in between. The tests of modelx-cython that are written with `self` change in the same PR, and modelx-cython then compiles only exports that have `_self` (sections 10.10 and 12.4). Reading the name from the package, so that both are accepted, is in section 9. |
 | 43 | The instance in the class of the model | `_self` too, as in the Space classes, although no formula is compiled into that class and no name can clash there. One name then covers every generated class, and PR B1 stays one line (decision 42). The class keeping `self` was tried and works, with one more line in modelx-cython (section 9). |
 | 44 | Where the pull requests of a phase go | Into an intermediate branch, which then goes into `main` as one pull request. Each task keeps its own small pull request against that branch and is reviewed on its own. Phase D is the first: D1 to D6 go into `feature/item-cap-d`. A group stays within one repository and one phase. The CI runs for pull requests into `feature/**` by a permanent trigger in the workflow, so nothing is reverted at the end (section 12.1). |
+| 45 | How a thread keeps the order of creation | By the order of the dict that maps its keys to its ItemSpaces. A dict keeps its keys in the order they were put in, a key is put in when its ItemSpace is created or reused, and the oldest is the first key, read with `next(iter(...))`. The ItemSpace has no field for the order and none for its key. The prototypes kept a list linked through the ItemSpaces instead, which does the same at every step and takes the same time at caps of 1 and 10. Known limit: with the dict a new key at the cap takes longer as the cap grows, about 0.4 µs at a cap of 1,000 and 2.6 µs at 10,000 in typed code, where the linked list takes 0.05 µs at any cap. `collections.OrderedDict` does not grow so, but it cannot be in a field typed `dict`, which every request for an ItemSpace that is held would pay for in a compiled model (section 10.22). |
 
 ## 5. Semantics
 
@@ -915,6 +916,8 @@ prototypes also kept a setting that turns the handle off, which the listing does
 (decision 29); the listing is the prototype with the handle on. It is the build of section
 10.18, in which the two setters store the value (decision 33). The builds before it counted
 the changes of cap and discarded on a change; that code is at the end of this section.
+The listing differs from that build in one thing, the order of creation, which it keeps as
+decision 45 has it.
 Local variables and the fields of the handle are written short here (`w`, `K`,
 `st`, `h`, `_w`) so that the sketches can be read; generated code has to give them the `_mx_`
 prefix (section 7, Names). The sketches also write the instance as `self`, as today's export
@@ -923,8 +926,12 @@ same logic with attribute assignments in place of `memset`.
 
 Per-thread record and the errors, in `_mx_sys`. The generated code reaches the errors as
 `_mx_sys.ItemDiscardedError` and `_mx_sys.ItemInUseError`, the way it reaches
-`_mx_sys.import_module` today. The ItemSpaces a thread holds are kept in
-creation order as a list linked through them: each has `_mx_older` and `_mx_newer`.
+`_mx_sys.import_module` today. The ItemSpaces a thread holds are kept in creation order by
+the dict of the record (decision 45): a dict keeps its keys in the order they were put in,
+a key is put in when its ItemSpace is created or reused, and the first key is the oldest.
+The builds kept the order as a list linked through the ItemSpaces, with `_mx_older` and
+`_mx_newer` in each and `first` and `last` in the record. The two do the same at every step
+(section 10.22), and the listing is written with the dict.
 
 ```python
 class ItemDiscardedError(LookupError): pass
@@ -932,27 +939,11 @@ class ItemInUseError(RuntimeError): pass
 
 @cython.cclass
 class _TState:                  # what one thread holds for one capped Space
-    cache: dict                 # key -> ItemSpace, for those that are held
-    first: object               # the oldest created among those held
-    last: object                # the newest
+    cache: dict                 # key -> ItemSpace for those that are held, oldest first
     free: list                  # objects that hold no ItemSpace: used before one is created
     high: cython.longlong       # the key asked for last
     seen: cython.bint           # a key has been asked for since everything was discarded
     way: cython.int             # the way the keys run: 1 upwards, -1 downwards, 0 not known yet
-
-def unlink(st, w):              # take w out of the creation order
-    o, n = w._mx_older, w._mx_newer
-    if o is None: st.first = n
-    else:         o._mx_newer = n
-    if n is None: st.last = o
-    else:         n._mx_older = o
-    w._mx_older = w._mx_newer = None
-
-def link_last(st, w):           # w is the newest
-    w._mx_older, w._mx_newer = st.last, None
-    if st.last is None: st.first = w
-    else:               st.last._mx_newer = w
-    st.last = w
 
 def _mx_state(self):            # a method of the Space: the calling thread's record
     tls = self._mx_tls
@@ -987,7 +978,8 @@ section 5.3 gives the form for several parameters.
 The measurements of sections 10.1 to 10.9 were made with an earlier form, in which the
 record kept the objects in a ring. That form cannot take an ItemSpace out of the middle of
 the order, which `del` needs, and it is no faster (section 10.11). It also had two "discard
-all" variants for the comparison in section 10.5.
+all" variants for the comparison in section 10.5. The measurements of sections 10.11 to
+10.21 were made with the linked list.
 
 ```python
 def __call__(self, idx: cython.longlong):
@@ -1010,12 +1002,12 @@ def __call__(self, idx: cython.longlong):
             if self._mx_ordered and (d == 0 or d == -st.way):
                 raise _mx_sys.ItemDiscardedError("Projection[%d] is discarded" % idx)
         if len(st.cache) >= K:                          # the cap is reached: the oldest goes
-            w = st.first
-            if w._mx_busy:
+            old = next(iter(st.cache))                  # the first key of the dict
+            w = st.cache[old]
+            if w._mx_busy:                              # looked at before anything changes
                 raise _mx_sys.ItemInUseError(
                     "Projection[%d] would be discarded while it is being calculated" % w.idx)
-            unlink(st, w)
-            del st.cache[w.idx]                         # discard
+            del st.cache[old]                           # discard
             w._mx_clear()                               # clear
             w.idx = idx                                 # rebind
         elif st.free:                                   # an object that holds no ItemSpace
@@ -1024,8 +1016,7 @@ def __call__(self, idx: cython.longlong):
             w.idx = idx
         else:
             w = self._mx_new_item(idx)
-        link_last(st, w)
-        st.cache[idx] = w
+        st.cache[idx] = w                               # put in last: the newest created
         if d != 0:
             st.way = d                                  # the first step sets the way
         st.high = idx
@@ -1048,8 +1039,7 @@ def __delitem__(self, item):
     if w._mx_busy:
         raise _mx_sys.ItemInUseError(
             "Projection[%d] cannot be deleted while it is being calculated" % w.idx)
-    del st.cache[item]
-    unlink(st, w)
+    del st.cache[item]                                  # out of the order of creation too
     w._mx_clear()                                       # its values go now, its handles are stale
     st.free.append(w)                                   # the first to be reused
 
@@ -1069,10 +1059,8 @@ def _mx_discard_own(self):                              # what the calling threa
     for w in st.cache.values():                         # cleared when they are reused, not now
         w._mx_gen += 1                                  # but their handles are stale at once
         w._mx_handle = None
-        w._mx_older = w._mx_newer = None
         st.free.append(w)
     st.cache.clear()
-    st.first = st.last = None
     st.seen = False                                     # the ordering check starts again
     st.way = 0
 
@@ -2133,7 +2121,8 @@ What the prototype showed about the earlier sketch of section 6, which is correc
   order. With the ring, the object that is reused for a newer ItemSpace keeps its old place
   and is discarded too early: a simulation of the ring with a free list, for the first row
   of the table above, ends with `[3, 5, 6]` held in place of `[4, 5, 6]`. The order needs
-  removal from the middle, which the linked list gives.
+  removal from the middle, which the linked list gives. So does the dict of the thread,
+  which decision 45 takes in its place (section 10.22).
 - **The ordering check needs "not above", not "below".** The earlier sketch tested
   `idx < st.high`. After `del` of the highest key, that key is not held and equals the
   highest, and that test would let it be created again. Section 5.1 already said "not above".
@@ -2990,6 +2979,127 @@ that has the `Summary` Space, exported with `locked_spaces=["Data"]`. The total 
 - How the time falls with the number of threads is not the subject here. With mx2cy as it
   is, it is held back by the reading of the shared arrays, fumitoh/modelx-cython#69.
 
+### 10.22 The order of creation: a linked list, the dict, or an `OrderedDict`
+
+Asked at the review of D3 (fumitoh/modelx#322), which kept the order of creation as the
+linked list of section 10.11: can the dict of the thread keep it? A dict keeps its keys in
+the order they were put in. Three forms were compared, each a copy of D3 in which nothing
+else differs.
+
+| Form | The oldest is taken by | The newest is put in by |
+| --- | --- | --- |
+| Linked list | `first`, unlinking it, and `del held[key]` with the key that the ItemSpace stores | linking it last, and `held[key] = item` |
+| Dict | `held.pop(next(iter(held)))` | `held[key] = item` |
+| `OrderedDict` | `held.popitem(last=False)[1]` | `held[key] = item` |
+
+**The linked list and the dict do the same at every step.** Both were written as plain
+Python after the listing of section 6, with the free list, `del`, the discard-everything
+action, the ordering check on and off, and ItemSpaces marked as in use. They were run in
+step on random requests: 100 runs of 5,000 steps with caps from 1 to 40, on Python 3.13
+and on free-threaded Python 3.14.
+
+- At every step the two returned the same object or raised the same error, held the same
+  keys in the same order, and had the same free list.
+- In the linked form the dict was in the order of the links at every step. Both forms put
+  the same keys into the dict and take the same keys out, so the links repeat an order
+  that the dict has.
+- The steps: 168,221 requests answered, 53,248 `del`, everything discarded 8,163 times,
+  and `ItemInUseError` raised 110,933 times, `ItemDiscardedError` 90,388 times and
+  `KeyError` 33,662 times.
+
+**On the exported `BasicTerm_SC`**, Python 3.13. Each form ran three times, in turn, each
+run in a new process. The best run of each:
+
+| Cap | Form | µs per point | A request for an ItemSpace that is held, ns | A new key at the cap with nothing calculated, ns |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Linked list | 790.6 | 178 | 1,082 |
+| 1 | Dict | 786.1 | 165 | 1,043 |
+| 1 | `OrderedDict` | 788.1 | 172 | 1,106 |
+| 10 | Linked list | 791.4 | 176 | 1,085 |
+| 10 | Dict | 782.8 | 168 | 1,032 |
+| 10 | `OrderedDict` | 800.9 | 191 | 1,080 |
+| 1,000 | Linked list | 834.0 | 174 | 1,193 |
+| 1,000 | Dict | 825.1 | 173 | 1,463 |
+| 1,000 | `OrderedDict` | 851.3 | 188 | 1,114 |
+
+- A point is a new key that is calculated, so each one discards the oldest: 1,500 points
+  a round at caps 1 and 10, and 3,000 at cap 1,000.
+- The last column is the case that is worst for the dict: 200,000 new keys in a row at the
+  cap with nothing calculated, which leaves the discard, the clearing and the new
+  arguments.
+- The time per point and the request for one that is held do not differ between the forms:
+  the three runs of one form differ by up to 8%, the forms by up to 3%.
+- At cap 1,000 a new key costs the dict 270 ns more than the linked list. That is 0.03%
+  of a point of the exported model.
+
+**The order alone**, where one step is "the oldest goes and a new key comes": in plain
+Python, as the exported model runs it, and in three small Cython classes with C types, a
+stand-in for the typed request path of E2. ns per step, the best pass:
+
+| Cap | Python: linked list | Python: dict | Python: `OrderedDict` | Typed: linked list | Typed: dict | Typed: `OrderedDict` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 186 | 121 | 160 | 49 | 61 | 99 |
+| 10 | 195 | 125 | 168 | 51 | 64 | 102 |
+| 100 | 184 | 180 | 160 | 46 | 126 | 94 |
+| 1,000 | 186 | 435 | 165 | 49 | 406 | 98 |
+| 10,000 | 191 | 2,251 | 157 | 47 | 2,566 | 117 |
+| 100,000 | 189 | 71,468 | 362 | 55 | 84,331 | 108 |
+
+- **The dict grows in proportion to the cap.** Taking a key out leaves its slot in the
+  table of the dict until the dict rebuilds the table, and `next(iter(held))` starts at
+  the first slot and passes every slot that was left since. With the oldest taken out
+  each time, those slots are all at the front.
+- **The linked list and the `OrderedDict` do not grow.** An `OrderedDict` keeps a linked
+  list of its own beside the dict, at 48 bytes more a key: 85,400 bytes against 36,952
+  for 1,000 keys. The list linked through the ItemSpaces takes three fields in each, 24
+  bytes.
+- In typed code the dict is 12 ns behind the linked list at caps of 1 and 10, 0.4 µs at
+  1,000 and 2.5 µs at 10,000. A point of the compiled `BasicTerm_SC` takes 57 µs, so that
+  is 0.6% of a point at 1,000 and 4.4% at 10,000. At 100,000 a new key takes 84 µs, more
+  than the point.
+- No single step stands out. At cap 1,000 in plain Python, timed one by one, 99 steps in
+  100 took under 0.9 µs with the dict and about 0.5 µs with the other two.
+
+**What the dict takes away from D3:**
+
+- Three fields of every object of a capped class: `_mx_key`, `_mx_older` and `_mx_newer`.
+  The class has three fields from the cap code in place of six: `_mx_gen`, `_mx_cap` and
+  `_mx_tls`.
+- From `_mx_sys.py`, 24 of 310 lines: `first`, `last`, `link_last()` and `unlink()` of the
+  record. The record keeps the dict and stays a class, because D4 adds the free list and
+  D5 the fields of the ordering check. The generated module of `BasicTerm_SC`, with one
+  capped class, goes from 1,379 lines to 1,372.
+- All the tests of D3 pass in the three forms, but for the one of `link_last()` and
+  `unlink()`, which has nothing left to test.
+
+**Against the later tasks:**
+
+- **D4.** `del` takes the key out of the dict wherever it is, and with that out of the
+  order: `del held[key]`. Discarding everything is `held.clear()`.
+- **D6.** `ItemInUseError` has to be raised before anything changes. So the request looks
+  at the oldest first, `held[next(iter(held))]`, and takes it out once it is known not to
+  be in use, where D3 takes it out in one step with `pop`. The key for the message is the
+  one read from the dict. `del` has it as its argument, and the handle keeps its own.
+- **E2, a request for an ItemSpace that is held.** The dict stays a field typed `dict`,
+  and the request is the lookup that E2 plans. An `OrderedDict` cannot be in such a field:
+  Cython refuses it with "Expected dict, got collections.OrderedDict". In a field without
+  a type, the lookup of a key that is held took 25.9 ns against 13.7 ns. That is 12 ns
+  more on every such request, the one that formulas make most where ItemSpaces are
+  nested.
+- **E2, how the oldest is read.** In the stand-in, `next(iter(held))` took 406 ns a step
+  at cap 1,000, and a `for` loop over the dict that stops at once took 1,196 ns. At caps 1
+  and 10 the loop was 5 to 9 ns faster. E2 measures the two on the compiled model.
+
+**Decided:** the dict (decision 45).
+
+- At caps up to about 100 it does what the linked list does, at the same speed in both
+  forms of the model, with the least code and no field in the ItemSpace.
+- **Known limit: a large cap.** The time of a new key grows with the cap, as the tables
+  show. The documentation of F1 says so. If caps of many thousands come into use, the
+  linked list of section 10.11 takes the same time at any cap, and the two can be
+  exchanged: only the request, `del` and the discard-everything action know which one is
+  there.
+
 ## 11. Open questions and what was not tested
 
 Open: nothing. Every question raised in the session is decided (section 4).
@@ -3084,7 +3194,7 @@ reaches `main` as one PR (decision 44, section 12.1).
 | C1 | modelx-cython | One byte per flag | | 41, section 8.2 |
 | D1 | modelx | What every exported model has: the two errors and the members of the base class | | 22, 23, 24, 25, 30 |
 | D2 | modelx | The internal switch, and clearing | D1 | 13 |
-| D3 | modelx | The capped `__call__`: reuse, per thread, and the method that sets the cap | D2 | 2, 3, 5, 7, 10, 24, 31, 33, 38, 39 |
+| D3 | modelx | The capped `__call__`: reuse, per thread, and the method that sets the cap | D2 | 2, 3, 5, 7, 10, 24, 31, 33, 38, 39, 45 |
 | D4 | modelx | `del` and the discard-everything action under a cap | D3 | 11, 18, 21, 22 |
 | D5 | modelx | The ordering check and its setting | D4 | 4, 8, 25, 34 |
 | D6 | modelx | The handle, and the ItemSpace in use | D5 | 9, 21, 29, 30 |
@@ -3355,13 +3465,16 @@ fumitoh/modelx#320, into `feature/item-cap-d`.
   `_self._v_val = None` in `_mx_clear()`, with "Cannot assign None to long long". That is
   the reason E1 gives for writing `_mx_clear` anew from the compiled cache layout.
 
-**D3 (modelx): The capped `__call__`** (decisions 2, 3, 5, 7, 10, 24, 31, 33, 38, 39)
+**D3 (modelx): The capped `__call__`** (decisions 2, 3, 5, 7, 10, 24, 31, 33, 38, 39, 45)
 - In `_mx_sys.py`: the per-thread record and `BaseSpace._mx_state()` (section 6).
-- Generated for each parameterized Space class: the fields of the cap, of the per-thread
-  store and of the order of creation; today's creation code as a method; `__call__` as in
-  section 6, without the ordering check and returning the ItemSpace itself;
-  `_mx_set_item_cap()` and `_mx_item_cap`. The method checks the value, stores it, and
-  makes the per-thread store the first time a cap is set.
+- Generated for each parameterized Space class: the fields of the cap and of the per-thread
+  store; today's creation code as a method; `__call__` as in section 6, without the
+  ordering check and returning the ItemSpace itself; `_mx_set_item_cap()` and
+  `_mx_item_cap`. The method checks the value, stores it, and makes the per-thread store
+  the first time a cap is set.
+- The order of creation is the order of the dict of the thread and takes no field
+  (decision 45). The plan had fields for it, after the linked list of the prototypes; the
+  review of the PR compared the two (section 10.22).
 - A locked Space (decision 39): with the switch on, a locked Space and every Space below
   it are generated as today, without the cap code. Its `_mx_set_item_cap()` is the one of
   the base class, which raises.
@@ -3386,6 +3499,8 @@ fumitoh/modelx#320, into `feature/item-cap-d`.
 18, 21, 22)
 - The capped path of `__delitem__`, and `_mx_clear_items()` for a capped Space, as in
   section 6. They raise the generation of what they discard, which D6 reads.
+- `del` takes the key out of the dict of the thread, and with that out of the order of
+  creation (decision 45).
 - Tests: the table of section 5.11; `KeyError` for a key that the thread does not hold;
   after the action nothing is held, the objects are kept and reused; with cap `None` the
   dictionary is emptied; another thread's set is not touched.
@@ -3411,7 +3526,9 @@ fumitoh/modelx#320, into `feature/item-cap-d`.
   per Cells and `__getattr__` for the rest. It raises `ItemDiscardedError` when its
   ItemSpace was discarded, and marks the ItemSpace as in use during a call from outside.
 - `__call__`, `__delitem__` and `_mx_clear_items()` raise `ItemInUseError` where an
-  ItemSpace in use would be discarded.
+  ItemSpace in use would be discarded. `__call__` looks at the oldest ItemSpace before it
+  takes it out of the dict, so that nothing has changed when it raises; D3 takes it out in
+  one step (section 10.22).
 - With a cap `__call__` returns the handle, one per ItemSpace and generation. Without a cap
   it returns the ItemSpace itself, as today.
 - To settle in the PR: the name of the handle class, which is a new kind of generated name
@@ -3445,12 +3562,14 @@ where modelx does not have it.
 
 **E2 (modelx-cython): Typed request path**
 - C types for the fields and the local variables of the capped `__call__` and
-  `__delitem__`; the per-thread record as an extension class; the ordering check of a Space
-  with one integer parameter on C integers; the field of the cap declared `readonly`.
+  `__delitem__`; the per-thread record as an extension class, with its dict typed `dict`
+  (decision 45); the ordering check of a Space with one integer parameter on C integers;
+  the field of the cap declared `readonly`.
 - Tests and figures, for `BasicTerm_SC` as in section 10: a point under a cap of 1 within
   the variation of the uncapped model (57 µs in the session); a request for an ItemSpace
   that is held about 70 ns; the ordering check with several parameters, which the session
-  ran as logic only.
+  ran as logic only; a new key at the cap for caps of 1, 1,000 and 10,000, with the oldest
+  read by `next(iter(...))` and by a loop that stops at once (section 10.22).
 
 **E3 (modelx-cython): Typed handle**
 - The handle as an extension class, with its methods typed so that they call the compiled
@@ -3476,6 +3595,7 @@ where modelx does not have it.
   name the option from here on (agreed at the review of D1).
 - Golden files for the output with the option on, beside those of the default output.
 - A sample for threads in the documentation, after section 5.14.
+- What a large cap costs: the time of a new key grows with the cap (decision 45).
 - The release notes.
 - Decision 40: it merges once E3 is in. A model whose only parameterized Space has no
   child Space, such as `BasicTerm_SC`, is then served in both forms. The two refusals for
