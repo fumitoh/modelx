@@ -71,15 +71,12 @@ GEN_ATTR = '_mx_gen'
 CLEAR_METHOD = '_mx_clear'
 
 # The attributes that the cap code gives each object of such a class, with
-# the values that __init__ assigns. The templates of SpaceTranslator and
-# ThreadItems in _mx_sys.py write the names out.
+# the values that __init__ assigns. The templates of SpaceTranslator write
+# the names out.
 CAP_ATTRS = (
     (GEN_ATTR, '0'),
     ('_mx_cap', '0'),           # the cap of the Space, 0 for none
     ('_mx_tls', 'None'),        # the per-thread store of a Space with a cap
-    ('_mx_key', 'None'),        # the key under which a thread holds the object
-    ('_mx_older', 'None'),      # the ItemSpaces that the thread created just
-    ('_mx_newer', 'None'),      # before and just after it, among those held
 )
 
 
@@ -756,9 +753,11 @@ class SpaceTranslator(ParentTranslator):
     # the Space as above, with a single lookup as in the locked template.
     # With a cap they belong to the thread that asks for them: a thread
     # holds no more than the cap, and reuses the object of the oldest one it
-    # created for a key that it does not hold. A reused object is cleared
-    # and gets the new arguments. It keeps its References, and the
-    # ItemSpaces made from the object itself are dropped.
+    # created for a key that it does not hold. The dict of the thread has
+    # its keys in the order they were put in, so the first is the oldest.
+    # A reused object is cleared and gets the new arguments. It keeps its
+    # References, and the ItemSpaces made from the object itself are
+    # dropped.
     itemspace_methods_capped = textwrap.dedent("""\
     def _mx_copy_params({SELF}, other):
     {param_copies}
@@ -797,17 +796,14 @@ class SpaceTranslator(ParentTranslator):
         _mx_root = _mx_items.held.get(_mx_key)
         if _mx_root is None:
             if len(_mx_items.held) >= _mx_cap:
-                # Reuse the object of the oldest one the thread created
-                _mx_root = _mx_items.first
-                _mx_items.unlink(_mx_root)
-                del _mx_items.held[_mx_root._mx_key]
+                # Reuse the object of the oldest one the thread created,
+                # which is the first in its dict
+                _mx_root = _mx_items.held.pop(next(iter(_mx_items.held)))
                 _mx_root.{CLEAR_METHOD}()
                 _mx_root._mx_itemspaces.clear()
                 {SELF}._mx_assign_params(_mx_root, {args})
             else:
                 _mx_root = {SELF}._mx_new_item({args})
-            _mx_root._mx_key = _mx_key
-            _mx_items.link_last(_mx_root)
             _mx_items.held[_mx_key] = _mx_root
         return _mx_root
 

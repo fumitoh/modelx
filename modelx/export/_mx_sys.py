@@ -31,40 +31,16 @@ class ItemInUseError(RuntimeError):
 class ThreadItems:
     """The ItemSpaces that one thread holds for one Space with a cap
 
-    ``held`` maps the key of each to the ItemSpace. They are also kept in
-    the order they were created, oldest first, as a list that is linked
-    through the ItemSpaces themselves by ``_mx_older`` and ``_mx_newer``.
+    ``held`` maps the key of each to the ItemSpace. A dict keeps its keys
+    in the order they were put in, and a key is put in when its ItemSpace
+    is created or reused and never again while it is held. So the keys
+    are in the order of creation, and the first is the oldest.
     """
 
-    __slots__ = ('held', 'first', 'last')
+    __slots__ = ('held',)
 
     def __init__(self):
         self.held = {}
-        self.first = None       # the oldest created among those held
-        self.last = None        # the newest
-
-    def link_last(self, item):
-        """Put ``item`` into the order as the newest"""
-        item._mx_older = self.last
-        item._mx_newer = None
-        if self.last is None:
-            self.first = item
-        else:
-            self.last._mx_newer = item
-        self.last = item
-
-    def unlink(self, item):
-        """Take ``item`` out of the order, from any place in it"""
-        older, newer = item._mx_older, item._mx_newer
-        if older is None:
-            self.first = newer
-        else:
-            older._mx_newer = newer
-        if newer is None:
-            self.last = older
-        else:
-            newer._mx_older = older
-        item._mx_older = item._mx_newer = None
 
 
 def thread_items(store):
