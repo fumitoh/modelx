@@ -35,12 +35,17 @@ class ThreadItems:
     in the order they were put in, and a key is put in when its ItemSpace
     is created or reused and never again while it is held. So the keys
     are in the order of creation, and the first is the oldest.
+
+    ``free`` has the objects that hold no ItemSpace, because theirs was
+    deleted or discarded. They are reused, the last one first, before a
+    new object is created.
     """
 
-    __slots__ = ('held',)
+    __slots__ = ('held', 'free')
 
     def __init__(self):
         self.held = {}
+        self.free = []
 
 
 def thread_items(store):

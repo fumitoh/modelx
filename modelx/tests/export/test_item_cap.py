@@ -27,15 +27,18 @@ class of a parameterized Space:
 * a cap that ``_mx_set_item_cap(cap)`` sets and ``_mx_item_cap`` reads.
   With a cap, the ItemSpaces belong to the thread that asks for them. A
   thread holds no more than the cap, and a key that it does not hold
-  reuses the object of the oldest ItemSpace it created.
+  reuses the object of the oldest ItemSpace it created;
+* ``del space[args]`` and ``_mx_clear_items()`` that, under a cap, act on
+  the ItemSpaces of the calling thread. The objects are kept, and are
+  reused before a new one is created.
 
-Under a cap ``space[args]`` still returns the ItemSpace itself, an
-ItemSpace that was discarded can be asked for again, and ``del`` and
-``_mx_clear_items()`` do not reach the ItemSpaces of a thread yet.
+Under a cap ``space[args]`` still returns the ItemSpace itself, and an
+ItemSpace that was discarded or deleted can be asked for again.
 
 The design is in ``devnotes/007-ItemSpaceCapDesign.md``.
 """
 import ast
+import collections
 import importlib
 import inspect
 import pathlib
@@ -906,29 +909,45 @@ def test_the_sample_of_the_base_members(cap_sample, tmp_path, locked):
 CAPS = [1, 3, 50]       # 50 is more than the number of keys asked for
 
 
+def thread_record(space):
+    """What the calling thread has for ``space``: its ``ThreadItems``."""
+    mx_sys = importlib.import_module(type(space).__module__.rsplit(
+        '.', 1)[0].split('._m_')[0] + '._mx_sys')
+    return mx_sys.thread_items(space._mx_tls)
+
+
 def held_by_thread(space):
     """The keys the calling thread holds for ``space``, oldest created first.
 
     The dict of the thread has them in the order they were put in, which
     is the order of creation.
     """
-    mx_sys = importlib.import_module(type(space).__module__.rsplit(
-        '.', 1)[0].split('._m_')[0] + '._mx_sys')
-    return list(mx_sys.thread_items(space._mx_tls).held)
+    return list(thread_record(space).held)
+
+
+def free_of_thread(space):
+    """The objects of the calling thread that hold no ItemSpace.
+
+    The last one is the next to be reused.
+    """
+    return list(thread_record(space).free)
 
 
 class Specification:
-    """What a thread holds under a cap: the ``cap`` most recently created.
+    """What a thread holds under a cap: the ``cap`` most recently created
+    that were not deleted.
 
     ``ask`` says what the request has to return: the object that holds the
-    key, the object of the ItemSpace that is discarded for it, or
-    :obj:`None` for a new object.
+    key, the object that is reused for it, or :obj:`None` for a new
+    object. The object that is reused is that of the oldest ItemSpace when
+    the cap is reached, and else the last one that was freed.
     """
 
     def __init__(self, cap):
         self.cap = cap
         self.order = []         # the keys held, oldest created first
         self.objects = {}       # key -> the object that holds it
+        self.free = []          # the objects that hold no ItemSpace
 
     def ask(self, key):
         if key in self.objects:
@@ -936,6 +955,8 @@ class Specification:
         if len(self.order) >= self.cap:
             oldest = self.order.pop(0)
             return 'reused', self.objects.pop(oldest)
+        if self.free:
+            return 'reused', self.free.pop()
         return 'new', None
 
     def record(self, key, obj):
@@ -943,21 +964,39 @@ class Specification:
             self.order.append(key)
             self.objects[key] = obj
 
+    def delete(self, key):
+        """``del`` of a key that is held: its object is freed."""
+        self.order.remove(key)
+        self.free.append(self.objects.pop(key))
+
+    def clear(self):
+        """``_mx_clear_items()``: every object is freed, oldest first."""
+        self.free.extend(self.objects[key] for key in self.order)
+        del self.order[:]
+        self.objects.clear()
+
 
 @pytest.mark.parametrize('switched', list(SWITCHED), indirect=True)
 def test_capped_classes_have_the_cap_members(switched, request):
-    """The fields in ``__init__`` and ``__slots__``, and the three methods."""
+    """The fields in ``__init__`` and ``__slots__``, and the four methods."""
     variant = request.node.callspec.params['switched']
     locked = 'locked' in variant
     expected = CAPPED | (set() if locked else {'_c_L'})
     fields = ['_mx_gen', '_mx_cap', '_mx_tls']
-    members = ['_mx_new_item', '_mx_item_cap', '_mx_set_item_cap']
+    members = ['_mx_new_item', '_mx_item_cap', '_mx_set_item_cap',
+               '_mx_clear_items']
 
     for name, node in space_classes(switched).items():
         capped = name in expected
         defined = [n.name for n in node.body if isinstance(n, ast.FunctionDef)]
         for member in members:
             assert (member in defined) is capped, (name, member)
+        # del reads the cap, where the class has the cap code
+        delitem = method(node, '__delitem__')
+        if delitem is not None:
+            assert ('_mx_cap' in ast.unparse(delitem)) is capped, name
+        else:
+            assert not capped, name
         init = ast.unparse(method(node, '__init__'))
         for field in fields:
             assert (('_self.%s = ' % field) in init) is capped, (name, field)
@@ -973,7 +1012,9 @@ def test_capped_classes_have_the_cap_members(switched, request):
     model = switched.mx_model
     assert type(model.Flat)._mx_item_cap is base._mx_item_cap
     assert type(model.Flat)._mx_set_item_cap is base._mx_set_item_cap
+    assert type(model.Flat)._mx_clear_items is base._mx_clear_items
     assert type(model.P)._mx_item_cap is not base._mx_item_cap
+    assert type(model.P)._mx_clear_items is not base._mx_clear_items
 
 
 @pytest.mark.parametrize('switched', list(SWITCHED), indirect=True)
@@ -1459,6 +1500,17 @@ def test_a_locked_space_takes_no_cap(switched):
     thread.join(timeout=60)
     assert theirs == [items[3]]             # shared, not one for each thread
 
+    # del and _mx_clear_items() are today's
+    del locked[3]
+    with pytest.raises(KeyError):
+        del locked[3]
+    assert locked[3] is not items[3] and locked[3].val() == 6
+    assert (type(locked)._mx_clear_items
+            is switched._mx_sys.BaseSpace._mx_clear_items)
+    assert locked._mx_clear_items() is None
+    assert locked._mx_itemspaces == {}
+    assert locked[4] is not items[4] and locked[4].val() == 8
+
     # a Space of the same model that is not locked takes a cap
     model.P._mx_set_item_cap(1)
     assert model.P[1] is model.P[2]
@@ -1476,6 +1528,8 @@ def test_thread_items_are_one_for_each_thread(cap_sample, tmp_path):
     # a plain dict, whose order is the order of creation: no links
     assert type(mine.held) is dict and mine.held == {}
     assert not hasattr(mine, 'first') and not hasattr(mine, 'last')
+    # and the objects that hold no ItemSpace
+    assert type(mine.free) is list and mine.free == []
 
     theirs = []
     thread = threading.Thread(
@@ -1484,3 +1538,473 @@ def test_thread_items_are_one_for_each_thread(cap_sample, tmp_path):
     thread.join(timeout=60)
     assert len(theirs) == 1 and theirs[0] is not mine
     assert mx_sys.thread_items(threading.local()) is not mine
+
+
+# ---------------------------------------------------------------------------
+# del and _mx_clear_items() under a cap
+
+@pytest.mark.parametrize('switched', list(SWITCHED), indirect=True)
+def test_del_under_a_cap_discards_one_itemspace(switched):
+    """The table of section 5.11 of the design note, with a cap of 3."""
+    model = switched.mx_model
+    space = model.P
+    space._mx_set_item_cap(3)
+    one, two, three = space[1], space[2], space[3]
+    assert [item.val() for item in (one, two, three)] == [10, 20, 30]
+    assert two.at(4) == 6
+    made = two[9]                           # an ItemSpace made from the object
+    assert made.val() == 90
+    del model.log[:]
+
+    del space[2]
+    assert held_by_thread(space) == [1, 3]
+    assert free_of_thread(space) == [two]   # 3 objects, one of them free
+    # its values went at once, and its generation is raised
+    assert (two._has_val, two._v_val, two._v_at) == (False, None, {})
+    assert two._mx_itemspaces == {}
+    assert two._mx_gen == 1
+    # 1 and 3 are untouched: the same objects, nothing calculated again
+    assert space[1] is one and space[3] is three
+    assert [one.val(), three.val()] == [10, 30]
+    assert (one._mx_gen, three._mx_gen) == (0, 0)
+    assert made.val() == 90                 # what the script kept answers
+    assert model.log == []
+
+    four = space[4]
+    assert four is two                      # the object that was P[2]
+    assert held_by_thread(space) == [1, 3, 4]
+    assert free_of_thread(space) == []
+    assert (four.i, four.val(), four.at(4)) == (4, 40, 8)
+    assert model.log == [('val', 4), ('at', 4, 4)]
+
+    assert space[5] is one                  # the oldest created, 1, went
+    assert held_by_thread(space) == [3, 4, 5]
+    assert space[6] is three
+    assert held_by_thread(space) == [4, 5, 6]
+    assert [space[i].val() for i in (4, 5, 6)] == [40, 50, 60]
+    assert not space._mx_itemspaces         # nothing is in the dictionary
+
+
+@pytest.mark.parametrize('switched', ['on', 'on_noslots'], indirect=True)
+def test_del_of_a_key_the_thread_does_not_hold(switched):
+    """``KeyError``, as for a key that does not exist today."""
+    model = switched.mx_model
+    space = model.P
+    space._mx_set_item_cap(2)
+    for i in (1, 2, 3):                     # 1 is discarded for 3
+        space[i].val()
+    assert held_by_thread(space) == [2, 3]
+
+    for key in (9, 1):                      # never created, and discarded
+        with pytest.raises(KeyError) as error:
+            del space[key]
+        assert error.value.args == (key,)
+    del space[3]
+    with pytest.raises(KeyError):           # deleted already
+        del space[3]
+    # a refused del changes nothing
+    assert held_by_thread(space) == [2]
+    assert len(free_of_thread(space)) == 1
+    assert space[2].val() == 20
+
+    # two parameters: the key is the one that del is given, as today
+    pairs = model.Q
+    pairs._mx_set_item_cap(2)
+    item = pairs[1]                         # held as (1, 2), by the default
+    assert held_by_thread(pairs) == [(1, 2)]
+    with pytest.raises(KeyError):
+        del pairs[1]
+    del pairs[1, 2]
+    assert held_by_thread(pairs) == []
+    assert pairs[3, 4] is item and item.val() == 12
+
+
+@pytest.mark.parametrize('cap', [1, 3, 1000])
+@pytest.mark.parametrize('switched', ['on', 'on_noslots'], indirect=True)
+def test_ask_use_del_runs_on_one_object(switched, cap):
+    """What lifelib's run scripts do after each point, whatever the cap."""
+    model = switched.mx_model
+    space = model.P
+    space._mx_set_item_cap(cap)
+
+    def run():
+        objects = []
+        for key in range(40):
+            item = space[key]
+            if all(item is not obj for obj in objects):
+                objects.append(item)
+            assert (item.i, item.val(), item.at(1)) == (key, 10 * key, key + 1)
+            del space[key]
+            assert held_by_thread(space) == []
+        return objects
+
+    mine = run()
+    assert len(mine) == 1
+    # every point was calculated, in the one object
+    assert model.log == [
+        entry for key in range(40) for entry in (('val', key), ('at', key, 1))]
+
+    with ThreadPoolExecutor(1) as pool:     # and in a thread of its own
+        theirs = pool.submit(run).result(timeout=60)
+    assert len(theirs) == 1 and theirs[0] is not mine[0]
+
+
+@pytest.mark.parametrize('switched', ['on', 'on_noslots'], indirect=True)
+def test_a_deleted_itemspace_can_be_asked_for_again(switched):
+    """It is calculated again. Nothing refuses the request yet."""
+    model = switched.mx_model
+    space = model.P
+    space._mx_set_item_cap(3)
+    one, two = space[1], space[2]
+    assert (one.val(), two.val()) == (10, 20)
+    del space[1]
+    del model.log[:]
+
+    again = space[1]
+    assert again is one                     # the object that was freed
+    assert again._mx_gen == 2               # cleared by del, and for reuse
+    assert again.val() == 10
+    assert model.log == [('val', 1)]
+    assert held_by_thread(space) == [2, 1]  # it is the newest created now
+
+
+@pytest.mark.parametrize('switched', ['on', 'on_noslots'], indirect=True)
+def test_the_last_one_freed_is_the_first_reused(switched):
+    """Before a new object is created, and before the cap is reached."""
+    space = switched.mx_model.P
+    space._mx_set_item_cap(5)
+    one, two, three, four = (space[i] for i in (1, 2, 3, 4))
+    del space[2]
+    del space[3]
+    assert free_of_thread(space) == [two, three]
+
+    assert space[5] is three
+    assert space[6] is two
+    assert held_by_thread(space) == [1, 4, 5, 6]
+    seven = space[7]                        # none is free: a fifth object
+    assert all(seven is not obj for obj in (one, two, three, four))
+    assert space[8] is one                  # the cap is reached
+    assert held_by_thread(space) == [4, 5, 6, 7, 8]
+    assert [space[i].val() for i in (4, 5, 6, 7, 8)] == [40, 50, 60, 70, 80]
+
+
+@pytest.mark.parametrize('switched', ['on', 'on_noslots'], indirect=True)
+def test_the_cap_is_tested_before_the_free_list(switched):
+    """A free object is not taken where the thread is at its cap.
+
+    It shows only when the cap is lowered during a run, which it is not
+    meant to be: with the free object taken first, the thread would hold
+    one more than the cap.
+    """
+    space = switched.mx_model.P
+    space._mx_set_item_cap(3)
+    one, two, three = space[1], space[2], space[3]
+    del space[2]
+    space._mx_set_item_cap(2)
+
+    four = space[4]
+    assert four is one                      # the oldest goes
+    assert held_by_thread(space) == [3, 4]
+    assert free_of_thread(space) == [two]
+    assert (four.val(), space[3].val()) == (40, 30)
+
+
+@pytest.mark.parametrize('switched', list(SWITCHED), indirect=True)
+def test_clear_items_under_a_cap(switched):
+    """Nothing is held after it, and the objects are kept and reused."""
+    model = switched.mx_model
+    space = model.P
+    space._mx_set_item_cap(3)
+    assert space._mx_clear_items() is None  # when the thread holds none
+    assert held_by_thread(space) == [] and free_of_thread(space) == []
+
+    items = [space[i] for i in (1, 2, 3)]
+    assert [item.val() for item in items] == [10, 20, 30]
+    assert items[2].at(5) == 8
+    made = items[2][6]                      # an ItemSpace made from the object
+    assert made.val() == 60
+    del model.log[:]
+
+    assert space._mx_clear_items() is None
+    assert held_by_thread(space) == []
+    assert free_of_thread(space) == items   # kept, in the order of creation
+    # the generation is raised at once, and the values go with the reuse
+    assert [item._mx_gen for item in items] == [1, 1, 1]
+    assert [item._has_val for item in items] == [True, True, True]
+    assert model.log == []                  # the action calculates nothing
+    for key in (1, 2, 3):
+        with pytest.raises(KeyError):
+            del space[key]
+
+    # asked for again, an ItemSpace is calculated again, in a kept object
+    again = space[3]
+    assert again is items[2]                # the last one freed
+    assert (again._mx_gen, again._has_val, again._v_at) == (2, False, {})
+    assert again._mx_itemspaces == {}       # and what was made from it
+    assert (again.val(), again.at(5)) == (30, 8)
+    assert model.log == [('val', 3), ('at', 3, 5)]
+    assert [space[i] for i in (7, 8)] == [items[1], items[0]]
+    assert held_by_thread(space) == [3, 7, 8]
+    assert [space[i].val() for i in (3, 7, 8)] == [30, 70, 80]
+    assert space[9] is items[2]             # the cap is reached: no new object
+    assert held_by_thread(space) == [7, 8, 9]
+
+    # twice in a row
+    space._mx_clear_items()
+    space._mx_clear_items()
+    assert held_by_thread(space) == []
+    assert sorted(map(id, free_of_thread(space))) == sorted(map(id, items))
+    assert not space._mx_itemspaces         # nothing is in the dictionary
+
+    # a Space with two parameters
+    pairs = model.Q
+    pairs._mx_set_item_cap(2)
+    kept = [pairs[1], pairs[3, 4]]
+    pairs._mx_clear_items()
+    assert held_by_thread(pairs) == []
+    assert [pairs[5, 6], pairs[1]] == [kept[1], kept[0]]
+    assert [pairs[5, 6].val(), pairs[1].val()] == [30, 2]
+
+
+@pytest.mark.parametrize('switched', list(SWITCHED), indirect=True)
+def test_clear_items_without_a_cap_empties_the_dictionary(switched):
+    """As the one of the base class does, for every thread."""
+    model = switched.mx_model
+    space, pairs = model.P, model.Q
+    assert space._mx_clear_items() is None  # when there is none
+
+    kept = [space[i] for i in (1, 2, 3)]
+    assert [item.val() for item in kept] == [10, 20, 30]
+    kept_pairs = [pairs[1], pairs[3, 4]]
+    theirs = []
+    thread = threading.Thread(target=lambda: theirs.append(space[7]))
+    thread.start()
+    thread.join(timeout=60)
+    assert list(space._mx_itemspaces) == [1, 2, 3, 7]
+    del model.log[:]
+
+    assert space._mx_clear_items() is None
+    assert space._mx_itemspaces == {}
+    assert space._mx_tls is None            # no per-thread store is made
+    for key in (1, 2, 3, 7):
+        with pytest.raises(KeyError):
+            del space[key]
+    # an object that the script kept is as it was
+    assert [item._mx_gen for item in kept] == [0, 0, 0]
+    assert [item.val() for item in kept] == [10, 20, 30]
+    assert model.log == []
+    # it is for one Space
+    assert [pairs[1], pairs[3, 4]] == kept_pairs
+
+    # asked for again, each is a new object, for the other thread as well
+    again = [space[i] for i in (1, 2, 3)]
+    assert all(new is not old for new, old in zip(again, kept))
+    assert space[7] is not theirs[0]
+    assert [item.val() for item in again] == [10, 20, 30]
+    assert model.log == [('val', 1), ('val', 2), ('val', 3)]
+
+    pairs._mx_clear_items()
+    assert pairs._mx_itemspaces == {}
+    assert pairs[1] is not kept_pairs[0] and pairs[1].val() == 2
+
+
+@pytest.mark.parametrize('switched', ['on', 'on_noslots'], indirect=True)
+def test_clear_items_when_the_cap_was_changed_later(switched):
+    """The cap is meant to be set before any ItemSpace exists.
+
+    Where it was not: under a cap, ``del`` and ``_mx_clear_items()`` leave
+    the ItemSpaces that were made without one, and without a cap
+    ``_mx_clear_items()`` also discards what the thread holds from a cap.
+    """
+    space = switched.mx_model.P
+    made = [space[i] for i in (1, 2)]       # without a cap
+    space._mx_set_item_cap(2)
+    held = [space[i] for i in (1, 5)]
+    assert all(a is not b for a in held for b in made)
+
+    with pytest.raises(KeyError):           # the thread does not hold 2
+        del space[2]
+    space._mx_clear_items()
+    assert held_by_thread(space) == []
+    assert list(space._mx_itemspaces) == [1, 2]     # left alone
+
+    # the objects are reused, the last one freed first
+    assert [space[i] for i in (1, 5)] == held[::-1]
+    held = [space[i] for i in (1, 5)]
+    space._mx_set_item_cap(None)
+    assert [space[i] for i in (1, 2)] == made       # found again
+    space._mx_clear_items()
+    assert space._mx_itemspaces == {}
+    assert held_by_thread(space) == []
+    assert len(free_of_thread(space)) == 2
+
+    space._mx_set_item_cap(2)
+    again = space[1]
+    assert any(again is item for item in held)
+    assert again.val() == 10
+
+
+@pytest.mark.parametrize('cap', [1, 2, 3, 5, 8, 40])
+@pytest.mark.parametrize('switched', ['on', 'on_noslots'], indirect=True)
+def test_random_requests_and_deletions_follow_the_specification(switched, cap):
+    """3,000 steps of asking, ``del`` and ``_mx_clear_items()``."""
+    model = switched.mx_model
+    rng = random.Random(1000 + cap)
+    for space, keys, value in (
+            (model.P, list(range(max(12, 2 * cap))), lambda key: 10 * key),
+            (model.Q, [(a, b) for a in range(6) for b in range(3)],
+             lambda key: key[0] * key[1])):
+        space._mx_set_item_cap(cap)
+        spec = Specification(cap)
+        objects = []
+        steps = collections.Counter()
+        for _ in range(3000):
+            step = rng.random()
+            if step < 0.70:
+                key = rng.choice(keys)
+                kind, expected = spec.ask(key)
+                item = space[key]
+                if kind == 'new':
+                    assert all(item is not obj for obj in objects)
+                    objects.append(item)
+                else:
+                    assert item is expected
+                spec.record(key, item)
+                assert item.val() == value(key)
+                steps[kind] += 1
+            elif step < 0.97:
+                if spec.order and rng.random() < 0.8:
+                    key = rng.choice(spec.order)
+                else:
+                    key = rng.choice(keys)
+                if key in spec.objects:
+                    spec.delete(key)
+                    del space[key]
+                    steps['deleted'] += 1
+                else:
+                    with pytest.raises(KeyError):
+                        del space[key]
+                    steps['not held'] += 1
+            else:
+                spec.clear()
+                space._mx_clear_items()
+                steps['cleared'] += 1
+            assert held_by_thread(space) == spec.order
+            assert free_of_thread(space) == spec.free
+            assert len(objects) <= cap
+        # every kind of step was taken
+        assert all(steps[kind] > 20 for kind in (
+            'held', 'reused', 'deleted', 'not held', 'cleared')), steps
+        assert 1 <= len(objects) <= min(cap, len(keys))
+
+
+# -- threads
+
+def expected_chunk_total(k):
+    """What ``chunk_total`` gives for chunk ``k``."""
+    part = 0.0
+    for i in range(k * CHUNK, (k + 1) * CHUNK):
+        part += 10 * i * 0.1 + 0.5 * i * 3 * 1 + (i + 2)
+    return part
+
+
+@pytest.mark.parametrize('n_threads', [1, 4, 8])
+@pytest.mark.parametrize('release', ['del', 'clear'])
+@pytest.mark.parametrize('switched', ['on', 'on_noslots'], indirect=True)
+def test_each_thread_frees_its_own_itemspaces(switched, release, n_threads):
+    """``del`` after each point, or ``_mx_clear_items()`` after each chunk.
+
+    A thread frees what it holds and nothing else, so no thread has more
+    objects than it needs and the total is the same.
+    """
+    space = switched.mx_model.P
+    space._mx_set_item_cap(3)               # before the threads start
+    seen = {}
+
+    def chunk(k):
+        total = 0.0
+        used = seen.setdefault(threading.get_ident(), [])
+        for i in range(k * CHUNK, (k + 1) * CHUNK):
+            item = space[i]
+            if all(item is not obj for obj in used):
+                used.append(item)
+            assert item.i == i
+            total += item.val() * 0.1 + item.both(3) + item.at(2)
+            if release == 'del':
+                del space[i]
+        if release == 'clear':
+            space._mx_clear_items()
+        assert held_by_thread(space) == []
+        return total
+
+    with ThreadPoolExecutor(n_threads) as pool:
+        futures = [pool.submit(chunk, k) for k in range(N_POINTS // CHUNK)]
+        total = 0.0
+        for future in futures:
+            total += future.result(timeout=120)
+
+    expected = 0.0
+    for k in range(N_POINTS // CHUNK):
+        expected += expected_chunk_total(k)
+    assert total == expected
+
+    assert 1 <= len(seen) <= n_threads
+    objects = [obj for used in seen.values() for obj in used]
+    assert len(set(map(id, objects))) == len(objects)   # none is shared
+    for used in seen.values():
+        # one object does for "ask, use, del", and a chunk fills the cap
+        assert len(used) == (1 if release == 'del' else 3)
+    assert not space._mx_itemspaces
+
+
+@pytest.mark.parametrize('switched', ['on', 'on_noslots'], indirect=True)
+def test_del_and_clear_items_are_for_the_calling_thread(switched):
+    """Another thread's ItemSpaces are not touched, and not found."""
+    model = switched.mx_model
+    space = model.P
+    space._mx_set_item_cap(4)
+    mine = [space[i] for i in (1, 2, 3)]
+    assert [item.val() for item in mine] == [10, 20, 30]
+
+    def delete(key):
+        try:
+            del space[key]
+        except KeyError as error:
+            return error.args
+        return 'deleted'
+
+    with ThreadPoolExecutor(1) as pool:     # one other thread, kept alive
+        def other(function, *args):
+            return pool.submit(function, *args).result(timeout=60)
+
+        # the other thread does not hold what this one holds
+        assert other(delete, 1) == (1,)
+        assert held_by_thread(space) == [1, 2, 3]
+
+        # it creates and deletes its own
+        theirs = other(lambda: [space[i] for i in (1, 2, 3)])
+        assert all(a is not b for a in theirs for b in mine)
+        assert other(lambda: [item.val() for item in theirs]) == [10, 20, 30]
+        assert other(delete, 1) == 'deleted'
+        assert other(held_by_thread, space) == [2, 3]
+        assert held_by_thread(space) == [1, 2, 3]
+        assert [space[i] for i in (1, 2, 3)] == mine
+        del model.log[:]
+        assert [item.val() for item in mine] == [10, 20, 30]
+
+        # this thread deletes one of its own and then discards all
+        del space[2]
+        assert other(held_by_thread, space) == [2, 3]
+        space._mx_clear_items()
+        assert held_by_thread(space) == []
+        assert other(held_by_thread, space) == [2, 3]
+        assert other(lambda: [space[i] for i in (2, 3)]) == theirs[1:]
+        assert other(lambda: [item.val() for item in theirs[1:]]) == [20, 30]
+        assert model.log == []              # nothing was calculated again
+
+        # the other thread discards all of its own
+        again = [space[i] for i in (5, 6)]
+        assert other(space._mx_clear_items) is None
+        assert other(held_by_thread, space) == []
+        assert held_by_thread(space) == [5, 6]
+        assert [space[i] for i in (5, 6)] == again

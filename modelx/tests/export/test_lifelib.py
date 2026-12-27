@@ -281,3 +281,42 @@ def test_basicterm_sc_item_cap(basicterm_sc, tmp_path, cap):
     assert len(objects) == cap
     assert len(plain._mx_itemspaces) == 40
     assert not capped._mx_itemspaces
+
+
+@pytest.mark.parametrize('release', ['del', 'clear'])
+def test_basicterm_sc_item_cap_release(basicterm_sc, tmp_path, release):
+    """``del`` and ``_mx_clear_items()`` under a cap keep the objects.
+
+    ``del`` after each model point is what lifelib's run scripts do. With
+    it one object serves every point, whatever the cap. With
+    ``_mx_clear_items()`` after every five points, five objects do.
+    """
+    from test_locked_spaces import import_export
+
+    plain = import_export(
+        basicterm_sc, tmp_path, 'BasicTerm_SC_plain').mx_model.Projection
+    capped = import_export(
+        basicterm_sc, tmp_path, 'BasicTerm_SC_' + release,
+        use_item_cap=True).mx_model.Projection
+    capped._mx_set_item_cap(10)
+
+    objects = []
+    for point_id in range(1, 41):
+        expected = plain[point_id]
+        item = capped[point_id]
+        if all(item is not obj for obj in objects):
+            objects.append(item)
+
+        assert item.pv_net_cf() == expected.pv_net_cf()
+        pd.testing.assert_frame_equal(item.result_pv(), expected.result_pv())
+        for t in (0, 1, 60, 120):
+            assert item.pols_if(t) == expected.pols_if(t)
+            assert item.net_cf(t) == expected.net_cf(t)
+
+        if release == 'del':
+            del capped[point_id]
+        elif point_id % 5 == 0:
+            capped._mx_clear_items()
+
+    assert len(objects) == (1 if release == 'del' else 5)
+    assert not capped._mx_itemspaces
