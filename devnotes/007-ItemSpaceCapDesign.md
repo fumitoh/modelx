@@ -3465,35 +3465,81 @@ fumitoh/modelx#320, into `feature/item-cap-d`.
   `_self._v_val = None` in `_mx_clear()`, with "Cannot assign None to long long". That is
   the reason E1 gives for writing `_mx_clear` anew from the compiled cache layout.
 
-**D3 (modelx): The capped `__call__`** (decisions 2, 3, 5, 7, 10, 24, 31, 33, 38, 39, 45)
-- In `_mx_sys.py`: the per-thread record and `BaseSpace._mx_state()` (section 6).
-- Generated for each parameterized Space class: the fields of the cap and of the per-thread
-  store; today's creation code as a method; `__call__` as in section 6, without the
-  ordering check and returning the ItemSpace itself; `_mx_set_item_cap()` and
-  `_mx_item_cap`. The method checks the value, stores it, and makes the per-thread store
-  the first time a cap is set.
+**D3 (modelx): The capped `__call__`** (decisions 2, 3, 5, 7, 10, 24, 31, 33, 38, 39, 45).
+Done: fumitoh/modelx#322, into `feature/item-cap-d`.
+- In `_mx_sys.py`, 32 lines: `ThreadItems`, the record of one thread for one Space, which
+  holds the dict `held`; and `thread_items(store)`, which gives the calling thread its own
+  record in the per-thread store of a Space.
+  - One deviation from the plan, which had the second as `BaseSpace._mx_state()`. A method
+    of `BaseSpace` that reads the new field `_mx_tls` would stop modelx-cython from
+    compiling `_mx_sys.py`, for every export, until its `_mx_sys.pxd` declares the field.
+    The function takes the store and reads no field of a Space.
+- Generated for each parameterized Space class that is not locked, 99 lines added to
+  `exporter.py` and 6 changed:
+  - the fields `_mx_cap`, which is 0 for no cap, and `_mx_tls`, the per-thread store;
+  - `_mx_new_item()`, today's creation code as a method;
+  - `__call__` as in section 6, without the ordering check, the free list and the handle.
+    It returns the ItemSpace itself;
+  - `_mx_item_cap` and `_mx_set_item_cap(cap)`. The cap is `None` or a positive `int`.
+    Anything else, `True` and `False` included, raises `ValueError` and changes nothing.
+    The method stores the value, and makes the per-thread store the first time a cap is
+    set, so that it exists before any thread uses the Space.
 - The order of creation is the order of the dict of the thread and takes no field
   (decision 45). The plan had fields for it, after the linked list of the prototypes; the
   review of the PR compared the two (section 10.22).
+- Names fixed here: `ThreadItems`, `thread_items` and its `held`, where section 6 has
+  `_TState`, `_mx_state` and `cache`; `_mx_cap`, `_mx_tls` and `_mx_new_item`, which are
+  the placeholders of section 6; and `_mx_items`, the local variable of the generated
+  methods that holds the record of the thread, where the sketches have `st`.
+- Settled here, the point that D2 left: when an object is reused, the ItemSpaces that were
+  made from the object itself, such as `P[1][5]`, are dropped. A reused object is then as
+  a new one.
 - A locked Space (decision 39): with the switch on, a locked Space and every Space below
   it are generated as today, without the cap code. Its `_mx_set_item_cap()` is the one of
   the base class, which raises.
-- To settle in the PR: whether reuse empties the ItemSpaces that were made from the
-  reused object itself, such as `P[1][5]`, which `_mx_clear()` leaves alone (see D2).
-- Tests:
-  - cap `None`: the same objects and values as today;
+- Not there before D4 to D6, under a cap: a reference that a script keeps to an ItemSpace
+  that was reused reads the values of another key, with no error; nothing stops a formula
+  from asking for more keys than the cap holds; an ItemSpace that was discarded can be
+  asked for again; and `del` and `_mx_clear_items()` do not reach the ItemSpaces of a
+  thread.
+- Tests, 94 in `test_item_cap.py` and one for lifelib:
+  - cap `None`: the same objects and values as today, with the dictionary read once;
   - caps 1, 3 and one larger than the number of keys: every value equals the uncapped
     one, no thread has more than the cap, the oldest created goes, and an ItemSpace that is
-    held is returned as it is;
-  - a formula that raises in the middle of a point, then the next point is right. This was
-    reasoned and not run in the session;
-  - `_mx_set_item_cap`: `ValueError` for 0, -1, `True`, 1.5 and `"1"`;
-  - 4 and 8 threads: each thread has its own set, and the totals do not depend on the
-    number of threads;
-  - lifelib `BasicTerm_SC` under caps 1 and 10 gives the values of the uncapped export;
+    held is returned as it is, each step against a plain specification;
+  - 2,000 random requests for caps 1, 2, 3, 5 and 8, and a run of 4,000 new keys at caps
+    1, 7 and 64;
+  - a formula that raises in the middle of a point, then the next point is right. The
+    session had reasoned this and not run it;
+  - `_mx_set_item_cap`: `ValueError` for 0, -1, `True`, `False`, 1.5, 2.0, `"1"` and a
+    list;
+  - 1, 4 and 8 threads: each thread has its own set, no object is shared, and the total is
+    the same to the last bit. Two threads that ask for one key get two objects;
+  - lifelib `BasicTerm_SC` under caps 1 and 10: 40 model points give the values of the
+    default export, in 1 and in 10 objects;
   - a locked parameterized Space exported with the switch: its ItemSpaces are created
-    without a cap, under the lock, with today's values; `_mx_item_cap` is `None` and the
-    method raises; an unlocked Space of the same model takes a cap.
+    without a cap and shared by the threads, with today's values; `_mx_item_cap` is `None`
+    and the method raises; an unlocked Space of the same model takes a cap.
+  - Broken in ten ways in a copy, the change was caught each time.
+- Measured on the exported `BasicTerm_SC`, 2,000 model points, Python 3.13:
+
+  | | µs per point | Memory held |
+  | --- | ---: | ---: |
+  | Today, each point deleted after use | 858 | |
+  | Today, no point deleted | | 373 MB |
+  | The switch on and no cap, each point deleted | 857 | 373 MB with none deleted |
+  | Cap 1 | 794 | 0.3 MB |
+  | Cap 10 | 801 | 2.0 MB |
+  | Cap 1,000 | 826 | |
+
+  A request for an ItemSpace that exists takes 92 ns today, 112 ns with the switch on and
+  no cap, and about 180 ns under a cap.
+- The exported source: with the switch off, only `_mx_sys.py` changes, by the 32 lines.
+  With it on, the generated module of `BasicTerm_SC` has 1,372 lines, against 1,268 with
+  it off.
+- modelx-cython needed no change: its `main` at `14863cf` compiles a default export that
+  holds the new `_mx_sys.py`, and its tests pass against it (259 passed). An export made
+  with the switch on is still refused by mx2cy, as D2 found, until E1.
 
 **D4 (modelx): `del` and the discard-everything action under a cap** (decisions 11,
 18, 21, 22)
