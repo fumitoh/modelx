@@ -757,8 +757,7 @@ class SpaceTranslator(ParentTranslator):
     # its keys in the order they were put in, so the first is the oldest.
     # A reused object is cleared and gets the new arguments. It keeps its
     # References, and the ItemSpaces made from the object itself are
-    # dropped. An object whose ItemSpace _mx_clear_items() discarded holds
-    # none, and is reused before a new object is created.
+    # dropped.
     itemspace_methods_capped = textwrap.dedent("""\
     def _mx_copy_params({SELF}, other):
     {param_copies}
@@ -800,13 +799,6 @@ class SpaceTranslator(ParentTranslator):
                 # Reuse the object of the oldest one the thread created,
                 # which is the first in its dict
                 _mx_root = _mx_items.held.pop(next(iter(_mx_items.held)))
-                _mx_root.{CLEAR_METHOD}()
-                _mx_root._mx_itemspaces.clear()
-                {SELF}._mx_assign_params(_mx_root, {args})
-            elif _mx_items.free:
-                # Reuse an object that holds no ItemSpace, the last one
-                # that was freed
-                _mx_root = _mx_items.free.pop()
                 _mx_root.{CLEAR_METHOD}()
                 _mx_root._mx_itemspaces.clear()
                 {SELF}._mx_assign_params(_mx_root, {args})
@@ -875,9 +867,9 @@ class SpaceTranslator(ParentTranslator):
     #
     # _mx_clear_items() discards what the calling thread holds, and without
     # a cap it empties the dictionary of the Space as the one of BaseSpace
-    # does. The objects of the thread are kept for reuse. Their values stay
-    # until then, which makes the call cheap, but their generation is
-    # raised at once.
+    # does. The objects of the thread are dropped, not kept for reuse, and
+    # their generation is raised. Each refers to itself, so its memory is
+    # released when the garbage collector finds it, not by this call.
     cap_methods = textwrap.dedent("""\
     @property
     def _mx_item_cap({SELF}):
@@ -902,7 +894,6 @@ class SpaceTranslator(ParentTranslator):
             _mx_items = _mx_sys.thread_items({SELF}._mx_tls)
             for _mx_root in _mx_items.held.values():
                 _mx_root.{GEN_ATTR} += 1
-            _mx_items.free.extend(_mx_items.held.values())
             _mx_items.held.clear()
         if {SELF}._mx_cap <= 0:
             # No cap: the ItemSpaces of the Space, shared by the threads

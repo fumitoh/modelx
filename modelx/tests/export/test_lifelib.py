@@ -290,7 +290,7 @@ def test_basicterm_sc_item_cap_release(basicterm_sc, tmp_path, release):
     ``del`` after each model point is what lifelib's run scripts do. Under
     a cap it does nothing, so the script runs unchanged and the cap holds
     its ten ItemSpaces. With ``_mx_clear_items()`` after every five
-    points, five objects serve every point.
+    points, the cap is never reached and each point has a new object.
     """
     from test_locked_spaces import import_export
 
@@ -319,5 +319,5 @@ def test_basicterm_sc_item_cap_release(basicterm_sc, tmp_path, release):
         elif point_id % 5 == 0:
             capped._mx_clear_items()
 
-    assert len(objects) == (10 if release == 'del' else 5)
+    assert len(objects) == (10 if release == 'del' else 40)
     assert not capped._mx_itemspaces
