@@ -836,6 +836,19 @@ class SpaceTranslator(ParentTranslator):
         del {SELF}._mx_itemspaces[item]
     """).format(SELF=SELF_NAME)
 
+    # With the cap code. Under a cap del does nothing, for any key and
+    # without an error. The cap bounds the memory, so del has no use of its
+    # own there, and a script that deletes each ItemSpace after use runs
+    # unchanged. The ItemSpace stays with its thread until the cap discards
+    # it in its turn, or _mx_clear_items() does.
+    delitem_capped = textwrap.dedent("""\
+    def __delitem__({SELF}, item):
+        # Under a cap this does nothing, whatever the key. The ItemSpaces
+        # of a thread go when the cap or _mx_clear_items() discards them
+        if {SELF}._mx_cap <= 0:
+            del {SELF}._mx_itemspaces[item]
+    """).format(SELF=SELF_NAME)
+
     # Generated with the cap code, for the class of a parameterized Space.
     # It makes the Cells of one object calculate again: the caches are
     # emptied by the statements that __init__ assigns them with, so that
@@ -851,6 +864,12 @@ class SpaceTranslator(ParentTranslator):
     # place of the members of _mx_sys.BaseSpace, which answer for a Space
     # without a cap to set. The per-thread store is made here, the first
     # time a cap is set, so that it exists before any thread uses the Space.
+    #
+    # _mx_clear_items() discards what the calling thread holds, and without
+    # a cap it empties the dictionary of the Space as the one of BaseSpace
+    # does. The objects of the thread are dropped, not kept for reuse, and
+    # their generation is raised. Each refers to itself, so its memory is
+    # released when the garbage collector finds it, not by this call.
     cap_methods = textwrap.dedent("""\
     @property
     def _mx_item_cap({SELF}):
@@ -867,6 +886,18 @@ class SpaceTranslator(ParentTranslator):
         if _mx_cap > 0 and {SELF}._mx_tls is None:
             {SELF}._mx_tls = _mx_sys.threading.local()
         {SELF}._mx_cap = _mx_cap
+
+    def _mx_clear_items({SELF}):
+        if {SELF}._mx_tls is not None:
+            # The Space has a cap, or had one: the ItemSpaces that the
+            # calling thread holds
+            _mx_items = _mx_sys.thread_items({SELF}._mx_tls)
+            for _mx_root in _mx_items.held.values():
+                _mx_root.{GEN_ATTR} += 1
+            _mx_items.held.clear()
+        if {SELF}._mx_cap <= 0:
+            # No cap: the ItemSpaces of the Space, shared by the threads
+            {SELF}._mx_itemspaces.clear()
     """)
 
     def __init__(self, parent: BaseParent, io_manager: DataManager,
@@ -1013,7 +1044,7 @@ class SpaceTranslator(ParentTranslator):
                 param_assigns=textwrap.indent(
                     self.param_assigns(attrs.params), ' ' * 4)
             )
-            delitem = self.delitem_asis
+            delitem = self.delitem_capped if capped else self.delitem_asis
 
             if capped:
                 for name, value in CAP_ATTRS:
@@ -1022,14 +1053,15 @@ class SpaceTranslator(ParentTranslator):
                     slot_names.append(name)
                 class_names.update([
                     '_mx_new_item', CLEAR_METHOD,
-                    '_mx_item_cap', '_mx_set_item_cap'])
+                    '_mx_item_cap', '_mx_set_item_cap', '_mx_clear_items'])
                 delitem += "\n" + self.clear_method.format(
                     SELF=SELF_NAME, GEN_ATTR=GEN_ATTR,
                     CLEAR_METHOD=CLEAR_METHOD,
                     cache_assigns=textwrap.indent(
                         "\n".join(cache_assigns), ' ' * 4)
                 ).rstrip() + "\n"
-                delitem += "\n" + self.cap_methods.format(SELF=SELF_NAME)
+                delitem += "\n" + self.cap_methods.format(
+                    SELF=SELF_NAME, GEN_ATTR=GEN_ATTR)
         else:
             itemspace_dict = ''
             itemspace_methods = ''
