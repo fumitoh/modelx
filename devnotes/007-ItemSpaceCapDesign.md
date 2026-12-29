@@ -3633,20 +3633,49 @@ Done: fumitoh/modelx#322, into `feature/item-cap-d`.
   with the switch on is still refused by mx2cy, as D2 found, until E1.
 
 **D4 (modelx): The discard-everything action under a cap, and `del`** (decisions 11,
-21, 22, 46, 47)
-- `_mx_clear_items()` for a capped Space, as in section 6. It discards what the calling
-  thread holds, drops the objects (decision 47), and raises their generation, which D6
-  reads.
-- `__delitem__` does nothing under a cap (decision 46). Without a cap it is today's.
-- The PR, fumitoh/modelx#326, first had the `del` of decision 18, which discarded the
-  ItemSpace and put its object with the free ones. Decision 46 came at its review, and a
-  further commit of the same PR took that path out. The PR also first kept the objects of
-  the action in a free list, which decision 47 took out.
-- Tests: under a cap `del` changes nothing, for a key that is held, was discarded, was
-  never created or cannot be a key; "ask, use, `del`" runs unchanged and the thread keeps
-  up to the cap; after the action nothing is held, and the objects are not reused;
-  with cap `None` the dictionary is emptied and `del` is today's; another thread's set is
-  not touched.
+21, 22, 46, 47). Done: fumitoh/modelx#326, into `feature/item-cap-d`, as one commit.
+- Generated for each parameterized Space class that is not locked, 32 lines added to
+  `exporter.py` and 3 changed:
+  - `_mx_clear_items()`, in place of the one of `BaseSpace`. It discards what the calling
+    thread holds, drops the objects (decision 47), and raises their generation, which D6
+    reads. Without a cap it empties the dictionary of the Space, as the base one does;
+  - a `__delitem__` that does nothing under a cap (decision 46). Without a cap it is
+    today's.
+- `_mx_sys.py` is as D3 left it: the record of a thread holds its dict alone.
+- How the PR got there. It first had the `del` of decision 18, which discarded the
+  ItemSpace and put its object with the free ones, and a free list of the thread that
+  `_mx_clear_items()` filled and `__call__` took from. Decision 46 came at its review and
+  took the first out, and decision 47 took the second out. It was first opened as
+  fumitoh/modelx#325, which GitHub could not merge after fumitoh/modelx#324 had renamed
+  the notes, although git merges it without a conflict.
+- Settled here:
+  - `_mx_discard_own()` of section 6 is not a method of its own. Its code is in
+    `_mx_clear_items()`, which is its only caller for now.
+  - Without a cap, `_mx_clear_items()` also discards what the calling thread holds from
+    an earlier cap, as in section 6. It matters only where the cap is changed after
+    ItemSpaces exist, which decision 31 says it is not.
+  - "For any key" is taken as it stands: under a cap `del P[[1]]` does nothing, where
+    without a cap a list raises `TypeError` as today.
+- Tests, 48 in `test_item_cap.py` and two for lifelib:
+  - under a cap `del` changes nothing, for a key that is held, was discarded, was never
+    created or cannot be a key, and the ItemSpace goes in its turn;
+  - "ask, use, `del`" runs unchanged under caps of 1, 3 and 1,000, and the thread keeps up
+    to the cap;
+  - after the action nothing is held, the generation of each object is raised, and a
+    request that follows gets a new object;
+  - with cap `None` the dictionary is emptied for every thread, no per-thread store is
+    made, and `del` is today's;
+  - 3,000 random steps of asking, `del` and the action for caps of 1 to 40, against a
+    specification that has no `del` in it;
+  - 1, 4 and 8 threads with `del` after each point or the action after each chunk: no
+    thread reaches another's ItemSpaces, and the total is the same to the last bit;
+  - lifelib `BasicTerm_SC` under a cap of 10, with `del` after each point and with the
+    action after every five.
+- What the two decisions cost is measured where they are recorded: sections 5.11 and
+  10.11 for decision 46, and section 5.8 for decision 47.
+- The exported source: with the switch off nothing changes. With it on, the generated
+  module of `BasicTerm_SC` has 1,387 lines, 15 more than after D3.
+- modelx-cython needed no change: a default export is that of D3.
 
 **D5 (modelx): The ordering check and its setting** (decisions 4, 8, 25, 34)
 - The check for several parameters, written once in `_mx_sys.py` (section 5.3). In the
