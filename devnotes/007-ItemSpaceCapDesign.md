@@ -1,6 +1,6 @@
 # Capped ItemSpaces: many model points in bounded memory
 
-Design record of a session with the maintainer, 2026-11-29 to 2026-12-26. Self-contained.
+Design record of a session with the maintainer, 2026-11-29 to 2026-12-29. Self-contained.
 
 **Status:** the design is decided, and it is being implemented by the plan of section 12,
 which says which PRs are done. The cap itself, phases D to H of that plan, is not
@@ -152,7 +152,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 15 | Names of parameters | No parameter of a Space or of a Cells may start with an underscore. modelx itself refuses such a parameter where a formula is set. The exporter does not check it, as it does not check other names. This keeps the names that the exporter generates apart from the model's own (section 7). It is a task of its own, fumitoh/modelx#302, and PR A1 of section 12: the maintainer first made it the first step of the cap work and then took it out. The other PRs rely on it. It merges before the Tool API plan. |
 | 16 | The instance parameter of a generated Space method | `_self` instead of `self`, so that the name `self` in a formula cannot meet it (section 7, fumitoh/modelx#299). |
 | 17 | A formula that binds `_self` | modelx refuses it where the formula is set. An edge case, so its priority is low (section 7, fumitoh/modelx#300). |
-| 18 | `del Space[args]` on a capped Space | It discards that ItemSpace now, in the set of the calling thread. Its object is kept and is the first to be reused (section 5.11). |
+| 18 | `del Space[args]` on a capped Space | Replaced by decision 46. It was: `del` discards that ItemSpace now, in the set of the calling thread, and its object is kept and is the first to be reused (section 10.11 has the prototype). |
 | 19 | Changing the cap | It discards every ItemSpace of the Space. The cap is set through a method. What the calling thread holds and what was created without a cap goes at once; every other thread discards what it holds at its next use of the Space (section 5.12). Not built for now (decision 33). |
 | 20 | When a thread looks for a change of cap | Before it chooses between the dictionary of the Space and its own set, if the Space has ever had a cap. So every thread discards at its next use whatever the new cap is, `None` included (section 5.12). Not built for now (decision 33). |
 | 21 | Discarding everything: an ItemSpace in use, and the handles | The action raises the error of section 5.4 when an ItemSpace of the thread is in use, and discards nothing. The handles issued for what it discards go stale at once. The action and a change of cap are then one routine (section 5.8). |
@@ -170,7 +170,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 33 | What the two setters do, with decision 31 | `_mx_set_item_cap` and `_mx_set_item_order` check the value and store it. Nothing is discarded and no change is counted. The code of decisions 19 and 20, and the discarding of decision 25, are left out of the first implementation; they stay the design for a cap that can change between runs (sections 5.12, 6 and 10.18). |
 | 34 | The setting of the ordering check, with decision 31 | The rule covers it too: for the moment it is changed only before any calculation (section 5.3). |
 | 35 | How the rule of decision 31 is kept | It is stated in the documentation only, as decision 28 is. The two methods do not refuse a change that comes later. Lifting the rule is a task of its own, fumitoh/modelx#307, which records what happens when the rule is not kept and how a cap that changes between runs would be built (sections 5.12 and 10.18). |
-| 36 | `del` of a nested ItemSpace whose Space has no cap | The object is dropped, as today and as for any Space without a cap, whether or not the outer Space has a cap. A script that wants the objects of deleted nested ItemSpaces reused gives the nested Space a cap, and decision 18 applies (sections 5.11 and 10.19). |
+| 36 | `del` of a nested ItemSpace whose Space has no cap | The object is dropped, as today and as for any Space without a cap, whether or not the outer Space has a cap. A script that wants the objects of nested ItemSpaces reused gives the nested Space a cap: the cap reuses them, and `del` does nothing there (decision 46; sections 5.11 and 10.19). |
 | 37 | The local variable `val` of the generated cache methods | It gets the `_mx_` prefix: `_mx_val` (fumitoh/modelx#298). modelx-cython writes the name in two templates of its own, which change in step (section 7). Organizing the prefixes as a whole is a task of its own, fumitoh/modelx#308. |
 | 38 | Discarding the least recently used ItemSpace | Not needed. The oldest created stays the one that is discarded when the cap is reached (decision 7, section 5.1). |
 | 39 | A locked Space and the cap | A locked Space can be a parameterized Space, as today, and can have ItemSpaces without a cap. It cannot have a cap. With the option on, a locked Space and every Space below it are generated without the cap code, as today, and `_mx_set_item_cap()` raises on it (sections 5.5 and 7). |
@@ -180,6 +180,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 43 | The instance in the class of the model | `_self` too, as in the Space classes, although no formula is compiled into that class and no name can clash there. One name then covers every generated class, and PR B1 stays one line (decision 42). The class keeping `self` was tried and works, with one more line in modelx-cython (section 9). |
 | 44 | Where the pull requests of a phase go | Into an intermediate branch, which then goes into `main` as one pull request. Each task keeps its own small pull request against that branch and is reviewed on its own. Phase D is the first: D1 to D6 go into `feature/item-cap-d`. A group stays within one repository and one phase. The CI runs for pull requests into `feature/**` by a permanent trigger in the workflow, so nothing is reverted at the end (section 12.1). |
 | 45 | How a thread keeps the order of creation | By the order of the dict that maps its keys to its ItemSpaces. A dict keeps its keys in the order they were put in, a key is put in when its ItemSpace is created or reused, and the oldest is the first key, read with `next(iter(...))`. The ItemSpace has no field for the order and none for its key. The prototypes kept a list linked through the ItemSpaces instead, which does the same at every step and takes the same time at caps of 1 and 10. Known limit: with the dict a new key at the cap takes longer as the cap grows, about 0.4 µs at a cap of 1,000 and 2.6 µs at 10,000 in typed code, where the linked list takes 0.05 µs at any cap. `collections.OrderedDict` does not grow so, but it cannot be in a field typed `dict`, which every request for an ItemSpace that is held would pay for in a compiled model (section 10.22). |
+| 46 | `del Space[args]` on a capped Space | It does nothing, for any key, held or not, and raises no error. The ItemSpace stays held until the cap discards it in its turn, or `_mx_clear_items()` does. Without a cap `del` is as today. Replaces decision 18. Under a cap `del` has no use of its own, because the cap bounds the memory, and only the scripts that already call it have to keep working: a script that deletes each ItemSpace after use, as lifelib's run scripts do, runs unchanged. What it costs: with `del` after each point a thread keeps up to the cap of ItemSpaces where it kept one object, for the exported `BasicTerm_SC` 2.0 MB at a cap of 10 and 187 MB at 1,000, against 0.1 MB. And `del` no longer makes an ItemSpace calculate again under a cap: `_mx_clear_items()` does that (sections 5.11 and 10.11). |
 
 ## 5. Semantics
 
@@ -193,7 +194,7 @@ The maintainer chose or agreed to every one of these in the session.
       for last, in the direction the thread runs, raise the "discarded" error (section 5.3
       says how keys are compared).
    2. If the thread holds fewer than `K`, hold a new one: in an object that holds no
-      ItemSpace if the thread has one (sections 5.8 and 5.11), else in one created as today.
+      ItemSpace if the thread has one (section 5.8), else in one created as today.
    3. Otherwise take the oldest created one. If it is in use (section 5.4), raise. Discard it,
       clear it and rebind it to the new arguments.
 5. Return the handle.
@@ -208,8 +209,8 @@ dropping a value costs time and never changes a result.
 
 ### 5.2 What stays available
 
-The `K` ItemSpaces a thread created most recently and has not deleted (section 5.11).
-Everything older is discarded.
+The `K` ItemSpaces a thread created most recently. Everything older is discarded. `del`
+does not take one of them away (section 5.11).
 
 ### 5.3 Asking again for a discarded ItemSpace
 
@@ -481,8 +482,8 @@ Decision 22, for a Space that has no cap:
   again.
 - **Why.** Nothing else deletes every ItemSpace of such a Space. An exported model has only
   `del Space[args]`, and a compiled one cannot even list what exists (section 10.13).
-  `del Space[args]` is split in the same way: the calling thread's set under a cap, the
-  dictionary without one (decision 18).
+  `del Space[args]` acts on the dictionary too where the Space has no cap, and does
+  nothing under a cap (decision 46).
 - **No error for an ItemSpace in use.** Without a cap `Space[args]` returns the ItemSpace
   itself, as today, and nothing marks it as in use.
 - **A Space that never had a cap** gets no per-thread store from the action, and is no
@@ -635,49 +636,65 @@ Leaving out either one gave wrong values with no error (section 10.8).
 
 ### 5.11 `del Space[args]`
 
-Decision 18. On a capped Space, `del Space[args]` discards that ItemSpace now, in the set of
-the calling thread.
+Decision 46, which replaces decision 18. On a capped Space, `del Space[args]` does nothing.
 
-- **Held by the thread.** Its values are cleared at once, the handles issued for it go stale,
-  and its place is free. The object is kept and is the first to be reused. So "ask, use,
-  `del`" runs on one object whatever the cap.
-- **Not held by the thread.** `KeyError`, as today, whether it was never created, was
-  discarded, or is held by another thread.
-- **In use.** The error of section 5.4, and nothing is deleted.
-- **Asking for it again** is asking for a discarded ItemSpace (section 5.3): an error with
-  the ordering check on, a new calculation with it off.
-- **The others keep their order.** The next to go is still the oldest created.
-- **Threads.** It touches only the set of the calling thread.
-- **With child Spaces or nested ItemSpaces.** The tree is cleared and the nested ItemSpaces
-  are discarded at once (step 1 of section 5.9 and step 3 of section 5.10). Not prototyped.
+- **Any key.** Held by the thread, discarded, never created, held by another thread, or no
+  key that the Space can have: nothing happens, and no error is raised.
+- **The ItemSpace stays held**, with its values and its handles, until the cap discards it
+  in its turn or `_mx_clear_items()` does (section 5.8). The order of creation does not
+  change.
+- **Asking for it again** gives the ItemSpace that is held, with the values it has. Nothing
+  is calculated again. A script that deleted an ItemSpace in order to calculate it again
+  calls `_mx_clear_items()` under a cap.
+- **Never an error.** No ItemSpace is discarded, so the errors of sections 5.3 and 5.4 are
+  not raised by `del`.
+- **Threads.** It touches nothing, in any thread.
 - **Cap `None`.** As today: the ItemSpace is taken out of the dictionary of the Space and
-  its object is dropped. Asking again creates and calculates it again.
-- **A nested Space without a cap** is no exception (decision 36). Under an outer cap its
-  objects are kept when the outer ItemSpace moves to its next point (section 5.10), but
-  `del` of one of its ItemSpaces drops the object. Keeping it would need a flag that says
-  the outer ItemSpace is reused, a refusal for an ItemSpace in use and a handle that goes
-  stale, and with no cap anywhere it would let a reference kept by the script show another
-  ItemSpace (section 10.19). A script that wants the objects reused gives the nested Space
-  a cap.
+  its object is dropped. A key that is not there raises `KeyError`. Asking again creates
+  and calculates it again.
+- **A nested Space without a cap** is a Space without a cap (decision 36). Under an outer
+  cap its objects are kept when the outer ItemSpace moves to its next point (section 5.10),
+  but `del` of one of its ItemSpaces drops the object, as today (section 10.19). A script
+  that wants the objects reused gives the nested Space a cap.
 
-With a cap of 3, on the prototype (section 10.11):
+With a cap of 3:
 
 | Step | Held | Objects |
 | --- | --- | --- |
 | Create 1, 2, 3 | 1, 2, 3 | 3 |
-| `del Projection[2]` | 1, 3 | 3, one of them free |
-| Ask for 4 | 1, 3, 4 | 3. `Projection[4]` is the object that was `Projection[2]`. |
-| Ask for 5 | 3, 4, 5 | 3. The oldest created, 1, went. |
-| Ask for 6 | 4, 5, 6 | 3 |
+| `del Projection[2]` | 1, 2, 3 | 3. Nothing changes. |
+| Ask for 2 | 1, 2, 3 | 3. The same object, and nothing is calculated. |
+| Ask for 4 | 2, 3, 4 | 3. The oldest created, 1, went. |
+| Ask for 5 | 3, 4, 5 | 3. 2 went in its turn, not before. |
 
-`Projection[1]` and `Projection[3]` are untouched by the `del`: the same objects, nothing
-calculated again, and a handle taken for 1 before it still works. A handle taken for 2 before
-it raises `Projection[2] is discarded`, although its object now serves 4.
+Why. `del` was added to the exported model to free the memory of an ItemSpace, and lifelib's
+run scripts call it after each point (section 10.11). Under a cap the cap bounds the memory,
+so `del` has no use of its own there. Only the scripts that already call it have to keep
+working, and the cap is a setting of the run: with `del` doing nothing they run unchanged.
 
-Why `del` has to mean this. It was added to the exported model to free the memory of an
-ItemSpace, and lifelib's run scripts use it after each point (section 10.11). The cap is a
-setting of the run, so those scripts have to keep working when a cap is set. Section 9 has the
-alternatives.
+What it costs. With `del` after each point, a thread keeps up to the cap of ItemSpaces,
+where under decision 18 it kept one object. Memory held after 2,000 model points of the
+exported `BasicTerm_SC`, each deleted after use (section 10.11):
+
+| Cap | Decision 18 | Decision 46 |
+| --- | ---: | ---: |
+| `None` | 0.1 MB | 0.1 MB |
+| 1 | 0.1 MB | 0.3 MB |
+| 10 | 0.1 MB | 2.0 MB |
+| 1,000 | 0.1 MB | 187 MB |
+
+- It is what the cap holds without any `del`: 0.19 MB for each ItemSpace.
+- Nothing frees it early. `_mx_clear_items()` keeps the values until the objects are
+  reused (section 5.8). A script that needs less memory sets a smaller cap.
+- In the compiled model an ItemSpace of `BasicTerm_SC` is an object of 37,488 bytes
+  (PR C1 of section 12), so about 0.4 MB at a cap of 10 and 37 MB at 1,000, before the
+  Python objects that its Cells cache. Not measured: the cap code does not compile before
+  E1.
+
+Decision 18 had `del` discard the ItemSpace at once and keep its object as the first to be
+reused, so that "ask, use, `del`" ran on one object whatever the cap. It was built and
+tested, on the prototype (section 10.11) and in D4, and was taken out at the review of D4.
+Section 9 has the alternatives.
 
 ### 5.12 Changing the cap
 
@@ -761,7 +778,7 @@ Decision 30. The cap raises two errors of its own.
 | Error | Base class | Raised when |
 | --- | --- | --- |
 | `ItemDiscardedError` | `LookupError` | `Space[args]` is refused by the ordering check (5.3), or a handle is used after its ItemSpace was discarded (5.4) |
-| `ItemInUseError` | `RuntimeError` | An ItemSpace that is being calculated would have to be discarded: by the cap, by `del` (5.11), by `_mx_clear_items()` (5.8), and, in the form that is not built for now, by a change of the cap or of the order (5.12) |
+| `ItemInUseError` | `RuntimeError` | An ItemSpace that is being calculated would have to be discarded: by the cap, by `_mx_clear_items()` (5.8), and, in the form that is not built for now, by a change of the cap or of the order (5.12). `del` discards nothing under a cap (5.11) |
 
 - **Where a script gets them.** From the `_mx_sys` module of the package, which is loaded
   when the package is imported:
@@ -916,8 +933,8 @@ prototypes also kept a setting that turns the handle off, which the listing does
 (decision 29); the listing is the prototype with the handle on. It is the build of section
 10.18, in which the two setters store the value (decision 33). The builds before it counted
 the changes of cap and discarded on a change; that code is at the end of this section.
-The listing differs from that build in one thing, the order of creation, which it keeps as
-decision 45 has it.
+The listing differs from that build in two things: the order of creation, which it keeps as
+decision 45 has it, and `__delitem__`, which does nothing under a cap (decision 46).
 Local variables and the fields of the handle are written short here (`w`, `K`,
 `st`, `h`, `_w`) so that the sketches can be read; generated code has to give them the `_mx_`
 prefix (section 7, Names). The sketches also write the instance as `self`, as today's export
@@ -971,15 +988,18 @@ def _mx_clear(self):
 ```
 
 The capped `__call__` of `Projection`, `del`, discarding everything and the two setters, as
-in the prototype of section 10.18 (decisions 8, 18, 21, 22, 25 and 31 to 33). `Projection`
+in the prototype of section 10.18 (decisions 8, 21, 22, 25 and 31 to 33), but for
+`__delitem__`, which is written as decision 46 has it. `Projection`
 has one integer parameter, so the ordering check compares with the key asked for last;
 section 5.3 gives the form for several parameters.
 
 The measurements of sections 10.1 to 10.9 were made with an earlier form, in which the
 record kept the objects in a ring. That form cannot take an ItemSpace out of the middle of
-the order, which `del` needs, and it is no faster (section 10.11). It also had two "discard
-all" variants for the comparison in section 10.5. The measurements of sections 10.11 to
-10.21 were made with the linked list.
+the order, which the `del` of decision 18 needed, and it is no faster (section 10.11). It
+also had two "discard all" variants for the comparison in section 10.5. The measurements of
+sections 10.11 to 10.21 were made with the linked list, and with the `del` of decision 18.
+Nothing leaves the middle of the order now that `del` does nothing under a cap, and the
+order stays in the dict of the thread (decision 45).
 
 ```python
 def __call__(self, idx: cython.longlong):
@@ -1027,21 +1047,9 @@ def __call__(self, idx: cython.longlong):
     return h
 
 def __delitem__(self, item):
-    K: cython.longlong = self._mx_cap
-    if K <= 0:                                          # no cap: today's code
+    if self._mx_cap <= 0:                               # no cap: today's code
         del self._mx_itemspaces[item]
-        return
-    st: _TState = self._mx_state()
-    found = st.cache.get(item)
-    if found is None:
-        raise KeyError(item)                            # not held by this thread
-    w: _c_Projection = found
-    if w._mx_busy:
-        raise _mx_sys.ItemInUseError(
-            "Projection[%d] cannot be deleted while it is being calculated" % w.idx)
-    del st.cache[item]                                  # out of the order of creation too
-    w._mx_clear()                                       # its values go now, its handles are stale
-    st.free.append(w)                                   # the first to be reused
+                                                        # under a cap: nothing (decision 46)
 
 def _mx_clear_items(self):                              # the action of section 5.8
     self._mx_discard_own()                              # raises, with nothing discarded, if one is in use
@@ -1113,8 +1121,12 @@ Points of order:
 - **The cap is tested before the free objects are looked at.** With the rule of decision 31
   a thread never has more objects than the cap, and either order gives the same result. If
   the rule is broken and the cap lowered, this order keeps the number held from growing.
-- **The ordering check raises for the key asked for last**, which is what a key is after its
-  own `del`.
+- **The ordering check raises for the key asked for last** when that key is not held. The
+  builds needed it for a key after its own `del`. Now that `del` does nothing under a cap
+  (decision 46), the key asked for last is always held, and the case should not arise. D5
+  settles whether the test for it stays.
+- **The free objects come from `_mx_clear_items()` alone.** The builds also put the object
+  of a deleted ItemSpace there.
 - **The cap is for the script to read, not to assign.** A direct assignment would skip the
   check of the value and the making of the per-thread store. `_mx_item_cap` is a property
   without a setter, and the field `_mx_cap` is not
@@ -1264,7 +1276,7 @@ modelx:
 | --- | --- |
 | `modelx/core/space.py`, `modelx/core/cells.py` | The check of decision 15, where a formula of a Space or of a Cells is made (Names, below). Not part of the exporter, and a task of its own (fumitoh/modelx#302). |
 | `Exporter.__init__`, `export_model`, `Model.export` | One new parameter, `use_item_cap`, True or False and off by default: whether the cap code is generated (decision 13). No new check. |
-| `SpaceTranslator` templates | With the option on, for every parameterized Space class that is not locked: the capped `__call__` and `__delitem__` in place of today's, the method that sets the cap, the discard-everything action, and the tree reuse. For it and for the class of every Space below it: `_mx_clear` from the cache variables, the handle class, and `__slots__` entries for the new attributes, collected next to the statements that assign them. A Space that is neither parameterized nor below a parameterized Space is generated as today. A locked Space and every Space below it are generated as today too (decision 39). With the option off, every class is generated without any of this. |
+| `SpaceTranslator` templates | With the option on, for every parameterized Space class that is not locked: the capped `__call__` and a `__delitem__` that does nothing under a cap in place of today's, the method that sets the cap, the discard-everything action, and the tree reuse. For it and for the class of every Space below it: `_mx_clear` from the cache variables, the handle class, and `__slots__` entries for the new attributes, collected next to the statements that assign them. A Space that is neither parameterized nor below a parameterized Space is generated as today. A locked Space and every Space below it are generated as today too (decision 39). With the option off, every class is generated without any of this. |
 | `modelx/export/_mx_sys.py` | The per-thread record and the two error classes, `ItemDiscardedError` and `ItemInUseError`, which every export has (decision 30). Five plain members of `BaseSpace`, which every export has (decisions 23 to 25): `_mx_clear_items()` in the form that empties the dictionary, `_mx_set_item_cap()` and `_mx_set_item_order()`, which only raise, `_mx_item_cap`, which is `None`, and `_mx_item_order`, which is `False`. With the option on, the members generated for a parameterized Space class take their place. |
 | Tests | The option is off by default, so the default output and the golden files of `test_default_output_matches_golden` in `modelx/tests/export/test_locked_spaces.py` do not change. The output with the option on, which differs for every model that has a parameterized Space, gets tests and golden files of its own. |
 | `export_model` docstring, release notes | The rules of section 5, in particular 5.4 and 5.6, and the rule of decision 28 on assigning a Reference, which only the documentation states. |
@@ -1515,8 +1527,16 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   cap, and one switch gives that without a list of names to check against the model.
 - **Refusing `del Space[args]` on a capped Space.** The scripts that delete each ItemSpace
   after use, as lifelib's run scripts do, would stop working as soon as a cap is set.
-- **A `del` that does nothing on a capped Space.** The values and the handles would stay
-  alive, so a script that deletes in order to calculate again would get the old values.
+- **A `del` that discards the ItemSpace on a capped Space**, which was decision 18 and
+  was built (section 10.11, and D4 before its review). It discarded the ItemSpace at once,
+  kept its object as the first to be reused, made its handles stale, and raised `KeyError`
+  for a key that the thread did not hold and `ItemInUseError` for one in use. "Ask, use,
+  `del`" then ran on one object whatever the cap. Decision 46 took it out: under a cap the
+  cap bounds the memory, so `del` has no use of its own, and only the scripts that already
+  call it have to keep working, which they do when `del` does nothing. When decision 18
+  was made, the objection to a `del` that does nothing was that the values and the handles
+  stay alive, so that a script that deletes in order to calculate again gets the old
+  values. That holds, and such a script calls `_mx_clear_items()` (section 5.11).
 - **A cap that cannot be changed while the Space has ItemSpaces.** The script would discard
   everything first, and the method that sets the cap would raise otherwise. To hold for
   every thread, the Space has to keep a list of the per-thread records: 55 lines in the
@@ -2068,6 +2088,10 @@ both the exported and the compiled model return 2, 2, 8. Filed as fumitoh/modelx
 
 ### 10.11 `del Space[args]` on a capped Space
 
+Decision 46 has replaced decision 18 since most of this section was written: under a cap
+`del` does nothing now. The section is kept as the record of decision 18 and of its
+prototype, and its last part has decision 46.
+
 How `del` is used today:
 
 - modelx 0.26.0 added `del Space[args]` to the exported model, "for freeing up the memory
@@ -2083,7 +2107,7 @@ What the earlier prototype, with the ring, does with it. It still has today's me
 `del self._mx_itemspaces[item]`. A capped Space keeps nothing there, so `del Projection[1]`
 raises `KeyError` for an ItemSpace that the thread holds.
 
-A prototype of decision 18 (section 5.11), on the compiled `BasicTerm_SC`. The record of a
+A prototype of decision 18, on the compiled `BasicTerm_SC`. The record of a
 thread keeps the ItemSpaces it holds in creation order, as a list linked through them, and the
 objects that hold no ItemSpace in a free list.
 
@@ -2130,6 +2154,54 @@ What the prototype showed about the earlier sketch of section 6, which is correc
   the number held with the cap. After the cap was lowered from 3 to 2 during a run, a thread
   then held 3. With the test "held is not below the cap, so the oldest goes" first, it holds
   2. Lowering the cap below the number already held is not handled.
+
+**Decision 46: under a cap `del` does nothing.** Decided at the review of D4
+(fumitoh/modelx#326), which had built decision 18 on the exported model: `del` of an
+ItemSpace that the thread held cleared it at once and put its object with the free ones,
+and a key that the thread did not hold raised `KeyError`. The same PR then took that path
+out. The generated method tests the cap and, under one, returns.
+
+| Tried, on the exported test models of D4 | Result |
+| --- | --- |
+| Cap 3: ask for 1, 2, 3, then `del` 2 | Held: `[1, 2, 3]`, as before. The same objects, values and generations, and nothing is calculated again. Then 4 discards 1, and 5 discards 2 in its turn. |
+| `del` of a key that is held, was discarded, was never created, or cannot be a key of the Space, such as a list | Nothing, and no error |
+| "Ask, use, `del`" for 40 points under caps 1, 3 and 1,000, in the main thread and in a thread of its own | The values are right, and the thread ends with as many objects as the cap, or 40 under the cap of 1,000 |
+| 3,000 random steps of asking, `del` and `_mx_clear_items()`, caps 1 to 40 | After every step the keys held, their order, the free objects and the values agree with a specification that has no `del` in it |
+| `del` in another thread | Nothing, there or here |
+| Without a cap, and on a locked Space | As today: the ItemSpace leaves the dictionary, and `KeyError` for a key that is not there |
+
+What it costs, on the exported `BasicTerm_SC` of lifelib 0.17.5, Python 3.13, 2,000 model
+points, each deleted after use. The time is the best of three runs:
+
+| | µs per point | Memory held at the end |
+| --- | ---: | ---: |
+| Today, no cap | 881 | 0.1 MB |
+| Cap 1 | 813 | 0.3 MB |
+| Cap 10 | 821 | 2.0 MB |
+| Cap 1,000 | 858 | 187 MB |
+| Cap 10, with the `del` of decision 18 | 813 | 0.1 MB |
+| Cap 1,000, with the `del` of decision 18 | 801 | 0.1 MB |
+
+- **Memory.** With decision 46 a thread keeps up to the cap of ItemSpaces, 0.19 MB each,
+  where with decision 18 it kept one empty object. It is what the cap holds without any
+  `del`.
+- **Time.** `del` under a cap takes 60 ns: a call and the test of the cap. So a cap with
+  `del` runs as that cap runs without it, which took 814, 831 and 818 to 863 µs at caps of
+  1, 10 and 1,000. With decision 18 a cap of 1,000 with `del` ran like a cap of 1, because
+  the freed object was reused at once. The runs of one configuration differ by up to 5%.
+- **Calculating again.** Under a cap `del` followed by a request gives the ItemSpace that
+  is held, with its values. `_mx_clear_items()` followed by a request calculates again.
+
+What decision 46 does to the findings above:
+
+- **Removal from the middle of the order** is not needed any more: the cap takes the
+  oldest, and `_mx_clear_items()` takes all. The order stays in the dict of the thread
+  (decision 45), which gives it at no cost.
+- **"Not above", not "below"**, for the ordering check: the case was a key after its own
+  `del`. The key asked for last is always held now, so the case should not arise. D5
+  settles whether the test for it stays.
+- **The cap tested first** still matters, for the objects that `_mx_clear_items()` has
+  freed, and only where the cap is lowered during a run.
 
 ### 10.12 Changing the cap during a run
 
@@ -2805,11 +2877,13 @@ As proposed:
 
 Decision 36.
 
-If the nested Space has a cap, decision 18 applies and the object is kept. This section is
-about a nested Space without one. For a Space without a cap, `del Space[args]` is today's
-code: the ItemSpace leaves the dictionary and its object is dropped (section 5.11). But
-under an outer cap the objects of such a nested Space are kept when the outer ItemSpace
-moves to its next point, and the next point reuses them (decision 12, section 5.10). So
+If the nested Space has a cap, `del` does nothing and the cap reuses the objects (decision
+46; when this section was written, decision 18 applied and `del` kept the object). This
+section is about a nested Space without one. For a Space without a cap, `del Space[args]`
+is today's code: the ItemSpace leaves the dictionary and its object is dropped (section
+5.11). But under an outer cap the objects of such a nested Space are kept when the outer
+ItemSpace moves to its next point, and the next point reuses them (decision 12, section
+5.10). So
 two cases differ by the outer Space:
 
 | The outer Space | `Space[args]` gives | The nested objects | `del` of a nested ItemSpace |
@@ -2821,7 +2895,7 @@ For the open case:
 
 | | The object is dropped | The object is kept |
 | --- | --- | --- |
-| Like | `del` on any Space without a cap | `del` on a capped Space (decision 18), and what the outer ItemSpace does to its nested ItemSpaces when it moves on (step 3 of section 5.10) |
+| Like | `del` on any Space without a cap | `del` on a capped Space as decision 18 had it, and what the outer ItemSpace does to its nested ItemSpaces when it moves on (step 3 of section 5.10) |
 | The next request for a nested ItemSpace | Creates an object | Reuses that object first |
 | Memory | Returned at once | Kept until the outer ItemSpace itself is dropped. No more objects than were held at one time |
 | A handle kept to it | Still works, on an object that is no longer the Space's, until the outer ItemSpace is reused | Raises |
@@ -2857,7 +2931,8 @@ on an ItemSpace are `del model.Projection[...]`, on a top-level Space.
 
 Decided: dropped, as today, wherever the Space has no cap. It is one rule for every Space,
 it needs no new code, and it is right in both cases. A script that wants the objects of
-deleted nested ItemSpaces reused gives the nested Space a cap, and decision 18 applies.
+nested ItemSpaces reused gives the nested Space a cap. The cap then reuses them, and `del`
+does nothing (decision 46, which replaced the decision 18 that applied here).
 "Kept" for every nested Space without a cap was proposed first; the run with no cap
 anywhere shows that to be wrong.
 
@@ -3075,11 +3150,12 @@ stand-in for the typed request path of E2. ns per step, the best pass:
 **Against the later tasks:**
 
 - **D4.** `del` takes the key out of the dict wherever it is, and with that out of the
-  order: `del held[key]`. Discarding everything is `held.clear()`.
+  order: `del held[key]`. Discarding everything is `held.clear()`. Decision 46 has since
+  made `del` do nothing under a cap, so no key leaves the middle of the order.
 - **D6.** `ItemInUseError` has to be raised before anything changes. So the request looks
   at the oldest first, `held[next(iter(held))]`, and takes it out once it is known not to
   be in use, where D3 takes it out in one step with `pop`. The key for the message is the
-  one read from the dict. `del` has it as its argument, and the handle keeps its own.
+  one read from the dict, and the handle keeps its own.
 - **E2, a request for an ItemSpace that is held.** The dict stays a field typed `dict`,
   and the request is the lookup that E2 plans. An `OrderedDict` cannot be in such a field:
   Cython refuses it with "Expected dict, got collections.OrderedDict". In a field without
@@ -3116,8 +3192,9 @@ Not tested:
 - The ordering check with several parameters in compiled form (only the logic was run, in pure
   Python).
 - Breaking the self-references in `del` for a Space with child Spaces.
-- `del` on a capped Space (decision 18) for an ItemSpace with child Spaces or nested
-  ItemSpaces, in the pure-Python export, and while other threads are running.
+- `del` on a capped Space for an ItemSpace with child Spaces or nested ItemSpaces was an
+  open point under decision 18. Under decision 46 `del` does nothing there, so it is not
+  one.
 - A change of cap (decision 19) for a Space with child Spaces or nested ItemSpaces, and in
   the pure-Python export. It is not built for now (decision 33).
 - The cap of a nested Space copied when the outer ItemSpace is created (decision 32) in
@@ -3195,7 +3272,7 @@ reaches `main` as one PR (decision 44, section 12.1).
 | D1 | modelx | What every exported model has: the two errors and the members of the base class | | 22, 23, 24, 25, 30 |
 | D2 | modelx | The internal switch, and clearing | D1 | 13 |
 | D3 | modelx | The capped `__call__`: reuse, per thread, and the method that sets the cap | D2 | 2, 3, 5, 7, 10, 24, 31, 33, 38, 39, 45 |
-| D4 | modelx | `del` and the discard-everything action under a cap | D3 | 11, 18, 21, 22 |
+| D4 | modelx | The discard-everything action under a cap, and `del`, which does nothing there | D3 | 11, 21, 22, 46 |
 | D5 | modelx | The ordering check and its setting | D4 | 4, 8, 25, 34 |
 | D6 | modelx | The handle, and the ItemSpace in use | D5 | 9, 21, 29, 30 |
 | E1 | modelx-cython | Compile an export that has the cap code | D6 | 14 |
@@ -3541,15 +3618,21 @@ Done: fumitoh/modelx#322, into `feature/item-cap-d`.
   holds the new `_mx_sys.py`, and its tests pass against it (259 passed). An export made
   with the switch on is still refused by mx2cy, as D2 found, until E1.
 
-**D4 (modelx): `del` and the discard-everything action under a cap** (decisions 11,
-18, 21, 22)
-- The capped path of `__delitem__`, and `_mx_clear_items()` for a capped Space, as in
-  section 6. They raise the generation of what they discard, which D6 reads.
-- `del` takes the key out of the dict of the thread, and with that out of the order of
-  creation (decision 45).
-- Tests: the table of section 5.11; `KeyError` for a key that the thread does not hold;
-  after the action nothing is held, the objects are kept and reused; with cap `None` the
-  dictionary is emptied; another thread's set is not touched.
+**D4 (modelx): The discard-everything action under a cap, and `del`** (decisions 11,
+21, 22, 46)
+- `_mx_clear_items()` for a capped Space, as in section 6. It discards what the calling
+  thread holds, keeps the objects in the free list of the thread, and raises their
+  generation, which D6 reads. `__call__` reuses a free object before it creates one, after
+  the test of the cap.
+- `__delitem__` does nothing under a cap (decision 46). Without a cap it is today's.
+- The PR, fumitoh/modelx#326, first had the `del` of decision 18, which discarded the
+  ItemSpace and put its object with the free ones. Decision 46 came at its review, and a
+  further commit of the same PR took that path out.
+- Tests: under a cap `del` changes nothing, for a key that is held, was discarded, was
+  never created or cannot be a key; "ask, use, `del`" runs unchanged and the thread keeps
+  up to the cap; after the action nothing is held, and the objects are kept and reused;
+  with cap `None` the dictionary is emptied and `del` is today's; another thread's set is
+  not touched.
 
 **D5 (modelx): The ordering check and its setting** (decisions 4, 8, 25, 34)
 - The check for several parameters, written once in `_mx_sys.py` (section 5.3). In the
@@ -3563,18 +3646,23 @@ Done: fumitoh/modelx#322, into `feature/item-cap-d`.
     its own direction;
   - the setting: `True`, `False`, a tuple of names; `ValueError` for a bare string, an empty
     tuple, a repeated name and an unknown name;
-  - `del` of the key asked for last, then that key again; the check starts afresh after the
-    discard-everything action;
+  - the check starts afresh after the discard-everything action, and `del` changes nothing
+    for it (decision 46);
   - two threads in opposite directions.
+- To settle in the PR: the test `d == 0` of section 6, for a key that is not held and
+  equals the key asked for last. The builds needed it after `del` of that key. With
+  decision 46 the key asked for last is always held, so the case should not arise; the
+  test of every short sequence shows whether it does.
 
 **D6 (modelx): The handle, and the ItemSpace in use** (decisions 9, 21, 29, 30)
 - Generated for each parameterized Space class: a handle class with one forwarding method
   per Cells and `__getattr__` for the rest. It raises `ItemDiscardedError` when its
   ItemSpace was discarded, and marks the ItemSpace as in use during a call from outside.
-- `__call__`, `__delitem__` and `_mx_clear_items()` raise `ItemInUseError` where an
-  ItemSpace in use would be discarded. `__call__` looks at the oldest ItemSpace before it
-  takes it out of the dict, so that nothing has changed when it raises; D3 takes it out in
-  one step (section 10.22).
+- `__call__` and `_mx_clear_items()` raise `ItemInUseError` where an ItemSpace in use
+  would be discarded. `__call__` looks at the oldest ItemSpace before it takes it out of
+  the dict, so that nothing has changed when it raises; D3 takes it out in one step
+  (section 10.22). `__delitem__` discards nothing under a cap and raises nothing (decision
+  46).
 - With a cap `__call__` returns the handle, one per ItemSpace and generation. Without a cap
   it returns the ItemSpace itself, as today.
 - To settle in the PR: the name of the handle class, which is a new kind of generated name
@@ -3582,9 +3670,9 @@ Done: fumitoh/modelx#322, into `feature/item-cap-d`.
   and `_parent`.
 - Tests: the four misuses of section 5.4 raise where they returned wrong values; a formula
   that asks for more points than the cap holds raises; handles go stale at once after
-  `del` and after the discard-everything action; the handle of an ItemSpace that is held
-  keeps working; `hasattr` and `getattr` with a default raise on a stale handle; the type of
-  what `Space[args]` returns with and without a cap.
+  the discard-everything action, and not after `del`; the handle of an ItemSpace that is
+  held keeps working; `hasattr` and `getattr` with a default raise on a stale handle; the
+  type of what `Space[args]` returns with and without a cap.
 
 ### 12.7 Phase E: the cap for a single Space, in the compiled model
 
@@ -3607,10 +3695,10 @@ where modelx does not have it.
 - Done when a capped export compiles and gives the right values. Speed is not yet the aim.
 
 **E2 (modelx-cython): Typed request path**
-- C types for the fields and the local variables of the capped `__call__` and
-  `__delitem__`; the per-thread record as an extension class, with its dict typed `dict`
-  (decision 45); the ordering check of a Space with one integer parameter on C integers;
-  the field of the cap declared `readonly`.
+- C types for the fields and the local variables of the capped `__call__`; the per-thread
+  record as an extension class, with its dict typed `dict` (decision 45); the ordering
+  check of a Space with one integer parameter on C integers; the field of the cap declared
+  `readonly`. `__delitem__` has no capped path to type (decision 46).
 - Tests and figures, for `BasicTerm_SC` as in section 10: a point under a cap of 1 within
   the variation of the uncapped model (57 µs in the session); a request for an ItemSpace
   that is held about 70 ns; the ordering check with several parameters, which the session
@@ -3642,6 +3730,9 @@ where modelx does not have it.
 - Golden files for the output with the option on, beside those of the default output.
 - A sample for threads in the documentation, after section 5.14.
 - What a large cap costs: the time of a new key grows with the cap (decision 45).
+- `del Space[args]` under a cap (decision 46): it does nothing, so a script that deletes
+  each ItemSpace after use runs unchanged and keeps up to the cap of ItemSpaces; and it
+  does not make an ItemSpace calculate again, which `_mx_clear_items()` does.
 - The release notes.
 - Decision 40: it merges once E3 is in. A model whose only parameterized Space has no
   child Space, such as `BasicTerm_SC`, is then served in both forms. The two refusals for
@@ -3661,8 +3752,9 @@ where modelx does not have it.
 - The first refusal of section 12.1 goes.
 - `_mx_clear()` for the class of every Space below a parameterized one. When an ItemSpace
   is reused, every Space of its tree is cleared (step 1) and gets the new arguments (step
-  2), by direct calls that the exporter writes from the static tree. `del` and the
-  discard-everything action do the same for a tree.
+  2), by direct calls that the exporter writes from the static tree. The
+  discard-everything action does the same for a tree. `del` does nothing under a cap
+  (decision 46).
 - Tests: the test model of section 10.8 without its nested Space; each step left out is
   caught by a test, since leaving one out gave wrong values with no error; a Cells of a
   child Space that reads the arguments; a formula of a child Space that raises.
