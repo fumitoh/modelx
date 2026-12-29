@@ -36,9 +36,9 @@ class ThreadItems:
     is created or reused and never again while it is held. So the keys
     are in the order of creation, and the first is the oldest.
 
-    ``free`` has the objects that hold no ItemSpace, because theirs was
-    deleted or discarded. They are reused, the last one first, before a
-    new object is created.
+    ``free`` has the objects that hold no ItemSpace, because
+    ``_mx_clear_items()`` discarded theirs. They are reused, the last one
+    first, before a new object is created.
     """
 
     __slots__ = ('held', 'free')

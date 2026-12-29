@@ -757,7 +757,7 @@ class SpaceTranslator(ParentTranslator):
     # its keys in the order they were put in, so the first is the oldest.
     # A reused object is cleared and gets the new arguments. It keeps its
     # References, and the ItemSpaces made from the object itself are
-    # dropped. An object whose ItemSpace was deleted or discarded holds
+    # dropped. An object whose ItemSpace _mx_clear_items() discarded holds
     # none, and is reused before a new object is created.
     itemspace_methods_capped = textwrap.dedent("""\
     def _mx_copy_params({SELF}, other):
@@ -844,24 +844,18 @@ class SpaceTranslator(ParentTranslator):
         del {SELF}._mx_itemspaces[item]
     """).format(SELF=SELF_NAME)
 
-    # With the cap code. Under a cap the ItemSpace is one that the calling
-    # thread holds: any other key raises KeyError, as a key that does not
-    # exist does today. The values go at once, as del is there to free
-    # them, and the object is the first to be reused.
+    # With the cap code. Under a cap del does nothing, for any key and
+    # without an error. The cap bounds the memory, so del has no use of its
+    # own there, and a script that deletes each ItemSpace after use runs
+    # unchanged. The ItemSpace stays with its thread until the cap discards
+    # it in its turn, or _mx_clear_items() does.
     delitem_capped = textwrap.dedent("""\
     def __delitem__({SELF}, item):
+        # Under a cap this does nothing, whatever the key. The ItemSpaces
+        # of a thread go when the cap or _mx_clear_items() discards them
         if {SELF}._mx_cap <= 0:
-            # No cap: the ItemSpaces of the Space, as today
             del {SELF}._mx_itemspaces[item]
-            return
-
-        # A cap: the ItemSpaces that the calling thread holds
-        _mx_items = _mx_sys.thread_items({SELF}._mx_tls)
-        _mx_root = _mx_items.held.pop(item)
-        _mx_root.{CLEAR_METHOD}()
-        _mx_root._mx_itemspaces.clear()
-        _mx_items.free.append(_mx_root)
-    """).format(SELF=SELF_NAME, CLEAR_METHOD=CLEAR_METHOD)
+    """).format(SELF=SELF_NAME)
 
     # Generated with the cap code, for the class of a parameterized Space.
     # It makes the Cells of one object calculate again: the caches are

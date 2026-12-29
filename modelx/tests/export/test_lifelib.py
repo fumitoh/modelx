@@ -285,11 +285,12 @@ def test_basicterm_sc_item_cap(basicterm_sc, tmp_path, cap):
 
 @pytest.mark.parametrize('release', ['del', 'clear'])
 def test_basicterm_sc_item_cap_release(basicterm_sc, tmp_path, release):
-    """``del`` and ``_mx_clear_items()`` under a cap keep the objects.
+    """``del`` and ``_mx_clear_items()`` under a cap.
 
-    ``del`` after each model point is what lifelib's run scripts do. With
-    it one object serves every point, whatever the cap. With
-    ``_mx_clear_items()`` after every five points, five objects do.
+    ``del`` after each model point is what lifelib's run scripts do. Under
+    a cap it does nothing, so the script runs unchanged and the cap holds
+    its ten ItemSpaces. With ``_mx_clear_items()`` after every five
+    points, five objects serve every point.
     """
     from test_locked_spaces import import_export
 
@@ -318,5 +319,5 @@ def test_basicterm_sc_item_cap_release(basicterm_sc, tmp_path, release):
         elif point_id % 5 == 0:
             capped._mx_clear_items()
 
-    assert len(objects) == (1 if release == 'del' else 5)
+    assert len(objects) == (10 if release == 'del' else 5)
     assert not capped._mx_itemspaces
