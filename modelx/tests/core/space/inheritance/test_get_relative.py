@@ -1,6 +1,6 @@
 """Characterization tests for SpaceGraph.get_relative and refmode resolution.
 
-Phase 0 of the core refactoring (devnotes/CoreRefactorDesign.md):
+Phase 0 of the core refactoring (devnotes/001-CoreRefactorDesign.md):
 these tests freeze the current relative-reference resolution behavior
 before the inheritance subsystem moves to modelx/core/inheritance/.
 """

@@ -1,6 +1,6 @@
 """Snapshot gate for the spyder-modelx attribute surface.
 
-Phase 0 of the core refactoring (devnotes/CoreRefactorDesign.md,
+Phase 0 of the core refactoring (devnotes/001-CoreRefactorDesign.md,
 section 8, compatibility gate 3): spyder-modelx consumes
 ``Interface._baseattrs`` and ``_get_attrdict(extattrs=["get_referents"])``
 to populate its widgets.  This test compares their output for a

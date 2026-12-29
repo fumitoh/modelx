@@ -2,7 +2,7 @@
 
 ``BaseNode._baseattrs`` and ``BaseNode._get_attrdict`` are wire formats
 consumed by spyder-modelx: MxAnalyzer splits ``node["repr_parent"]`` on
-"." to build its Model/Space columns (see devnotes/DependentPackages.md;
+"." to build its Model/Space columns (see devnotes/002-DependentPackages.md;
 the schema is additive-only).  An ItemSpace embeds its parent's name in
 its own repr ("Space[1]"), so its repr_parent skips the parent space:
 nodes under ``Space[1]`` must report "Model.Space[1]", not "Model.Space",

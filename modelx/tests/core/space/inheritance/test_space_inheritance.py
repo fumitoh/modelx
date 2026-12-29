@@ -120,7 +120,7 @@ def test_inheritance(testspaces):
 
 def test_properties(testspaces):
     # The class tells the kind of a Space: 0.34 removed _is_static() and
-    # _is_root() (devnotes/ToolAPIDesign.md, decision 16). A UserSpace is
+    # _is_root() (devnotes/006-ToolAPIDesign.md, decision 16). A UserSpace is
     # what _is_static() was True and _is_root() False for.
     target, source = testspaces
 

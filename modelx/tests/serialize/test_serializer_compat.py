@@ -1,6 +1,6 @@
 """Load-compatibility gates for models saved by serializer versions 4-7.
 
-Phase 0 of the core refactoring (devnotes/CoreRefactorDesign.md):
+Phase 0 of the core refactoring (devnotes/001-CoreRefactorDesign.md):
 the ``model_v<N>`` directories under
 ``modelx/tests/testdata/serializer_compat/`` hold the same fixture
 model saved with each supported serializer version (see ``generate.py``

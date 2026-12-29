@@ -1,6 +1,6 @@
 """Behaviour contracts on existing calls that tools rely on.
 
-Section 3.5 of devnotes/ToolAPIDesign.md states contracts on calls that
+Section 3.5 of devnotes/006-ToolAPIDesign.md states contracts on calls that
 modelx-bridge, modelx-mcp and spyder-modelx make today, and section 6
 (PR 1, "Tests") asks for each to be pinned by a test, together with the
 recipes that let a tool compute on modelx 0.33 what later releases will
