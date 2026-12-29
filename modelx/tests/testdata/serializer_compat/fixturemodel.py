@@ -1,6 +1,6 @@
 """Fixture model for serializer load-compatibility gates.
 
-Phase 0 of the core refactoring (devnotes/CoreRefactorDesign.md):
+Phase 0 of the core refactoring (devnotes/001-CoreRefactorDesign.md):
 the same model is saved with serializer versions 4-7 into the
 ``model_v<N>`` directories next to this module (see ``generate.py``).
 ``modelx/tests/serialize/test_serializer_compat.py`` loads each saved

@@ -711,7 +711,7 @@ class Cells(Interface, Mapping, Callable, NodeFactory):
         result = super()._baseattrs
         # 'Cells' for a DynamicCells too, where Interface writes the class
         # name: spyder-modelx reads this key, and its snapshots keep their
-        # values (devnotes/ToolAPIDesign.md, decision 15).
+        # values (devnotes/006-ToolAPIDesign.md, decision 15).
         result["type"] = "Cells"
         result["params"] = ", ".join(self.parameters)
         return result

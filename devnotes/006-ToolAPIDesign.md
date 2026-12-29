@@ -66,7 +66,7 @@ PR 2 (T1, T2, T3, T7, F1, F6, F11) is implemented on the branch `claude/stoic-ba
 | 6. Lookup misses | PR 4 (T6, T12) | open |
 | 7. A relative Reference inside an ItemSpace | PR 3 (T5) | open |
 | 8. What 0.34 includes | PR 5 (the `saved` stamp), PR 8 (the provisional hook); the deferrals need no PR | open |
-| 9. Name checks and when they take effect | PR 4; PR 7 (the reserved-name warning) | open; its check of Space-formula parameter names is replaced by fumitoh/modelx#302 (PR A1 of ItemSpaceCapDesign.md) and its warning for a global Reference named with `_` by fumitoh/modelx#303 (PR A2), and the decision is brought in line with both |
+| 9. Name checks and when they take effect | PR 4; PR 7 (the reserved-name warning) | open; its check of Space-formula parameter names is replaced by fumitoh/modelx#302 (PR A1 of 007-ItemSpaceCapDesign.md) and its warning for a global Reference named with `_` by fumitoh/modelx#303 (PR A2), and the decision is brought in line with both |
 | 10. Persisting "no formula" and Reference docstrings | PR 6 (T11's note); otherwise deferred | open |
 | 11. Small compatibility choices | PR 2 (T3's alias; F11 and `argvalues`) | implemented in PR 2 as recommended (on the branch); awaits the owner |
 | 12. Bridge pin and release gate | PR 9, then a modelx-bridge release | open |
@@ -124,7 +124,7 @@ PR 2 (T1, T2, T3, T7, F1, F6, F11) is implemented on the branch `claude/stoic-ba
    - T8 returns a third stamp, `saved`, so dirty is a fact about the model (`rev[0] != rev[2]`), not about a host's baseline. It costs one int per model and two stores. It is the only way a save from the Console, spyder or modelx-mcp's `run_python` makes the model clean for every host (measured fix-revision-counter/p04). The alternative is a 2-tuple, with each host keeping its own baseline; a model saved elsewhere then keeps showing dirty.
 9. **When the tightened validation takes effect.** Recommended:
    - Parameter names are settled outside this plan, by fumitoh/modelx#302, which merges before it and does not follow it. No parameter of a Space or of a Cells may start with an underscore. modelx raises ValueError at once, with no release that only warns, where the formula of a Space or of a Cells is made: `ItemSpaceParent.set_formula` when it makes a new formula, which an ItemSpace build never does, and `CellsImpl.__init__`, `on_set_property` and `reload`. So `read_model` refuses a model with such a parameter too. Python already refuses a keyword or a name that is not an identifier as a parameter, so this decision checks no parameter name; the clashes and the reserved names below still cover parameters.
-   - A global Reference named with `_` is settled outside this plan as well, by fumitoh/modelx#303 (decision 26 and PR A2 of ItemSpaceCapDesign.md), which merges before it and does not follow it. `ModelImpl.set_attr` raises `ValueError: Invalid name '_x'` at once, with no release that only warns, for a name that starts with an underscore, `__builtins__` included, as a Space does. `new_pandas`, `new_module` and `new_excel_range` of the Model pass through it and raise KeyError, as they do on a Space. The check is not skipped while `System.serializing` is set: every version of the writer skips `_` names, so no saved model holds such a global, and a model file edited to hold one is refused, as it is for a Space Reference. It tests the leading underscore only. The other global names that fail `is_valid_name`, keywords and names that are not identifiers, stay with this decision.
+   - A global Reference named with `_` is settled outside this plan as well, by fumitoh/modelx#303 (decision 26 and PR A2 of 007-ItemSpaceCapDesign.md), which merges before it and does not follow it. `ModelImpl.set_attr` raises `ValueError: Invalid name '_x'` at once, with no release that only warns, for a name that starts with an underscore, `__builtins__` included, as a Space does. `new_pandas`, `new_module` and `new_excel_range` of the Model pass through it and raise KeyError, as they do on a Space. The check is not skipped while `System.serializing` is set: every version of the writer skips `_` names, so no saved model holds such a global, and a model file edited to hold one is refused, as it is for a Space Reference. It tests the leading underscore only. The other global names that fail `is_valid_name`, keywords and names that are not identifiers, stay with this decision.
    - `set_ref` refuses an invalid refmode immediately (ValueError). Its docstring already promises this (space.py:1533), and an invalid mode already breaks later with "must not happen" (dynamic.py:172).
    - Four routes make a binding without checking `is_valid_name` today. Every other route refuses an invalid name (measured refute2/r06; fix-final/e04):
      - a global Reference: `setattr(m, n, v)` reaches `ModelImpl.set_attr` → `new_ref` → `NewGlobalRef` (model.py:1319-1321, 1335-1343; edit/pipeline.py:711-727), and none of them checks the name. From 0.34 `set_attr` refuses a name that starts with `_` (fumitoh/modelx#303), and checks nothing else;
@@ -1280,7 +1280,7 @@ Each PR stands alone and keeps `test_spyder_surface.py` byte-identical.
 - `model.rst`: what `len(tracegraph)` counts.
 - `userspace.rst`: an "Inheritance" note. Also fix `tutorial/api_tutorial.rst:508-514`, which says the Space formula is inherited.
 - F7 docstrings in api.py. The `read_model` failure guarantee names serializer versions 4–8 here; PR 7 widens it to 1–3 with F8.
-- devnotes/DependentPackages.md §3 checklist: point it at toolapi.rst and the downstream job, and add rows for T8's bump points and T10's `dis` dependence.
+- devnotes/002-DependentPackages.md §3 checklist: point it at toolapi.rst and the downstream job, and add rows for T8's bump points and T10's `dis` dependence.
 - Tests:
   - `modelx/tests/core/api/test_tool_api_surface.py`, the signature golden over S1–S3;
   - `modelx/tests/core/api/test_tool_contracts.py`:
@@ -1747,7 +1747,7 @@ It sees every call, because modelx calls `warnings.warn` through the module ever
 
 1. **T8 completeness.** The bump points are 28 code sites in 12 files: the editor, six UserSpace formula members, two doc setters, `allow_none`, three macro methods, `rename_model`, two input hooks, `reload`, four IOSpec methods, two executors, three trace clears and two serialize functions. A future edit path that skips them under-reports silently, which is the failure class CLAUDE.md warns about. Mitigations:
    - the 46-case matrix and p02's 70 calls, each asserting that `edits` moves whenever the written model changes, plus the p03 evaluation workloads asserting that it never moves;
-   - a DependentPackages.md checklist row;
+   - a 002-DependentPackages.md checklist row;
    - the bridge keeps its explicit dirty-marking on 0.33.
 
    A path that undoes a rename passes a bump point too. `SystemStateSnapshot.restore` does, so it must put the stamps back, or a failed read leaves a clean model dirty (T8; refute2/r01, critic2/k06, fix-final/e01).

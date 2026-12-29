@@ -63,7 +63,7 @@ SPACE_CLS_PREFIX = '_c_'
 # a locked Space class from an unlocked one.
 LOCK_ATTR = '_mx_lock'
 
-# The cap on the ItemSpaces of a Space (devnotes/ItemSpaceCapDesign.md),
+# The cap on the ItemSpaces of a Space (devnotes/007-ItemSpaceCapDesign.md),
 # generated only when the Exporter is given ``use_item_cap``. Each object of
 # a parameterized Space class then has a generation, which CLEAR_METHOD
 # raises when it empties the values of the object's Cells.

@@ -2,7 +2,7 @@
 
 The Transaction must restore containers bit-identically on rollback,
 including dict ordering, which is observable through namespaces and
-serialized models (CoreRefactorDesign.md §5.4).
+serialized models (001-CoreRefactorDesign.md §5.4).
 """
 
 import pytest

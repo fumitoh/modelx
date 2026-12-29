@@ -1,4 +1,5 @@
-"""T1: kinds are told by class name (devnotes/ToolAPIDesign.md, decision 14).
+"""T1: kinds are told by class name (devnotes/006-ToolAPIDesign.md,
+decision 14).
 
 A tool tells what a value is from its class.  It first checks that the
 class is modelx's own, that ``type(v).__module__`` is a str starting with

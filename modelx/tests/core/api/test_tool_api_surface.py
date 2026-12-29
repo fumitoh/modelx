@@ -1,6 +1,6 @@
 """Signature golden for the frozen tool API.
 
-Decision 1 of devnotes/ToolAPIDesign.md writes the tool-API contract down
+Decision 1 of devnotes/006-ToolAPIDesign.md writes the tool-API contract down
 as a reference page, doc/source/reference/toolapi.rst ("API for tools"),
 and this test.  The members it freezes are the existing tool API that
 modelx-bridge, modelx-mcp and spyder-modelx call: sets S1 (identity and
@@ -116,7 +116,7 @@ WRITE_COMMAND = "python -m modelx.tests.core.api.test_tool_api_surface --write"
 
 RULE = (
     "A frozen tool-API member changes only through the deprecation"
-    " process (devnotes/ToolAPIDesign.md, decision 2;"
+    " process (devnotes/006-ToolAPIDesign.md, decision 2;"
     " doc/source/reference/toolapi.rst, 'Deprecation'): modelx first"
     " warns with ToolAPIDeprecationWarning, a UserWarning subclass to be"
     " added to modelx.core.errors, for at least two minor releases, and"
@@ -131,7 +131,7 @@ RULE = (
 
 KINDS_RULE = (
     "A class name that T1 lists is frozen tool API (devnotes/"
-    "ToolAPIDesign.md, decisions 14 and 15; doc/source/reference/"
+    "006-ToolAPIDesign.md, decisions 14 and 15; doc/source/reference/"
     "toolapi.rst, 'Deprecation'), and so is its definition in a module of"
     " the modelx package. It cannot warn, because a tool reads"
     " type(v).__name__ without running modelx code: a rename or split is"

@@ -33,7 +33,7 @@ Under a cap ``space[args]`` still returns the ItemSpace itself, an
 ItemSpace that was discarded can be asked for again, and ``del`` and
 ``_mx_clear_items()`` do not reach the ItemSpaces of a thread yet.
 
-The design is in ``devnotes/ItemSpaceCapDesign.md``.
+The design is in ``devnotes/007-ItemSpaceCapDesign.md``.
 """
 import ast
 import importlib

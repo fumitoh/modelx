@@ -28,7 +28,7 @@ a way to clear the values of an exported model. fumitoh/modelx#306 (a macro name
 the cap after a run) follows from decision 31 (sections 5.12 and 10.18). fumitoh/modelx#308
 (organizing the prefixes and the fixed names of both packages) is a task of its own
 (section 7).
-**Companion note:** `devnotes/ModelPointInputDesign.md`, on loading the model point table.
+**Companion note:** `devnotes/008-ModelPointInputDesign.md`, on loading the model point table.
 
 Section 4 lists the decisions, all of which the maintainer made or agreed to. Section 11 lists
 what is still open and what was not tested.
@@ -47,7 +47,7 @@ They matter most for the exported model and its compiled version, which are the 
 production runs, and this design is for those two only.
 
 This note is about the second problem. The first is a separate matter and has its own note,
-`devnotes/ModelPointInputDesign.md`.
+`devnotes/008-ModelPointInputDesign.md`.
 
 What a kept model point costs today, on lifelib `BasicTerm_SC` (39 Cells in `Projection`, up to
 241 monthly steps, 10,000 model points):
@@ -1320,7 +1320,7 @@ modelx-cython:
 
 | Place | Change |
 | --- | --- |
-| `_mx_sys.pxd` | The new fields and the record class. The two error classes need no entry: they are plain Python classes, and mx2cy compiled them unchanged (section 10.16). This file is the hand-written mirror of `_mx_sys.py` and the tightest coupling between the two repositories (`devnotes/DependentPackages.md`). |
+| `_mx_sys.pxd` | The new fields and the record class. The two error classes need no entry: they are plain Python classes, and mx2cy compiled them unchanged (section 10.16). This file is the hand-written mirror of `_mx_sys.py` and the tightest coupling between the two repositories (`devnotes/002-DependentPackages.md`). |
 | `parser.py`, `builder.py` | Take in the new members of the generated classes. No class has to be recognised as cappable: with the option on every parameterized Space class is, and the translator sees from the exported package whether the cap code is there. A setting that the driving script assigns is a C field of the compiled class, so it is declared `public`, as the prototype did. The cap is set through a method (decision 19), so its field is declared `readonly`. |
 | `transformer.py` | Regenerate `_mx_clear` from the compiled cache layout (`memset` for flag arrays, nothing for uncached Cells); type the handle methods so that they call the compiled Cells directly; keep the capped `__call__`. |
 | `cli.py` | No new option. mx2cy compiles the cap code when the exported package has it, and the compiled model then takes the cap at run time. |
@@ -1443,7 +1443,7 @@ modelx's own names, and no prefix shared by different components. Until it is de
 names of this design follow today's convention, in which `_mx_` covers attributes, methods
 and local variables alike.
 
-The Tool API plan. Decision 9 of `devnotes/ToolAPIDesign.md` proposes a narrower form of
+The Tool API plan. Decision 9 of `devnotes/006-ToolAPIDesign.md` proposes a narrower form of
 this rule: for Space-formula parameters only, a warning in 0.34 and an error in 0.36, and no
 check while a model is read. This change merges into `main` before that plan and does not
 follow it. It is an error at once, it covers the parameters of a Cells, and it applies when a
@@ -3247,7 +3247,7 @@ fumitoh/modelx#302)
     `test_parameter_clashing_with_inherited_member_is_rejected` and
     `test_private_parameter_name_is_mangled`.
   - The reference page of formulas and parameters, the release notes (a backward
-    incompatible change), and decision 9 of `devnotes/ToolAPIDesign.md`, which is brought in
+    incompatible change), and decision 9 of `devnotes/006-ToolAPIDesign.md`, which is brought in
     line.
 - Tests: each of the four places; positional, keyword-only, `*args` and `**kwargs`
   parameters; a Space keeps its formula when the new one is refused; `read_model` of a
@@ -3262,7 +3262,7 @@ fumitoh/modelx#302)
 (decision 26, fumitoh/modelx#303)
 - Files: `ModelImpl.set_attr` in `modelx/core/model.py`;
   `modelx/tests/core/base/test_extattrs.py`, where 16 tests set such a name on purpose; the
-  release notes; `devnotes/ToolAPIDesign.md`.
+  release notes; `devnotes/006-ToolAPIDesign.md`.
 - Tests: `m._rate = 0.05` raises `ValueError: Invalid name '_rate'`; the `__builtins__`
   that modelx keeps is still in place; every saved model still reads.
 
@@ -3606,7 +3606,7 @@ where modelx does not have it.
 - The README; a lower bound on modelx in `pyproject.toml`; the release.
 
 **F3 (modelx): The notes of the repository**
-- `devnotes/DependentPackages.md`, section 2.2: the new members of `_mx_sys.py`, the new
+- `devnotes/002-DependentPackages.md`, section 2.2: the new members of `_mx_sys.py`, the new
   generated names and the option. The status line of this note.
 
 ### 12.9 Phase G: child Spaces

@@ -1,6 +1,6 @@
 """Characterization tests for the two-phase inheritance order.
 
-Phase 0 of the core refactoring (devnotes/CoreRefactorDesign.md):
+Phase 0 of the core refactoring (devnotes/001-CoreRefactorDesign.md):
 all 'cells' syncs across the affected subgraph run before all
 'own_refs' syncs.  Relative-reference resolution relies on the targets
 (derived cells) already existing when refs are derived.  The order,

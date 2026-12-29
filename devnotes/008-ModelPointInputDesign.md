@@ -11,8 +11,8 @@ of a compiled model (section 4).
 **Interpreter:** CPython 3.13.18 with Cython 3.3.2, numpy 2.5.3, pandas 3.0.5 and pyarrow
 26.0.1. Linux only.
 **Origin:** fumitoh/modelx#276.
-**Companion note:** `devnotes/ItemSpaceCapDesign.md`, on the ItemSpaces kept per model point.
-The two are independent: either can be done without the other.
+**Companion note:** `devnotes/007-ItemSpaceCapDesign.md`, on the ItemSpaces kept per model
+point. The two are independent: either can be done without the other.
 
 ---
 
@@ -206,7 +206,7 @@ The figures for a vectorized model in section 2.2 are arithmetic, not measuremen
 Open:
 
 - The maintainer's confirmation of the proposal as a whole.
-- How the proposal fits decision 28 of `devnotes/ItemSpaceCapDesign.md` (2026-12-11): a
+- How the proposal fits decision 28 of `devnotes/007-ItemSpaceCapDesign.md` (2026-12-11): a
   Reference of a Space of an exported or a compiled model may be assigned only before any
   run, before any Cells is calculated and before any ItemSpace is created. Binding the input
   after the import and before the first calculation (sections 2.4 and 4) is within that
