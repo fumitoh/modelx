@@ -35,12 +35,27 @@ class ThreadItems:
     in the order they were put in, and a key is put in when its ItemSpace
     is created or reused and never again while it is held. So the keys
     are in the order of creation, and the first is the oldest.
+
+    The others are for the ordering check. They say where the thread has
+    got to, which is what tells a key that it has not asked for yet from
+    one that it holds no more. ``seen`` is true once the thread holds an
+    ItemSpace that the check has passed, ``high`` is the key of the last
+    one, and ``way`` is the direction in which the keys run: 1 upwards,
+    -1 downwards, and 0 until the second key shows it. For a Space with
+    several parameters ``way`` is a list, with a direction for each
+    ordered parameter, and ``group`` is the set of the keys that agree
+    with ``high`` on every ordered parameter, kept where some parameter
+    is not ordered.
     """
 
-    __slots__ = ('held',)
+    __slots__ = ('held', 'seen', 'high', 'way', 'group')
 
     def __init__(self):
         self.held = {}
+        self.seen = False
+        self.high = None
+        self.way = 0
+        self.group = None
 
 
 def thread_items(store):
@@ -54,6 +69,127 @@ def thread_items(store):
     except AttributeError:
         items = store.items = ThreadItems()
         return items
+
+
+# The ordering check of a Space with a cap. A thread asks for the
+# ItemSpaces of such a Space in one direction, and a key that it does not
+# hold has to lie beyond the key of the ItemSpace it created last.
+# Otherwise the ItemSpace was discarded, or was skipped, and the request
+# raises ItemDiscardedError where it would calculate the ItemSpace again.
+#
+# The class of a Space with one parameter has the check in its __call__.
+# The functions below are the check for several parameters, and what the
+# two forms share. None of them reads a field of a Space: a class
+# compiled by modelx-cython keeps its fields to itself.
+
+def item_order(names, order):
+    """The positions in ``names`` of the parameters that ``order`` names
+
+    ``names`` are the parameters of a Space, and ``order`` is what its
+    ``_mx_set_item_order()`` is given: True for every parameter in the
+    declared order, False for no check, or the names of the ordered
+    parameters, most significant first. The result is what the Space
+    keeps: a tuple of positions, which is empty for no check.
+    """
+    if order is True:
+        return tuple(range(len(names)))
+    if order is False:
+        return ()
+    try:
+        if isinstance(order, str):      # a name alone, not a tuple of names
+            raise TypeError
+        positions = tuple(names.index(name) for name in order)
+    except (TypeError, ValueError):
+        positions = ()
+    if not positions or len(set(positions)) != len(positions):
+        raise ValueError(
+            "the order must be True, False or a tuple of parameters out of "
+            "%r, not %r" % (names, order))
+    return positions
+
+
+def _item_args(args):
+    return ', '.join(map(repr, args))
+
+
+def item_discarded(name, args, last):
+    """The error for the ItemSpace of ``args`` that the check refuses
+
+    ``name`` is the name of the Space, and ``args`` and ``last`` are the
+    arguments of the ItemSpace asked for and of the one that the thread
+    created last. The check cannot tell an ItemSpace that was discarded
+    from one that the thread has skipped, and the message says so.
+    """
+    return ItemDiscardedError(
+        "%s[%s] is discarded or was skipped: this thread has moved on "
+        "to [%s]" % (name, _item_args(args), _item_args(last)))
+
+
+def item_unordered(name, args, last, error):
+    """The error for arguments that the check cannot compare
+
+    ``error`` is the TypeError that the comparison raised.
+    """
+    return TypeError(
+        "%s[%s] cannot be compared with [%s], which this thread has moved "
+        "on to: %s. A parameter whose arguments cannot be compared has to "
+        "be left out of the order, with _mx_set_item_order()" % (
+            name, _item_args(args), _item_args(last), error))
+
+
+def check_item_order(items, order, key, name):
+    """The ordering check of a Space with several parameters
+
+    ``key`` is not held by the thread of ``items``, whose last ItemSpace
+    has the key ``items.high``. ``order`` has the positions of the ordered
+    parameters, which run like nested loops, the first one outermost.
+    Each runs one way, which its first step sets, and starts again when a
+    parameter outside it moves. Keys that agree on every ordered
+    parameter may come in any order, but none of them twice.
+
+    Raises ItemDiscardedError for a key out of order. Otherwise returns
+    what ``keep_item_order()`` is to keep once the ItemSpace is held: the
+    directions of the ordered parameters, or None if none of them moved.
+    """
+    if not items.seen:
+        return [0] * len(order)
+    last = items.high
+    way = items.way
+    if way.__class__ is not list or len(way) != len(order):
+        way = [0] * len(order)      # the setting was changed in the run
+    try:
+        for j, p in enumerate(order):
+            if key[p] == last[p]:
+                continue
+            # the first ordered parameter that differs decides
+            d = 1 if key[p] > last[p] else -1 if key[p] < last[p] else 0
+            if d == 0 or way[j] == -d:
+                raise item_discarded(name, key, last)
+            # the parameters inside it start again
+            return way[:j] + [d] + [0] * (len(order) - j - 1)
+    except TypeError as error:
+        raise item_unordered(name, key, last, error) from None
+    # every ordered parameter has the argument it had
+    if (len(order) == len(key) or items.group is None
+            or key in items.group):
+        raise item_discarded(name, key, last)
+    return None
+
+
+def keep_item_order(items, order, key, way):
+    """Keep where the thread of ``items`` has got to: it holds ``key`` now
+
+    ``way`` is what ``check_item_order()`` returned for ``key``.
+    """
+    if way is not None:             # an ordered parameter has moved
+        items.way = way
+        items.group = None
+    if len(order) != len(key):      # some parameter is not ordered
+        if items.group is None:
+            items.group = set()
+        items.group.add(key)
+    items.high = key
+    items.seen = True
 
 
 class BaseMxObject:

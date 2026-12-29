@@ -257,10 +257,12 @@ def test_basicterm_sc_item_cap(basicterm_sc, tmp_path, cap):
 
     plain = import_export(
         basicterm_sc, tmp_path, 'BasicTerm_SC_plain').mx_model.Projection
-    capped = import_export(
+    package = import_export(
         basicterm_sc, tmp_path, 'BasicTerm_SC_cap%d' % cap,
-        use_item_cap=True).mx_model.Projection
+        use_item_cap=True)
+    capped = package.mx_model.Projection
     capped._mx_set_item_cap(cap)
+    assert capped._mx_item_order == ('idx',)
 
     objects = []
     for point_id in range(1, 41):
@@ -281,6 +283,18 @@ def test_basicterm_sc_item_cap(basicterm_sc, tmp_path, cap):
     assert len(objects) == cap
     assert len(plain._mx_itemspaces) == 40
     assert not capped._mx_itemspaces
+
+    # a model point that the cap has discarded is not calculated again:
+    # the ordering check refuses it, and one that is held is still found
+    with pytest.raises(package._mx_sys.ItemDiscardedError) as error:
+        capped[1]
+    assert str(error.value) == (
+        'Projection[1] is discarded or was skipped: this thread has moved '
+        'on to [40]')
+    assert capped[40] is objects[(40 - 1) % cap]
+    # without the check it is calculated again, to the same value
+    capped._mx_set_item_order(False)
+    assert capped[1].pv_net_cf() == plain[1].pv_net_cf()
 
 
 @pytest.mark.parametrize('release', ['del', 'clear'])

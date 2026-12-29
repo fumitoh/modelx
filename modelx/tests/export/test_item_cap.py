@@ -32,10 +32,16 @@ class of a parameterized Space:
   the calling thread. The objects are dropped, not kept for reuse;
 * a ``del space[args]`` that does nothing under a cap, for any key. The
   cap bounds the memory, so a script that deletes each ItemSpace after
-  use runs unchanged, and the ItemSpace stays until the cap discards it.
+  use runs unchanged, and the ItemSpace stays until the cap discards it;
+* the ordering check, which ``_mx_set_item_order(order)`` sets and
+  ``_mx_item_order`` reads, and which is on for every parameter unless it
+  is set otherwise. A thread asks for the ItemSpaces of a Space with a cap
+  in one direction, and a key that it does not hold has to lie beyond the
+  key of the ItemSpace it created last. Otherwise the ItemSpace was
+  discarded, or was skipped, and the request raises
+  ``ItemDiscardedError`` where it would calculate the ItemSpace again.
 
-Under a cap ``space[args]`` still returns the ItemSpace itself, and an
-ItemSpace that was discarded can be asked for again.
+Under a cap ``space[args]`` still returns the ItemSpace itself.
 
 The design is in ``devnotes/007-ItemSpaceCapDesign.md``.
 """
@@ -43,6 +49,7 @@ import ast
 import collections
 import importlib
 import inspect
+import itertools
 import pathlib
 import pickle
 import random
@@ -963,13 +970,13 @@ class Specification:
 
 @pytest.mark.parametrize('switched', list(SWITCHED), indirect=True)
 def test_capped_classes_have_the_cap_members(switched, request):
-    """The fields in ``__init__`` and ``__slots__``, and the four methods."""
+    """The fields in ``__init__`` and ``__slots__``, and the six methods."""
     variant = request.node.callspec.params['switched']
     locked = 'locked' in variant
     expected = CAPPED | (set() if locked else {'_c_L'})
-    fields = ['_mx_gen', '_mx_cap', '_mx_tls']
+    fields = ['_mx_gen', '_mx_cap', '_mx_tls', '_mx_order']
     members = ['_mx_new_item', '_mx_item_cap', '_mx_set_item_cap',
-               '_mx_clear_items']
+               '_mx_clear_items', '_mx_item_order', '_mx_set_item_order']
 
     for name, node in space_classes(switched).items():
         capped = name in expected
@@ -998,8 +1005,22 @@ def test_capped_classes_have_the_cap_members(switched, request):
     assert type(model.Flat)._mx_item_cap is base._mx_item_cap
     assert type(model.Flat)._mx_set_item_cap is base._mx_set_item_cap
     assert type(model.Flat)._mx_clear_items is base._mx_clear_items
+    assert type(model.Flat)._mx_item_order is base._mx_item_order
+    assert type(model.Flat)._mx_set_item_order is base._mx_set_item_order
     assert type(model.P)._mx_item_cap is not base._mx_item_cap
     assert type(model.P)._mx_clear_items is not base._mx_clear_items
+    assert type(model.P)._mx_item_order is not base._mx_item_order
+    assert type(model.P)._mx_set_item_order is not base._mx_set_item_order
+
+    # every parameter is ordered when an object is made, and the class of
+    # a Space with one parameter has the check in its __call__
+    assert (model.P._mx_order, model.Q._mx_order) == ((0,), (0, 1))
+    classes = space_classes(switched)
+    for name, shared in (('_c_P', False), ('_c_Q', True)):
+        code = ast.unparse(method(classes[name], '__call__'))
+        assert ('_mx_sys.check_item_order' in code) is shared, name
+        assert ('_mx_sys.keep_item_order' in code) is shared, name
+        assert '_mx_sys.item_discarded' in code or shared, name
 
 
 @pytest.mark.parametrize('switched', list(SWITCHED), indirect=True)
@@ -1133,10 +1154,15 @@ def test_set_item_cap_stores_the_cap(switched):
 @pytest.mark.parametrize('cap', CAPS)
 @pytest.mark.parametrize('switched', list(SWITCHED), indirect=True)
 def test_cap_holds_the_most_recently_created(switched, cap):
-    """Every value is right, with no more objects than the cap."""
+    """Every value is right, with no more objects than the cap.
+
+    The keys go back to one that was discarded, which the ordering check
+    refuses. It is off here: the test is of what is held.
+    """
     model = switched.mx_model
     space = model.P
     space._mx_set_item_cap(cap)
+    space._mx_set_item_order(False)
     spec = Specification(cap)
     objects = []                # every object the Space returned
 
@@ -1216,7 +1242,10 @@ def test_a_long_run_discards_in_the_order_of_creation(switched, cap):
 @pytest.mark.parametrize('cap', [1, 2, 3, 5, 8])
 @pytest.mark.parametrize('switched', ['on', 'on_noslots'], indirect=True)
 def test_random_requests_follow_the_specification(switched, cap):
-    """2,000 requests for 12 keys, and for the pairs of a second Space."""
+    """2,000 requests for 12 keys, and for the pairs of a second Space.
+
+    The keys come in no order, so the ordering check is off.
+    """
     model = switched.mx_model
     rng = random.Random(cap)
     for space, keys, value in (
@@ -1224,6 +1253,7 @@ def test_random_requests_follow_the_specification(switched, cap):
             (model.Q, [(a, b) for a in range(4) for b in range(3)],
              lambda item, key: key[0] * key[1])):
         space._mx_set_item_cap(cap)
+        space._mx_set_item_order(False)
         spec = Specification(cap)
         objects = []
         for _ in range(2000):
@@ -1284,15 +1314,21 @@ def test_reuse_clears_rebinds_and_keeps_the_references(switched):
 
 
 @pytest.mark.parametrize('switched', ['on', 'on_noslots'], indirect=True)
-def test_a_discarded_itemspace_can_be_asked_for_again(switched):
-    """It is calculated again. Nothing refuses the request yet."""
+def test_a_discarded_itemspace_asked_for_again(switched):
+    """The ordering check refuses it. Without the check it is calculated."""
     model = switched.mx_model
     space = model.P
     space._mx_set_item_cap(2)
     assert [space[i].val() for i in (1, 2, 3)] == [10, 20, 30]
     del model.log[:]
 
-    assert space[1].val() == 10             # 1 was discarded for 3
+    with pytest.raises(switched._mx_sys.ItemDiscardedError):
+        space[1]                            # 1 was discarded for 3
+    assert held_by_thread(space) == [2, 3]
+    assert model.log == []
+
+    space._mx_set_item_order(False)
+    assert space[1].val() == 10
     assert model.log == [('val', 1)]
     assert held_by_thread(space) == [3, 1]
 
@@ -1330,6 +1366,7 @@ def test_a_cap_set_later_gives_no_wrong_value(switched):
     assert [item.val() for item in kept] == [10, 20, 30]
 
     space._mx_set_item_cap(2)
+    space._mx_set_item_order(False)         # the keys go back below
     assert list(space._mx_itemspaces) == [1, 2, 3]
     capped = [space[i] for i in (1, 2, 3, 4)]
     assert all(item not in kept for item in capped)
@@ -1373,9 +1410,18 @@ def test_a_formula_that_raises_leaves_the_next_point_right(tmp_path, cap):
     with pytest.raises(ZeroDivisionError):
         space[3].total()
     # the next points are right, in the object that raised when cap is 1
-    for i in (4, 5, 6, 2):
+    for i in (4, 5, 6):
         assert space[i].total() == expected(i)
         assert space[i].at(1) == 100 * i + 1
+    # and the ordering check is where the requests have left it: the point
+    # that raised was held, so the check has passed it
+    if cap is None:
+        assert space[2].total() == expected(2)
+    else:
+        with pytest.raises(package._mx_sys.ItemDiscardedError):
+            space[2]
+        space._mx_set_item_order(False)
+        assert space[2].total() == expected(2)
 
 
 # -- threads
@@ -1473,6 +1519,10 @@ def test_a_locked_space_takes_no_cap(switched):
     with pytest.raises(RuntimeError, match='no cap to set'):
         locked._mx_set_item_cap(1)
     assert locked._mx_item_cap is None
+    assert locked._mx_item_order is False
+    with pytest.raises(RuntimeError, match='no ordering check to set'):
+        locked._mx_set_item_order(True)
+    assert locked._mx_item_order is False
 
     items = [locked[x] for x in range(6)]
     assert [item.val() for item in items] == [2 * x for x in range(6)]
@@ -1513,8 +1563,12 @@ def test_thread_items_are_one_for_each_thread(cap_sample, tmp_path):
     # a plain dict, whose order is the order of creation: no links
     assert type(mine.held) is dict and mine.held == {}
     assert not hasattr(mine, 'first') and not hasattr(mine, 'last')
-    # and nothing else: the objects that are discarded are not kept
-    assert mx_sys.ThreadItems.__slots__ == ('held',)
+    # and, beside it, where the thread has got to for the ordering check.
+    # Nothing else: the objects that are discarded are not kept
+    assert mx_sys.ThreadItems.__slots__ == (
+        'held', 'seen', 'high', 'way', 'group')
+    assert (mine.seen, mine.high, mine.way, mine.group) == (
+        False, None, 0, None)
 
     theirs = []
     thread = threading.Thread(
@@ -1785,6 +1839,7 @@ def test_random_requests_and_deletions_follow_the_specification(switched, cap):
             (model.Q, [(a, b) for a in range(6) for b in range(3)],
              lambda key: key[0] * key[1])):
         space._mx_set_item_cap(cap)
+        space._mx_set_item_order(False)     # the keys come in no order
         spec = Specification(cap)
         objects = []
         steps = collections.Counter()
@@ -1931,3 +1986,689 @@ def test_clear_items_is_for_the_calling_thread(switched):
         assert other(held_by_thread, space) == []
         assert held_by_thread(space) == [5, 6]
         assert [space[i] for i in (5, 6)] == again
+
+
+# ---------------------------------------------------------------------------
+# The ordering check, and its setting
+
+@pytest.fixture(scope='module')
+def order_sample():
+    """Spaces with one, two and three parameters. ``val()`` gives the key."""
+    m = mx.new_model('ItemOrder')
+    m.log = []
+
+    one = m.new_space('One', formula='lambda i: None')
+    one.new_cells('val', formula='lambda: log.append((i,)) or (i,)')
+    two = m.new_space('Two', formula='lambda a, b: None')
+    two.new_cells('val', formula='lambda: log.append((a, b)) or (a, b)')
+    three = m.new_space('Three', formula='lambda a, b, c: None')
+    three.new_cells(
+        'val', formula='lambda: log.append((a, b, c)) or (a, b, c)')
+    # the Space of the design note, with a default for its second parameter
+    inner = m.new_space('Inner', formula='lambda t0, shock=0: None')
+    inner.new_cells('val', formula=(
+        'lambda: log.append((t0, shock)) or (t0, shock)'))
+
+    yield m
+    m.close()
+
+
+ORDERED = {
+    'on': {'use_item_cap': True},
+    'on_noslots': {'use_item_cap': True, 'use_slots': False},
+}
+
+PARAMETERS = {'One': ('i',), 'Two': ('a', 'b'), 'Three': ('a', 'b', 'c'),
+              'Inner': ('t0', 'shock')}
+
+
+@pytest.fixture
+def ordered(order_sample, tmp_path, request):
+    """A package of ``order_sample``, exported with the switch on."""
+    variant = getattr(request, 'param', 'on')
+    return import_export(
+        order_sample, tmp_path, 'ItemOrder_' + variant, **ORDERED[variant])
+
+
+def ask(space, key):
+    """The ItemSpace of ``key``, a tuple of all the arguments."""
+    return space[key[0]] if len(key) == 1 else space[key]
+
+
+def runs_like_nested_loops(parts):
+    """Whether tuples come as nested loops would give them.
+
+    The first position is the outermost loop. A loop runs one way, which
+    its first step sets, and starts again, to run either way, when a loop
+    outside it moves. A loop may stand still.
+    """
+    if not parts or not parts[0]:
+        return True
+    firsts = [part[0] for part in parts]
+    steps = {a < b for a, b in zip(firsts, firsts[1:]) if a != b}
+    if len(steps) > 1:
+        return False                    # it turned round
+    start = 0
+    for end in range(1, len(parts) + 1):
+        if end == len(parts) or parts[end][0] != parts[start][0]:
+            if not runs_like_nested_loops(
+                    [part[1:] for part in parts[start:end]]):
+                return False
+            start = end
+    return True
+
+
+class OrderSpecification:
+    """What the ordering check has to say, judged from the whole sequence.
+
+    It remembers every key that was created since ``_mx_clear_items()``,
+    which is what the check is there to avoid. A key that is not held is
+    accepted if it was not created before, and if the ordered arguments of
+    all the keys, in the order they were created, run like nested loops.
+    """
+
+    def __init__(self, cap, positions):
+        self.cap = cap
+        self.positions = positions      # of the ordered parameters
+        self.created = []               # every key, a tuple of arguments
+        self.held = []                  # those of them that are held
+
+    def accepts(self, key):
+        if key in self.held or not self.positions:
+            return True
+        if key in self.created:
+            return False
+        return runs_like_nested_loops([
+            tuple(k[p] for p in self.positions)
+            for k in self.created + [key]])
+
+    def record(self, key):
+        if key not in self.held:
+            self.created.append(key)
+            self.held.append(key)
+            del self.held[:-self.cap]
+
+
+def test_the_specification_of_nested_loops():
+    """The helper that the tests below judge by."""
+    def runs(*parts):
+        return runs_like_nested_loops([
+            part if isinstance(part, tuple) else (part,) for part in parts])
+
+    assert runs() and runs(1) and runs(1, 1, 1)
+    assert runs(1, 2, 5) and runs(5, 2, 1) and runs(1, 1, 2, 2)
+    assert not runs(1, 2, 1) and not runs(5, 3, 4) and not runs(1, 2, 2, 1)
+    # an inner loop starts again, either way, when the outer one moves
+    assert runs((0, 0), (0, 1), (1, 5), (1, 3), (2, 9))
+    assert not runs((0, 0), (0, 1), (0, 0))
+    assert not runs((0, 0), (1, 0), (0, 1))
+    assert runs((0, 1, 1), (0, 1, 0), (0, 2, 5), (0, 2, 7), (1, 0, 3))
+    assert not runs((0, 1, 1), (0, 2, 5), (0, 1, 2))
+
+
+# What the sequences below are run on: the Space, the cap, and the length
+# of the sequences. Every order of the parameters is set in turn, and with
+# two values for each parameter the sequences have every key there is.
+SEQUENCES = [('One', 1, 7), ('One', 2, 7), ('One', 3, 7),
+             ('Two', 1, 7), ('Two', 2, 7), ('Three', 1, 4), ('Three', 2, 4)]
+
+
+def orders_of(names):
+    """Every order that can be set: every arrangement of some parameters."""
+    return [order for n in range(1, len(names) + 1)
+            for order in itertools.permutations(names, n)]
+
+
+@pytest.mark.parametrize('name, cap, length', SEQUENCES)
+def test_every_short_sequence_follows_the_specification(
+        ordered, name, cap, length):
+    """Every sequence of requests, for every order of the parameters.
+
+    Each request is accepted or refused as the specification says, which
+    judges it from all the keys before it. A refused request changes
+    nothing: the requests after it are judged as if it had not been made.
+    """
+    space = getattr(ordered.mx_model, name)
+    discarded = ordered._mx_sys.ItemDiscardedError
+    names = PARAMETERS[name]
+    values = range(4) if len(names) == 1 else range(2)
+    keys = list(itertools.product(values, repeat=len(names)))
+    space._mx_set_item_cap(cap)
+
+    outcomes = collections.Counter()
+    for order in orders_of(names):
+        space._mx_set_item_order(order)
+        assert space._mx_item_order == order
+        positions = tuple(names.index(n) for n in order)
+        for sequence in itertools.product(keys, repeat=length):
+            space._mx_clear_items()
+            spec = OrderSpecification(cap, positions)
+            for step, key in enumerate(sequence):
+                expected = spec.accepts(key)
+                try:
+                    item = ask(space, key)
+                except discarded:
+                    assert not expected, (order, sequence, step)
+                    outcomes['refused'] += 1
+                else:
+                    assert expected, (order, sequence, step)
+                    outcomes['held' if key in spec.held else 'new'] += 1
+                    spec.record(key)
+                    assert tuple(
+                        getattr(item, n) for n in names) == key
+            assert held_by_thread(space) == [
+                key[0] if len(names) == 1 else key for key in spec.held]
+    # every outcome came, many times
+    assert min(outcomes[k] for k in ('refused', 'held', 'new')) > 1000
+
+
+@pytest.mark.parametrize('ordered', list(ORDERED), indirect=True)
+def test_random_requests_follow_the_order_specification(ordered):
+    """Longer runs with more keys, caps from 1 to 5, and every setting.
+
+    Most requests go on as nested loops would, and the others ask for any
+    key. No ItemSpace is calculated twice between two calls of
+    ``_mx_clear_items()`` while the check is on, and none is calculated
+    that is held.
+    """
+    model = ordered.mx_model
+    discarded = ordered._mx_sys.ItemDiscardedError
+    rng = random.Random(46)
+    outcomes = collections.Counter()
+
+    for name in ('One', 'Two', 'Three'):
+        space = getattr(model, name)
+        names = PARAMETERS[name]
+        keys = list(itertools.product(range(5 - len(names)),
+                                      repeat=len(names)))
+        for _ in range(60):
+            cap = rng.choice([1, 2, 3, 5])
+            order = rng.choice([True, False] + orders_of(names))
+            space._mx_set_item_cap(cap)
+            space._mx_set_item_order(order)
+            space._mx_clear_items()
+            shown = space._mx_item_order
+            assert shown == (names if order is True else order)
+            positions = tuple(names.index(n) for n in shown or ())
+            spec = OrderSpecification(cap, positions)
+
+            for _ in range(60):
+                accepted = [key for key in keys
+                            if spec.accepts(key) and key not in spec.held]
+                if accepted and rng.random() < 0.75:
+                    key = rng.choice(accepted)
+                else:
+                    key = rng.choice(keys)
+                expected, held = spec.accepts(key), key in spec.held
+                del model.log[:]
+                try:
+                    item = ask(space, key)
+                except discarded:
+                    assert not expected, (name, order, spec.created, key)
+                    outcomes['refused'] += 1
+                    continue
+                assert expected, (name, order, spec.created, key)
+                assert item.val() == key
+                # calculated now, unless it is held and has its value
+                assert model.log == ([] if held else [key])
+                if positions:
+                    assert held or key not in spec.created
+                spec.record(key)
+                outcomes['held' if held else 'new'] += 1
+            assert len(held_by_thread(space)) == len(spec.held)
+    assert min(outcomes[k] for k in ('refused', 'held', 'new')) > 500
+
+
+# The runs of ``Inner[t0, shock]`` under a cap of 2, after section 10.14 of
+# the design note: the order that is set, the keys in the order they are
+# asked for, and the request that is refused, if one is.
+INNER_RUNS = {
+    't0 outer, both upwards': (
+        True, [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (2, 0)], None),
+    't0 outer and downwards': (
+        True, [(3, 0), (3, 1), (2, 0), (2, 1), (1, 0)], None),
+    't0 upwards, shock downwards': (
+        True, [(0, 2), (0, 1), (0, 0), (1, 2), (1, 1), (2, 2)], None),
+    'shock changes its way each time t0 moves': (
+        True, [(0, 0), (0, 1), (0, 2), (1, 2), (1, 1), (1, 0), (2, 0),
+               (2, 1)], None),
+    'shock outer, as declared': (
+        True, [(0, 0), (1, 0), (2, 0), (3, 0), (0, 1)], 4),
+    'shock outer, and named so': (
+        ('shock', 't0'), [(0, 0), (1, 0), (2, 0), (3, 0), (0, 1), (1, 1),
+                          (0, 2)], None),
+    'shock outer and t0 downwards': (
+        ('shock', 't0'), [(3, 0), (2, 0), (1, 0), (3, 1), (2, 1)], None),
+    'shock alone is ordered': (
+        ('shock',), [(0, 0), (3, 0), (1, 0), (2, 0), (9, 1), (0, 1)], None),
+    'back to a t0 that was left': (
+        True, [(0, 0), (1, 0), (2, 0), (1, 1)], 3),
+    'back to a shock that was left': (
+        True, [(0, 0), (0, 1), (0, 2), (0, 3), (0, 1)], 4),
+    'the other way after two steps': (
+        True, [(5, 0), (3, 0), (4, 0)], 2),
+    'a key again, among those that agree on the order': (
+        ('shock',), [(0, 0), (3, 0), (1, 0), (0, 0)], 3),
+    'no check': (
+        False, [(2, 2), (0, 0), (2, 2), (1, 5), (0, 0)], None),
+}
+
+
+@pytest.mark.parametrize('run', list(INNER_RUNS))
+@pytest.mark.parametrize('ordered', list(ORDERED), indirect=True)
+def test_several_parameters_run_like_nested_loops(ordered, run):
+    order, keys, refused = INNER_RUNS[run]
+    model = ordered.mx_model
+    space = model.Inner
+    space._mx_set_item_cap(2)
+    space._mx_set_item_order(order)
+
+    for step, key in enumerate(keys):
+        if step == refused:
+            with pytest.raises(ordered._mx_sys.ItemDiscardedError) as error:
+                space[key]
+            last = keys[step - 1]
+            assert str(error.value) == (
+                'Inner[%d, %d] is discarded or was skipped: this thread '
+                'has moved on to [%d, %d]' % (key + last))
+            assert held_by_thread(space) == keys[step - 2:step]
+        else:
+            assert space[key].val() == key
+    assert refused is None or refused == len(keys) - 1
+    # each ItemSpace was calculated once, unless the check is off
+    if order is not False:
+        assert len(set(model.log)) == len(model.log)
+
+
+@pytest.mark.parametrize('ordered', list(ORDERED), indirect=True)
+def test_one_parameter_runs_one_way(ordered):
+    """The second key sets the direction, until everything is discarded."""
+    model = ordered.mx_model
+    space = model.One
+    discarded = ordered._mx_sys.ItemDiscardedError
+    space._mx_set_item_cap(1)
+
+    assert [space[i].val() for i in (1, 2, 3)] == [(1,), (2,), (3,)]
+    with pytest.raises(discarded) as error:
+        space[2]
+    assert str(error.value) == (
+        'One[2] is discarded or was skipped: this thread has moved on '
+        'to [3]')
+    # the refusal has changed nothing: 3 is held, and the thread goes on
+    assert held_by_thread(space) == [3]
+    assert space[3].val() == (3,)
+    assert space[5].val() == (5,)
+    with pytest.raises(discarded):          # skipped, not discarded
+        space[4]
+    assert model.log == [(1,), (2,), (3,), (5,)]
+
+    # downwards, when the second key lies below the first
+    space._mx_clear_items()
+    assert [space[i].val() for i in (5, 3)] == [(5,), (3,)]
+    with pytest.raises(discarded):
+        space[4]
+    assert space[2].val() == (2,)
+    with pytest.raises(discarded):
+        space[9]
+
+    # with a larger cap, what is held is found whichever way it lies
+    space._mx_clear_items()
+    space._mx_set_item_cap(3)
+    for i in (1, 2, 3, 4):
+        space[i].val()
+    assert held_by_thread(space) == [2, 3, 4]
+    assert [space[i].val() for i in (3, 2, 4, 2)] == [(3,), (2,), (4,), (2,)]
+    with pytest.raises(discarded):
+        space[1]
+    assert space[5].val() == (5,)
+
+
+@pytest.mark.parametrize('ordered', list(ORDERED), indirect=True)
+def test_the_order_setting(ordered):
+    """True, False or a tuple of names. It is read back as names."""
+    model = ordered.mx_model
+    one, two, three = model.One, model.Two, model.Three
+
+    # every parameter, in the declared order, before anything is set
+    assert one._mx_item_order == ('i',)
+    assert two._mx_item_order == ('a', 'b')
+    assert three._mx_item_order == ('a', 'b', 'c')
+
+    for order, shown in ((False, False), (True, ('a', 'b')),
+                         (('b',), ('b',)), (['b', 'a'], ('b', 'a')),
+                         (('a', 'b'), ('a', 'b')), (iter(['a']), ('a',))):
+        assert two._mx_set_item_order(order) is None
+        assert two._mx_item_order == shown
+        assert type(shown) is bool or type(two._mx_item_order) is tuple
+    assert one._mx_set_item_order(('i',)) is None
+    assert one._mx_item_order == ('i',)
+    three._mx_set_item_order(order=('c', 'a'))
+    assert three._mx_item_order == ('c', 'a')
+    assert three._mx_order == (2, 0)        # kept as positions
+
+    # the setting is read and not assigned
+    with pytest.raises(AttributeError):
+        two._mx_item_order = False
+    assert two._mx_item_order == ('a',)
+
+    # each Space has its own, and no per-thread store is made for it
+    assert one._mx_item_order == ('i',)
+    assert (one._mx_tls, two._mx_tls, three._mx_tls) == (None, None, None)
+    assert (two._mx_item_cap, three._mx_item_cap) == (None, None)
+
+
+@pytest.mark.parametrize('value', [
+    'a', 'ab', (), [], ('a', 'a'), ('x',), ('a', 'x'), ('a', 1), 1, 0, None,
+    2.5, ('a', 'b', 'a'), (('a', 'b'),), ([],)])
+def test_set_item_order_refuses_any_other_value(ordered, value):
+    """A bare string too, although it holds the name. Nothing changes."""
+    space = ordered.mx_model.Two
+    for order, shown in ((True, ('a', 'b')), (('b',), ('b',)),
+                         (False, False)):
+        space._mx_set_item_order(order)
+        with pytest.raises(ValueError) as error:
+            space._mx_set_item_order(value)
+        assert str(error.value) == (
+            "the order must be True, False or a tuple of parameters out of "
+            "('a', 'b'), not %r" % (value,))
+        assert space._mx_item_order == shown
+    # a Space with one parameter refuses its name alone as well
+    with pytest.raises(ValueError):
+        ordered.mx_model.One._mx_set_item_order('i')
+
+
+@pytest.mark.parametrize('ordered', list(ORDERED), indirect=True)
+def test_without_the_check_an_itemspace_is_calculated_again(ordered):
+    """Any key is accepted, and nothing is kept for the check."""
+    model = ordered.mx_model
+    space = model.One
+    space._mx_set_item_cap(1)
+    space._mx_set_item_order(False)
+
+    keys = [3, 1, 2, 1, 'a', 3, None, 3]
+    assert [space[key].val() for key in keys] == [(key,) for key in keys]
+    assert model.log == [(key,) for key in keys]
+    record = thread_record(space)
+    assert (record.seen, record.high, record.way) == (False, None, 0)
+
+    pairs = model.Two
+    pairs._mx_set_item_cap(1)
+    pairs._mx_set_item_order(False)
+    keys = [(1, 1), (0, 0), (1, 1), ('x', 0), (0, 0)]
+    assert [pairs[key].val() for key in keys] == keys
+    record = thread_record(pairs)
+    assert (record.seen, record.group) == (False, None)
+
+
+@pytest.mark.parametrize('ordered', list(ORDERED), indirect=True)
+def test_without_a_cap_the_check_does_nothing(ordered):
+    """The setting can be made beforehand, and is there when a cap is set."""
+    model = ordered.mx_model
+    space = model.One
+    assert space._mx_item_order == ('i',)
+    items = [space[i] for i in (3, 1, 2, 1, 3)]
+    assert items[1] is items[3] and items[0] is items[4]
+    assert list(space._mx_itemspaces) == [3, 1, 2]
+    assert space._mx_tls is None
+
+    pairs = model.Two
+    pairs._mx_set_item_order(('b',))
+    assert [pairs[key].val() for key in ((0, 1), (0, 0), (0, 1))] == [
+        (0, 1), (0, 0), (0, 1)]
+    pairs._mx_set_item_cap(1)
+    assert pairs._mx_item_order == ('b',)
+    assert pairs[5, 1].val() == (5, 1)
+    assert pairs[3, 1].val() == (3, 1)      # a is not ordered
+    assert pairs[0, 2].val() == (0, 2)
+    with pytest.raises(ordered._mx_sys.ItemDiscardedError):
+        pairs[9, 1]
+
+
+@pytest.mark.parametrize('ordered', list(ORDERED), indirect=True)
+def test_clear_items_starts_the_check_afresh(ordered):
+    """And ``del`` changes nothing for the check."""
+    model = ordered.mx_model
+    space = model.One
+    discarded = ordered._mx_sys.ItemDiscardedError
+    space._mx_set_item_cap(2)
+
+    for i in (1, 2, 3):
+        space[i].val()
+    del space[3]                            # held, as before
+    del space[1]                            # discarded, as before
+    assert space[3].val() == (3,)
+    with pytest.raises(discarded):
+        space[1]
+    with pytest.raises(discarded):
+        space[2.5]
+
+    space._mx_clear_items()
+    # any key, and either way from it
+    assert [space[i].val() for i in (2, 1, 0)] == [(2,), (1,), (0,)]
+    with pytest.raises(discarded):
+        space[2]
+    space._mx_clear_items()
+    assert [space[i].val() for i in (2, 3)] == [(2,), (3,)]
+    record = thread_record(space)
+    assert (record.seen, record.high, record.way) == (True, 3, 1)
+    space._mx_clear_items()
+    assert (record.seen, record.way, record.group) == (False, 0, None)
+
+    # a Space with several parameters, where some are not ordered
+    three = model.Three
+    three._mx_set_item_cap(1)
+    three._mx_set_item_order(('b',))
+    for key in ((0, 1, 0), (5, 1, 5), (0, 2, 0)):
+        three[key].val()
+    with pytest.raises(discarded):
+        three[0, 1, 0]
+    record = thread_record(three)
+    assert record.group == {(0, 2, 0)}      # the keys that agree on b
+    three._mx_clear_items()
+    assert (record.seen, record.group) == (False, None)
+    assert three[0, 1, 0].val() == (0, 1, 0)
+    assert three[0, 0, 0].val() == (0, 0, 0)    # downwards now
+
+
+@pytest.mark.parametrize('ordered', list(ORDERED), indirect=True)
+def test_arguments_that_cannot_be_compared(ordered):
+    """``TypeError`` that names the Space and the arguments."""
+    model = ordered.mx_model
+    space = model.One
+    space._mx_set_item_cap(1)
+
+    assert space[1].val() == (1,)
+    with pytest.raises(TypeError) as error:
+        space['a']
+    message = str(error.value)
+    assert message.startswith(
+        "One['a'] cannot be compared with [1], which this thread has moved "
+        "on to: ")
+    assert "not supported between instances of 'str' and 'int'" in message
+    assert message.endswith(
+        "has to be left out of the order, with _mx_set_item_order()")
+    assert not isinstance(error.value, LookupError)
+    # nothing has changed, and the thread goes on
+    assert held_by_thread(space) == [1]
+    assert space[2].val() == (2,)
+
+    pairs = model.Two
+    pairs._mx_set_item_cap(1)
+    assert pairs[0, 1].val() == (0, 1)
+    with pytest.raises(TypeError) as error:
+        pairs[0, 'x']
+    assert str(error.value).startswith(
+        "Two[0, 'x'] cannot be compared with [0, 1], which this thread has "
+        "moved on to: ")
+    assert held_by_thread(pairs) == [(0, 1)]
+    # with that parameter left out of the order, its arguments are free
+    pairs._mx_clear_items()
+    pairs._mx_set_item_order(('a',))
+    assert [pairs[key].val() for key in ((0, 1), (0, 'x'), (1, None))] == [
+        (0, 1), (0, 'x'), (1, None)]
+
+    # strings and tuples have an order of their own
+    space._mx_clear_items()
+    assert [space[key].val() for key in ('a', 'b')] == [('a',), ('b',)]
+    with pytest.raises(ordered._mx_sys.ItemDiscardedError):
+        space['aa']
+    space._mx_clear_items()
+    assert space[(1, 2)].val() == ((1, 2),)
+    assert space[(1, 1)].val() == ((1, 1),)
+    with pytest.raises(ordered._mx_sys.ItemDiscardedError) as error:
+        space[(1, 3)]
+    assert str(error.value) == (
+        'One[(1, 3)] is discarded or was skipped: this thread has moved '
+        'on to [(1, 1)]')
+
+
+def test_a_key_that_is_neither_above_nor_below(ordered):
+    """It does not lie beyond the last key, so it is refused.
+
+    With ``del`` doing nothing under a cap, the last key is always held,
+    and a key that is not held never equals it. What is left of the case
+    is a key that is neither greater nor smaller, such as a NaN.
+    """
+    model = ordered.mx_model
+    space = model.One
+    discarded = ordered._mx_sys.ItemDiscardedError
+    space._mx_set_item_cap(1)
+    nan = float('nan')
+
+    assert space[1].val() == (1,)
+    with pytest.raises(discarded):
+        space[nan]
+    assert held_by_thread(space) == [1]
+    assert space[2].val() == (2,)
+
+    # as the first key it is accepted, and then nothing lies beyond it
+    space._mx_clear_items()
+    first = space[nan]
+    assert space[nan] is first              # held: the same object as key
+    with pytest.raises(discarded):
+        space[float('nan')]
+    with pytest.raises(discarded):
+        space[3]
+
+    pairs = model.Two
+    pairs._mx_set_item_cap(1)
+    assert pairs[0, 1].val() == (0, 1)
+    with pytest.raises(discarded):
+        pairs[0, nan]
+    assert pairs[1, nan].val()[0] == 1      # the outer loop has moved
+
+    # and a key that equals the last one and is still not found. No
+    # ordinary key does that: these are equal to anything, each with a
+    # hash of its own
+    class Same:
+        __hash__ = object.__hash__
+
+        def __eq__(self, other):
+            return True
+
+        def __lt__(self, other):
+            return False
+
+        __gt__ = __lt__
+
+    for space, keys in ((model.One, (Same(), Same())),
+                        (pairs, ((Same(), Same()), (Same(), Same())))):
+        space._mx_clear_items()
+        first = space[keys[0]]
+        assert space[keys[0]] is first
+        with pytest.raises(discarded):
+            space[keys[1]]
+        assert len(held_by_thread(space)) == 1
+
+
+def test_keys_of_numpy_integers(ordered):
+    """Arguments that are compared with a NumPy result, not a bool."""
+    np = pytest.importorskip('numpy')
+    model = ordered.mx_model
+    space = model.One
+    discarded = ordered._mx_sys.ItemDiscardedError
+    space._mx_set_item_cap(1)
+
+    ids = np.array([3, 5, 9], dtype=np.int64)
+    assert [space[i].val() for i in ids] == [(3,), (5,), (9,)]
+    with pytest.raises(discarded):
+        space[ids[1]]
+    assert space[9] is space[ids[2]]        # held, by an equal key
+
+    pairs = model.Two
+    pairs._mx_set_item_cap(1)
+    grid = np.array([[0, 2], [0, 1], [1, 7]])
+    assert [pairs[a, b].val() for a, b in grid] == [(0, 2), (0, 1), (1, 7)]
+    with pytest.raises(discarded):
+        pairs[grid[0][0], grid[0][1]]
+
+
+@pytest.mark.parametrize('ordered', list(ORDERED), indirect=True)
+def test_each_thread_has_its_own_order(ordered):
+    """Two threads in opposite directions, under one setting."""
+    model = ordered.mx_model
+    space = model.One
+    discarded = ordered._mx_sys.ItemDiscardedError
+    space._mx_set_item_cap(2)
+
+    def refused(key):
+        try:
+            space[key]
+        except discarded as error:
+            return str(error)
+        return None
+
+    with ThreadPoolExecutor(1) as pool:     # one other thread, kept alive
+        def other(function, *args):
+            return pool.submit(function, *args).result(timeout=60)
+
+        # this thread goes upwards and the other downwards, turn by turn
+        for mine, theirs in zip((1, 2, 3, 4), (9, 8, 7, 6)):
+            assert space[mine].val() == (mine,)
+            assert other(lambda key=theirs: space[key].val()) == (theirs,)
+        assert held_by_thread(space) == [3, 4]
+        assert other(held_by_thread, space) == [7, 6]
+
+        # a thread finds only the ItemSpaces that it holds itself: it makes
+        # its own for a key beyond its last one, and is refused otherwise
+        assert space[7].val() == (7,)
+        assert other(lambda: space[7]) is not space[7]
+        assert refused(6) == (
+            'One[6] is discarded or was skipped: this thread has moved on '
+            'to [7]')
+        assert other(refused, 8) == (
+            'One[8] is discarded or was skipped: this thread has moved on '
+            'to [6]')
+        assert other(lambda: space[4].val()) == (4,)
+
+        # _mx_clear_items() starts the check afresh for its own thread
+        space._mx_clear_items()
+        assert space[2].val() == (2,)
+        assert other(refused, 5) is not None
+        assert other(lambda: space[1].val()) == (1,)
+
+
+@pytest.mark.parametrize('n_threads', [1, 4, 8])
+def test_threads_each_in_its_own_order(ordered, n_threads):
+    """A pool whose threads take their chunks as they come.
+
+    Each thread takes its chunks in rising order, so the check passes,
+    and the total is the same to the last bit.
+    """
+    space = ordered.mx_model.Two
+    space._mx_set_item_cap(2)
+    n_chunks, size = 24, 6
+
+    def chunk(k):
+        total = 0
+        for b in range(size):
+            a, b_ = space[k, b].val()
+            total += 1000 * a + b_
+        return total
+
+    with ThreadPoolExecutor(n_threads) as pool:
+        futures = [pool.submit(chunk, k) for k in range(n_chunks)]
+        total = sum(future.result(timeout=120) for future in futures)
+    assert total == sum(
+        1000 * k + b for k in range(n_chunks) for b in range(size))
+    assert len(ordered.mx_model.log) == n_chunks * size
