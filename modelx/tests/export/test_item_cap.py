@@ -3183,7 +3183,8 @@ def test_a_formula_that_asks_for_more_than_the_cap_holds(handled, cap):
     assert str(error.value) == (
         'P[1] would be discarded to make room for P[%d] while it is being '
         'calculated: the cap is %d' % (cap + 1, cap))
-    assert type(error.value) is in_use and isinstance(error.value, RuntimeError)
+    assert type(error.value) is in_use
+    assert isinstance(error.value, RuntimeError)
     # nothing has changed: what is held, in which order and by which
     # handles, the direction of the thread, and no value was calculated
     assert held_by_thread(space) == list(range(1, cap + 1))
@@ -3260,7 +3261,7 @@ def test_the_mark_of_an_itemspace_in_use(handled):
 
 @pytest.mark.parametrize('handled', BOTH, indirect=True)
 def test_an_itemspace_in_use_is_not_discarded(handled):
-    """Neither by the cap nor by ``_mx_clear_items()``, which change nothing."""
+    """Not by the cap, and not by ``_mx_clear_items()``: nothing changes."""
     model = handled.mx_model
     in_use = handled._mx_sys.ItemInUseError
     space = model.P
@@ -3515,7 +3516,8 @@ def test_the_messages_of_a_handle(cap_sample, tmp_path):
     error = mx_sys.item_stale('P', (1,))
     assert type(error) is mx_sys.ItemDiscardedError
     assert str(error) == STALE % 'P[1]'
-    assert str(mx_sys.item_stale('Q', (1, 'x', 2.5))) == STALE % "Q[1, 'x', 2.5]"
+    assert str(mx_sys.item_stale('Q', (1, 'x', 2.5))) == (
+        STALE % "Q[1, 'x', 2.5]")
 
     error = mx_sys.item_in_use('P', (1,), (2,), 3)
     assert type(error) is mx_sys.ItemInUseError
