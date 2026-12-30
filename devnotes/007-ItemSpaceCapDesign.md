@@ -182,6 +182,8 @@ The maintainer chose or agreed to every one of these in the session.
 | 45 | How a thread keeps the order of creation | By the order of the dict that maps its keys to its ItemSpaces. A dict keeps its keys in the order they were put in, a key is put in when its ItemSpace is created or reused, and the oldest is the first key, read with `next(iter(...))`. The ItemSpace has no field for the order and none for its key. The prototypes kept a list linked through the ItemSpaces instead, which does the same at every step and takes the same time at caps of 1 and 10. Known limit: with the dict a new key at the cap takes longer as the cap grows, about 0.4 µs at a cap of 1,000 and 2.6 µs at 10,000 in typed code, where the linked list takes 0.05 µs at any cap. `collections.OrderedDict` does not grow so, but it cannot be in a field typed `dict`, which every request for an ItemSpace that is held would pay for in a compiled model (section 10.22). |
 | 46 | `del Space[args]` on a capped Space | It does nothing, for any key, held or not, and raises no error. The ItemSpace stays held until the cap discards it in its turn, or `_mx_clear_items()` does. Without a cap `del` is as today. Replaces decision 18. Under a cap `del` has no use of its own, because the cap bounds the memory, and only the scripts that already call it have to keep working: a script that deletes each ItemSpace after use, as lifelib's run scripts do, runs unchanged. What it costs: with `del` after each point a thread keeps up to the cap of ItemSpaces where it kept one object, for the exported `BasicTerm_SC` 2.0 MB at a cap of 10 and 187 MB at 1,000, against 0.1 MB. And `del` no longer makes an ItemSpace calculate again under a cap: `_mx_clear_items()` does that (sections 5.11 and 10.11). |
 | 47 | The objects that `_mx_clear_items()` discards | They are dropped, not kept in a free list for reuse. Replaces that part of D4 as first built. The action is for the driving script and is rare: the cap alone bounds the memory of a run that asks for one model point after another, so such a run has no need of it. What it costs: a script that calls the action again and again under a large cap can hold much more than the cap until the garbage collector runs (section 5.8). |
+| 48 | A discarded ItemSpace, where some parameter is not ordered | It may be asked for again while the ordered parameters keep their values, and is calculated again. The thread does not remember the keys it has created for those values, as section 5.3 first had it. Leaving a parameter out of the order means that it is not checked, as `False` means for every parameter. What it costs: a run that goes back and forth between more of them than the cap holds calculates them again each time, with no error (section 5.3). |
+| 49 | What the ordering check compares a key with | The newest key in the dict of the thread, `next(reversed(held))`, in place of the fields `high` and `seen` of section 6. The cap discards the oldest, so the newest ItemSpace is always held, and nothing was created since everything was discarded exactly where the dict is empty. The record of a thread keeps the dict and the direction. The direction is still found by the check (decision 8). `reversed` of a dict needs Python 3.8 (section 5.3). |
 
 ## 5. Semantics
 
@@ -285,11 +287,13 @@ about order instead:
    driven with the scenarios as the outer loop needs
    `Projection._mx_set_item_order(("scen_id", "idx"))`.
 4. **A parameter left out of that list is not ordered.** ItemSpaces that agree on the ordered
-   parameters may then be asked for in any order. To keep the error exact among them, the
-   thread remembers the keys it has created for the current values of the ordered parameters,
-   and forgets them when those values move on. The memory is one such group of keys. Leaving
-   every parameter out would mean remembering every key, which is the 562 MB per 10 million
-   keys above.
+   parameters may then be asked for in any order, and more than once: one that was discarded
+   is calculated again, with the right value and no error (decision 48). Once an ordered
+   parameter has moved on, going back to its earlier values raises as before. So a parameter
+   that is not ordered belongs in the innermost loop, with a cap that covers those of its
+   values that the run goes back to. As first decided and built, the thread remembered the
+   keys it had created for the current values of the ordered parameters and raised for a
+   discarded one. That set grew with the number of such keys, whatever the cap.
 5. **The arguments of an ordered parameter must be comparable with each other.** If comparing
    them raises `TypeError`, the check reports which Space and arguments, and that parameter
    has to be left out of the order.
@@ -308,7 +312,8 @@ Checked on the logic prototype (sections 10.8 and 10.14):
 - For `Inner[t0, shock]` driven with `shock` as the outer loop, the default order raises at
   `Inner[0, 1]`; the orders `("shock", "t0")` and `("shock",)` run.
 
-The check in general form, as prototyped (`pos` holds the positions of the ordered parameters,
+The check in general form, as prototyped, which is before decision 48: `st.group` and the
+lines that use it are gone from the code (`pos` holds the positions of the ordered parameters,
 `partial` says that some parameter is not ordered):
 
 ```python
@@ -333,6 +338,10 @@ if moved:
 if partial:
     st.group.add(key)
 ```
+
+The code keeps neither the key asked for last nor whether there is one (decision 49). Both are
+in the dict of the thread, whose last key is that of the newest ItemSpace. The listing above
+and that of section 6 have them as the fields `high` and `seen`.
 
 ### 5.4 The handle
 
@@ -3633,22 +3642,51 @@ Done: fumitoh/modelx#322, into `feature/item-cap-d`.
   with the switch on is still refused by mx2cy, as D2 found, until E1.
 
 **D4 (modelx): The discard-everything action under a cap, and `del`** (decisions 11,
-21, 22, 46, 47)
-- `_mx_clear_items()` for a capped Space, as in section 6. It discards what the calling
-  thread holds, drops the objects (decision 47), and raises their generation, which D6
-  reads.
-- `__delitem__` does nothing under a cap (decision 46). Without a cap it is today's.
-- The PR, fumitoh/modelx#326, first had the `del` of decision 18, which discarded the
-  ItemSpace and put its object with the free ones. Decision 46 came at its review, and a
-  further commit of the same PR took that path out. The PR also first kept the objects of
-  the action in a free list, which decision 47 took out.
-- Tests: under a cap `del` changes nothing, for a key that is held, was discarded, was
-  never created or cannot be a key; "ask, use, `del`" runs unchanged and the thread keeps
-  up to the cap; after the action nothing is held, and the objects are not reused;
-  with cap `None` the dictionary is emptied and `del` is today's; another thread's set is
-  not touched.
+21, 22, 46, 47). Done: fumitoh/modelx#326, into `feature/item-cap-d`, as one commit.
+- Generated for each parameterized Space class that is not locked, 32 lines added to
+  `exporter.py` and 3 changed:
+  - `_mx_clear_items()`, in place of the one of `BaseSpace`. It discards what the calling
+    thread holds, drops the objects (decision 47), and raises their generation, which D6
+    reads. Without a cap it empties the dictionary of the Space, as the base one does;
+  - a `__delitem__` that does nothing under a cap (decision 46). Without a cap it is
+    today's.
+- `_mx_sys.py` is as D3 left it: the record of a thread holds its dict alone.
+- How the PR got there. It first had the `del` of decision 18, which discarded the
+  ItemSpace and put its object with the free ones, and a free list of the thread that
+  `_mx_clear_items()` filled and `__call__` took from. Decision 46 came at its review and
+  took the first out, and decision 47 took the second out. It was first opened as
+  fumitoh/modelx#325, which GitHub could not merge after fumitoh/modelx#324 had renamed
+  the notes, although git merges it without a conflict.
+- Settled here:
+  - `_mx_discard_own()` of section 6 is not a method of its own. Its code is in
+    `_mx_clear_items()`, which is its only caller for now.
+  - Without a cap, `_mx_clear_items()` also discards what the calling thread holds from
+    an earlier cap, as in section 6. It matters only where the cap is changed after
+    ItemSpaces exist, which decision 31 says it is not.
+  - "For any key" is taken as it stands: under a cap `del P[[1]]` does nothing, where
+    without a cap a list raises `TypeError` as today.
+- Tests, 48 in `test_item_cap.py` and two for lifelib:
+  - under a cap `del` changes nothing, for a key that is held, was discarded, was never
+    created or cannot be a key, and the ItemSpace goes in its turn;
+  - "ask, use, `del`" runs unchanged under caps of 1, 3 and 1,000, and the thread keeps up
+    to the cap;
+  - after the action nothing is held, the generation of each object is raised, and a
+    request that follows gets a new object;
+  - with cap `None` the dictionary is emptied for every thread, no per-thread store is
+    made, and `del` is today's;
+  - 3,000 random steps of asking, `del` and the action for caps of 1 to 40, against a
+    specification that has no `del` in it;
+  - 1, 4 and 8 threads with `del` after each point or the action after each chunk: no
+    thread reaches another's ItemSpaces, and the total is the same to the last bit;
+  - lifelib `BasicTerm_SC` under a cap of 10, with `del` after each point and with the
+    action after every five.
+- What the two decisions cost is measured where they are recorded: sections 5.11 and
+  10.11 for decision 46, and section 5.8 for decision 47.
+- The exported source: with the switch off nothing changes. With it on, the generated
+  module of `BasicTerm_SC` has 1,387 lines, 15 more than after D3.
+- modelx-cython needed no change: a default export is that of D3.
 
-**D5 (modelx): The ordering check and its setting** (decisions 4, 8, 25, 34)
+**D5 (modelx): The ordering check and its setting** (decisions 4, 8, 25, 34, 48, 49)
 - The check for several parameters, written once in `_mx_sys.py` (section 5.3). In the
   generated `__call__`: the inline form for a Space with one parameter, and a call of the
   shared one otherwise. `_mx_set_item_order()` and `_mx_item_order`, which check the value
@@ -3658,6 +3696,8 @@ Done: fumitoh/modelx#322, into `feature/item-cap-d`.
     specification that remembers every key (section 10.14);
   - both directions, taken from the first step; several parameters as nested loops, each in
     its own direction;
+  - where some parameter is not ordered, a discarded ItemSpace is calculated again
+    (decision 48);
   - the setting: `True`, `False`, a tuple of names; `ValueError` for a bare string, an empty
     tuple, a repeated name and an unknown name;
   - the check starts afresh after the discard-everything action, and `del` changes nothing

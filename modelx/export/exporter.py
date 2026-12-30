@@ -79,6 +79,12 @@ CAP_ATTRS = (
     ('_mx_tls', 'None'),        # the per-thread store of a Space with a cap
 )
 
+# One more such attribute, whose value depends on the Space: the parameters
+# that the ordering check covers, as their positions among the parameters of
+# the Space, most significant first. It is every parameter when an object is
+# made, and an empty tuple for no check.
+ORDER_ATTR = '_mx_order'
+
 
 def resolve_locked_spaces(model: Model, spec):
     """Return the fullnames of the Spaces that ``spec`` asks to lock.
@@ -758,6 +764,12 @@ class SpaceTranslator(ParentTranslator):
     # A reused object is cleared and gets the new arguments. It keeps its
     # References, and the ItemSpaces made from the object itself are
     # dropped.
+    #
+    # The ordering check comes first for a key that the thread does not
+    # hold. It compares the key with the last one in the dict, that of the
+    # newest ItemSpace, which is always held. The direction is kept last,
+    # once the ItemSpace is held: a request that fails leaves it as it was.
+    # {order_check} and {order_keep} are one of the two pairs below.
     itemspace_methods_capped = textwrap.dedent("""\
     def _mx_copy_params({SELF}, other):
     {param_copies}
@@ -795,6 +807,7 @@ class SpaceTranslator(ParentTranslator):
         _mx_items = _mx_sys.thread_items({SELF}._mx_tls)
         _mx_root = _mx_items.held.get(_mx_key)
         if _mx_root is None:
+    {order_check}
             if len(_mx_items.held) >= _mx_cap:
                 # Reuse the object of the oldest one the thread created,
                 # which is the first in its dict
@@ -805,9 +818,49 @@ class SpaceTranslator(ParentTranslator):
             else:
                 _mx_root = {SELF}._mx_new_item({args})
             _mx_items.held[_mx_key] = _mx_root
+    {order_keep}
         return _mx_root
 
     """)
+
+    # The ordering check of a Space with one parameter, written out in its
+    # __call__. The key is the argument itself. It has to lie beyond the
+    # key of the ItemSpace that the thread created last, in the direction
+    # in which the thread runs, which its second key sets. A key that is
+    # neither above nor below that one does not lie beyond it.
+    order_check_one = textwrap.dedent("""\
+    # The ordering check: the key has to lie beyond the last one
+    _mx_way = 0
+    if {SELF}.{ORDER_ATTR} and _mx_items.held:
+        _mx_last = next(reversed(_mx_items.held))
+        try:
+            _mx_way = (1 if _mx_key > _mx_last
+                       else -1 if _mx_key < _mx_last else 0)
+        except TypeError as _mx_error:
+            raise _mx_sys.item_unordered(
+                {SELF}._name, (_mx_key,), (_mx_last,), _mx_error) from None
+        if _mx_way == 0 or _mx_way == -_mx_items.way:
+            raise _mx_sys.item_discarded(
+                {SELF}._name, (_mx_key,), (_mx_last,))""")
+
+    order_keep_one = textwrap.dedent("""\
+    if _mx_way:
+        # The direction of the thread, for the check of its next key
+        _mx_items.way = _mx_way""")
+
+    # The ordering check of a Space with several parameters, which
+    # _mx_sys.py has once for every such Space.
+    order_check_many = textwrap.dedent("""\
+    # The ordering check: the key has to lie beyond the last one
+    _mx_order = {SELF}.{ORDER_ATTR}
+    if _mx_order:
+        _mx_way = _mx_sys.check_item_order(
+            _mx_items, _mx_order, _mx_key, {SELF}._name)""")
+
+    order_keep_many = textwrap.dedent("""\
+    if _mx_order:
+        # The directions of the thread, for the check of its next key
+        _mx_items.way = _mx_way""")
 
     lock_assign = textwrap.dedent("""\
     # Lock shared by the locked Spaces
@@ -869,7 +922,11 @@ class SpaceTranslator(ParentTranslator):
     # a cap it empties the dictionary of the Space as the one of BaseSpace
     # does. The objects of the thread are dropped, not kept for reuse, and
     # their generation is raised. Each refers to itself, so its memory is
-    # released when the garbage collector finds it, not by this call.
+    # released when the garbage collector finds it, not by this call. The
+    # ordering check starts afresh.
+    #
+    # _mx_set_item_order() checks the value and stores it, as
+    # _mx_set_item_cap() does. {names} are the parameters of the Space.
     cap_methods = textwrap.dedent("""\
     @property
     def _mx_item_cap({SELF}):
@@ -887,6 +944,14 @@ class SpaceTranslator(ParentTranslator):
             {SELF}._mx_tls = _mx_sys.threading.local()
         {SELF}._mx_cap = _mx_cap
 
+    @property
+    def _mx_item_order({SELF}):
+        return tuple(
+            {names}[_mx_p] for _mx_p in {SELF}.{ORDER_ATTR}) or False
+
+    def _mx_set_item_order({SELF}, order):
+        {SELF}.{ORDER_ATTR} = _mx_sys.item_order({names}, order)
+
     def _mx_clear_items({SELF}):
         if {SELF}._mx_tls is not None:
             # The Space has a cap, or had one: the ItemSpaces that the
@@ -895,6 +960,8 @@ class SpaceTranslator(ParentTranslator):
             for _mx_root in _mx_items.held.values():
                 _mx_root.{GEN_ATTR} += 1
             _mx_items.held.clear()
+            # The ordering check starts afresh
+            _mx_items.way = 0
         if {SELF}._mx_cap <= 0:
             # No cap: the ItemSpaces of the Space, shared by the threads
             {SELF}._mx_itemspaces.clear()
@@ -1030,12 +1097,22 @@ class SpaceTranslator(ParentTranslator):
             # The cap code. A locked Space has none.
             capped = self.use_item_cap and not locked
 
+            # The ordering check is written out for one parameter
+            order = ('one' if len(attrs.params) == 1 else 'many')
+            order_check, order_keep = (
+                textwrap.indent(
+                    getattr(self, part + order).format(
+                        SELF=SELF_NAME, ORDER_ATTR=ORDER_ATTR), ' ' * 8)
+                for part in ('order_check_', 'order_keep_'))
+
             itemspace_methods = (
                 self.itemspace_methods_locked if locked
                 else self.itemspace_methods_capped if capped
                 else self.itemspace_methods).format(
                 SELF=SELF_NAME,
                 CLEAR_METHOD=CLEAR_METHOD,
+                order_check=order_check,
+                order_keep=order_keep,
                 args=attrs.arg_str,
                 params=attrs.param_str,
                 idx_args=attrs.key_str,
@@ -1047,13 +1124,16 @@ class SpaceTranslator(ParentTranslator):
             delitem = self.delitem_capped if capped else self.delitem_asis
 
             if capped:
-                for name, value in CAP_ATTRS:
+                # every parameter is ordered when the object is made
+                every = repr(tuple(range(len(attrs.params))))
+                for name, value in CAP_ATTRS + ((ORDER_ATTR, every),):
                     itemspace_dict += (
                         "\n" + SELF_NAME + "." + name + " = " + value)
                     slot_names.append(name)
                 class_names.update([
                     '_mx_new_item', CLEAR_METHOD,
-                    '_mx_item_cap', '_mx_set_item_cap', '_mx_clear_items'])
+                    '_mx_item_cap', '_mx_set_item_cap', '_mx_clear_items',
+                    '_mx_item_order', '_mx_set_item_order'])
                 delitem += "\n" + self.clear_method.format(
                     SELF=SELF_NAME, GEN_ATTR=GEN_ATTR,
                     CLEAR_METHOD=CLEAR_METHOD,
@@ -1061,7 +1141,9 @@ class SpaceTranslator(ParentTranslator):
                         "\n".join(cache_assigns), ' ' * 4)
                 ).rstrip() + "\n"
                 delitem += "\n" + self.cap_methods.format(
-                    SELF=SELF_NAME, GEN_ATTR=GEN_ATTR)
+                    SELF=SELF_NAME, GEN_ATTR=GEN_ATTR,
+                    ORDER_ATTR=ORDER_ATTR,
+                    names=repr(tuple(attrs.params)))
         else:
             itemspace_dict = ''
             itemspace_methods = ''
