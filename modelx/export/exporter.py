@@ -766,8 +766,9 @@ class SpaceTranslator(ParentTranslator):
     # dropped.
     #
     # The ordering check comes first for a key that the thread does not
-    # hold, and what it keeps for the next key is kept last, once the
-    # ItemSpace is held: a request that fails leaves the check as it was.
+    # hold. It compares the key with the last one in the dict, that of the
+    # newest ItemSpace, which is always held. The direction is kept last,
+    # once the ItemSpace is held: a request that fails leaves it as it was.
     # {order_check} and {order_keep} are one of the two pairs below.
     itemspace_methods_capped = textwrap.dedent("""\
     def _mx_copy_params({SELF}, other):
@@ -829,27 +830,23 @@ class SpaceTranslator(ParentTranslator):
     # neither above nor below that one does not lie beyond it.
     order_check_one = textwrap.dedent("""\
     # The ordering check: the key has to lie beyond the last one
-    _mx_order = {SELF}.{ORDER_ATTR}
     _mx_way = 0
-    if _mx_order and _mx_items.seen:
+    if {SELF}.{ORDER_ATTR} and _mx_items.held:
+        _mx_last = next(reversed(_mx_items.held))
         try:
-            _mx_way = (1 if _mx_key > _mx_items.high
-                       else -1 if _mx_key < _mx_items.high else 0)
+            _mx_way = (1 if _mx_key > _mx_last
+                       else -1 if _mx_key < _mx_last else 0)
         except TypeError as _mx_error:
             raise _mx_sys.item_unordered(
-                {SELF}._name, (_mx_key,), (_mx_items.high,),
-                _mx_error) from None
+                {SELF}._name, (_mx_key,), (_mx_last,), _mx_error) from None
         if _mx_way == 0 or _mx_way == -_mx_items.way:
             raise _mx_sys.item_discarded(
-                {SELF}._name, (_mx_key,), (_mx_items.high,))""")
+                {SELF}._name, (_mx_key,), (_mx_last,))""")
 
     order_keep_one = textwrap.dedent("""\
-    if _mx_order:
-        # Where the thread has got to, for the check of its next key
-        if _mx_way:
-            _mx_items.way = _mx_way
-        _mx_items.high = _mx_key
-        _mx_items.seen = True""")
+    if _mx_way:
+        # The direction of the thread, for the check of its next key
+        _mx_items.way = _mx_way""")
 
     # The ordering check of a Space with several parameters, which
     # _mx_sys.py has once for every such Space.
@@ -862,8 +859,8 @@ class SpaceTranslator(ParentTranslator):
 
     order_keep_many = textwrap.dedent("""\
     if _mx_order:
-        # Where the thread has got to, for the check of its next key
-        _mx_sys.keep_item_order(_mx_items, _mx_key, _mx_way)""")
+        # The directions of the thread, for the check of its next key
+        _mx_items.way = _mx_way""")
 
     lock_assign = textwrap.dedent("""\
     # Lock shared by the locked Spaces
@@ -964,7 +961,6 @@ class SpaceTranslator(ParentTranslator):
                 _mx_root.{GEN_ATTR} += 1
             _mx_items.held.clear()
             # The ordering check starts afresh
-            _mx_items.seen = False
             _mx_items.way = 0
         if {SELF}._mx_cap <= 0:
             # No cap: the ItemSpaces of the Space, shared by the threads

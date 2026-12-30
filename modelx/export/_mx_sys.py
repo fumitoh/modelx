@@ -34,24 +34,20 @@ class ThreadItems:
     ``held`` maps the key of each to the ItemSpace. A dict keeps its keys
     in the order they were put in, and a key is put in when its ItemSpace
     is created or reused and never again while it is held. So the keys
-    are in the order of creation, and the first is the oldest.
+    are in the order of creation. The first is the oldest, which the cap
+    discards next. The last is the newest, which is always held, and with
+    which the ordering check compares a key that is not.
 
-    The others are for the ordering check. They say where the thread has
-    got to, which is what tells a key that it has not asked for yet from
-    one that it holds no more. ``seen`` is true once the thread holds an
-    ItemSpace that the check has passed, ``high`` is the key of the last
-    one, and ``way`` is the direction in which the keys run: 1 upwards,
-    -1 downwards, and 0 until the second key shows it. For a Space with
-    several parameters ``way`` is a list, with a direction for each
-    ordered parameter.
+    ``way`` is for the ordering check. It is the direction in which the
+    keys run: 1 upwards, -1 downwards, and 0 until the second key shows
+    it. For a Space with several parameters it is a list, with a direction
+    for each ordered parameter.
     """
 
-    __slots__ = ('held', 'seen', 'high', 'way')
+    __slots__ = ('held', 'way')
 
     def __init__(self):
         self.held = {}
-        self.seen = False
-        self.high = None
         self.way = 0
 
 
@@ -137,8 +133,9 @@ def item_unordered(name, args, last, error):
 def check_item_order(items, order, key, name):
     """The ordering check of a Space with several parameters
 
-    ``key`` is not held by the thread of ``items``, whose last ItemSpace
-    has the key ``items.high``. ``order`` has the positions of the ordered
+    ``key`` is not held by the thread of ``items``. It is compared with
+    the last key in ``items.held``, that of the ItemSpace that the thread
+    created last. ``order`` has the positions of the ordered
     parameters, which run like nested loops, the first one outermost.
     Each runs one way, which its first step sets, and starts again when a
     parameter outside it moves. Where some parameter is not ordered, keys
@@ -146,12 +143,12 @@ def check_item_order(items, order, key, name):
     than once: one that was discarded is calculated again.
 
     Raises ItemDiscardedError for a key out of order. Otherwise returns
-    what ``keep_item_order()`` is to keep once the ItemSpace is held: the
-    directions of the ordered parameters, or None if none of them moved.
+    the directions of the ordered parameters, which ``items.way`` is to
+    keep once the ItemSpace is held.
     """
-    if not items.seen:
+    if not items.held:
         return [0] * len(order)
-    last = items.high
+    last = next(reversed(items.held))
     way = items.way
     if way.__class__ is not list or len(way) != len(order):
         way = [0] * len(order)      # the setting was changed in the run
@@ -170,18 +167,7 @@ def check_item_order(items, order, key, name):
     # every ordered parameter has the argument it had
     if len(order) == len(key):
         raise item_discarded(name, key, last)
-    return None
-
-
-def keep_item_order(items, key, way):
-    """Keep where the thread of ``items`` has got to: it holds ``key`` now
-
-    ``way`` is what ``check_item_order()`` returned for ``key``.
-    """
-    if way is not None:             # an ordered parameter has moved
-        items.way = way
-    items.high = key
-    items.seen = True
+    return way
 
 
 class BaseMxObject:

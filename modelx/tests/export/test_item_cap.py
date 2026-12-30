@@ -1019,7 +1019,6 @@ def test_capped_classes_have_the_cap_members(switched, request):
     for name, shared in (('_c_P', False), ('_c_Q', True)):
         code = ast.unparse(method(classes[name], '__call__'))
         assert ('_mx_sys.check_item_order' in code) is shared, name
-        assert ('_mx_sys.keep_item_order' in code) is shared, name
         assert '_mx_sys.item_discarded' in code or shared, name
 
 
@@ -1563,11 +1562,11 @@ def test_thread_items_are_one_for_each_thread(cap_sample, tmp_path):
     # a plain dict, whose order is the order of creation: no links
     assert type(mine.held) is dict and mine.held == {}
     assert not hasattr(mine, 'first') and not hasattr(mine, 'last')
-    # and, beside it, where the thread has got to for the ordering check.
+    # and, beside it, the direction of the thread for the ordering check.
     # Nothing else: the objects that are discarded are not kept
     assert mx_sys.ThreadItems.__slots__ == (
-        'held', 'seen', 'high', 'way')
-    assert (mine.seen, mine.high, mine.way) == (False, None, 0)
+        'held', 'way')
+    assert mine.way == 0
 
     theirs = []
     thread = threading.Thread(
@@ -2394,7 +2393,7 @@ def test_without_the_check_an_itemspace_is_calculated_again(ordered):
     assert [space[key].val() for key in keys] == [(key,) for key in keys]
     assert model.log == [(key,) for key in keys]
     record = thread_record(space)
-    assert (record.seen, record.high, record.way) == (False, None, 0)
+    assert record.way == 0
 
     pairs = model.Two
     pairs._mx_set_item_cap(1)
@@ -2402,7 +2401,7 @@ def test_without_the_check_an_itemspace_is_calculated_again(ordered):
     keys = [(1, 1), (0, 0), (1, 1), ('x', 0), (0, 0)]
     assert [pairs[key].val() for key in keys] == keys
     record = thread_record(pairs)
-    assert (record.seen, record.high, record.way) == (False, None, 0)
+    assert record.way == 0
 
 
 @pytest.mark.parametrize('ordered', list(ORDERED), indirect=True)
@@ -2455,9 +2454,9 @@ def test_clear_items_starts_the_check_afresh(ordered):
     space._mx_clear_items()
     assert [space[i].val() for i in (2, 3)] == [(2,), (3,)]
     record = thread_record(space)
-    assert (record.seen, record.high, record.way) == (True, 3, 1)
+    assert (list(record.held), record.way) == ([2, 3], 1)
     space._mx_clear_items()
-    assert (record.seen, record.way) == (False, 0)
+    assert (record.held, record.way) == ({}, 0)
 
     # a Space with several parameters, where some are not ordered
     three = model.Three
@@ -2468,9 +2467,9 @@ def test_clear_items_starts_the_check_afresh(ordered):
     with pytest.raises(discarded):
         three[0, 1, 0]
     record = thread_record(three)
-    assert (record.seen, record.high) == (True, (0, 2, 0))
+    assert (list(record.held), record.way) == ([(0, 2, 0)], [1])
     three._mx_clear_items()
-    assert (record.seen, record.way) == (False, 0)
+    assert (record.held, record.way) == ({}, 0)
     assert three[0, 1, 0].val() == (0, 1, 0)
     assert three[0, 0, 0].val() == (0, 0, 0)    # downwards now
 
