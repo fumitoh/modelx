@@ -43,19 +43,16 @@ class ThreadItems:
     one, and ``way`` is the direction in which the keys run: 1 upwards,
     -1 downwards, and 0 until the second key shows it. For a Space with
     several parameters ``way`` is a list, with a direction for each
-    ordered parameter, and ``group`` is the set of the keys that agree
-    with ``high`` on every ordered parameter, kept where some parameter
-    is not ordered.
+    ordered parameter.
     """
 
-    __slots__ = ('held', 'seen', 'high', 'way', 'group')
+    __slots__ = ('held', 'seen', 'high', 'way')
 
     def __init__(self):
         self.held = {}
         self.seen = False
         self.high = None
         self.way = 0
-        self.group = None
 
 
 def thread_items(store):
@@ -144,8 +141,9 @@ def check_item_order(items, order, key, name):
     has the key ``items.high``. ``order`` has the positions of the ordered
     parameters, which run like nested loops, the first one outermost.
     Each runs one way, which its first step sets, and starts again when a
-    parameter outside it moves. Keys that agree on every ordered
-    parameter may come in any order, but none of them twice.
+    parameter outside it moves. Where some parameter is not ordered, keys
+    that agree on every ordered parameter may come in any order and more
+    than once: one that was discarded is calculated again.
 
     Raises ItemDiscardedError for a key out of order. Otherwise returns
     what ``keep_item_order()`` is to keep once the ItemSpace is held: the
@@ -170,24 +168,18 @@ def check_item_order(items, order, key, name):
     except TypeError as error:
         raise item_unordered(name, key, last, error) from None
     # every ordered parameter has the argument it had
-    if (len(order) == len(key) or items.group is None
-            or key in items.group):
+    if len(order) == len(key):
         raise item_discarded(name, key, last)
     return None
 
 
-def keep_item_order(items, order, key, way):
+def keep_item_order(items, key, way):
     """Keep where the thread of ``items`` has got to: it holds ``key`` now
 
     ``way`` is what ``check_item_order()`` returned for ``key``.
     """
     if way is not None:             # an ordered parameter has moved
         items.way = way
-        items.group = None
-    if len(order) != len(key):      # some parameter is not ordered
-        if items.group is None:
-            items.group = set()
-        items.group.add(key)
     items.high = key
     items.seen = True
 

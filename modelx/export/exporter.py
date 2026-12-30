@@ -863,7 +863,7 @@ class SpaceTranslator(ParentTranslator):
     order_keep_many = textwrap.dedent("""\
     if _mx_order:
         # Where the thread has got to, for the check of its next key
-        _mx_sys.keep_item_order(_mx_items, _mx_order, _mx_key, _mx_way)""")
+        _mx_sys.keep_item_order(_mx_items, _mx_key, _mx_way)""")
 
     lock_assign = textwrap.dedent("""\
     # Lock shared by the locked Spaces
@@ -966,7 +966,6 @@ class SpaceTranslator(ParentTranslator):
             # The ordering check starts afresh
             _mx_items.seen = False
             _mx_items.way = 0
-            _mx_items.group = None
         if {SELF}._mx_cap <= 0:
             # No cap: the ItemSpaces of the Space, shared by the threads
             {SELF}._mx_itemspaces.clear()

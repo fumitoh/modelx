@@ -1566,9 +1566,8 @@ def test_thread_items_are_one_for_each_thread(cap_sample, tmp_path):
     # and, beside it, where the thread has got to for the ordering check.
     # Nothing else: the objects that are discarded are not kept
     assert mx_sys.ThreadItems.__slots__ == (
-        'held', 'seen', 'high', 'way', 'group')
-    assert (mine.seen, mine.high, mine.way, mine.group) == (
-        False, None, 0, None)
+        'held', 'seen', 'high', 'way')
+    assert (mine.seen, mine.high, mine.way) == (False, None, 0)
 
     theirs = []
     thread = threading.Thread(
@@ -2063,8 +2062,10 @@ class OrderSpecification:
 
     It remembers every key that was created since ``_mx_clear_items()``,
     which is what the check is there to avoid. A key that is not held is
-    accepted if it was not created before, and if the ordered arguments of
-    all the keys, in the order they were created, run like nested loops.
+    accepted if the ordered arguments of all the keys, in the order they
+    were created, run like nested loops. Where every parameter is ordered,
+    it must not have been created before either. Where some parameter is
+    not, it may have been, and is then calculated again.
     """
 
     def __init__(self, cap, positions):
@@ -2076,7 +2077,7 @@ class OrderSpecification:
     def accepts(self, key):
         if key in self.held or not self.positions:
             return True
-        if key in self.created:
+        if len(self.positions) == len(key) and key in self.created:
             return False
         return runs_like_nested_loops([
             tuple(k[p] for p in self.positions)
@@ -2168,8 +2169,8 @@ def test_random_requests_follow_the_order_specification(ordered):
 
     Most requests go on as nested loops would, and the others ask for any
     key. No ItemSpace is calculated twice between two calls of
-    ``_mx_clear_items()`` while the check is on, and none is calculated
-    that is held.
+    ``_mx_clear_items()`` while every parameter is ordered, and none is
+    calculated that is held.
     """
     model = ordered.mx_model
     discarded = ordered._mx_sys.ItemDiscardedError
@@ -2211,12 +2212,14 @@ def test_random_requests_follow_the_order_specification(ordered):
                 assert item.val() == key
                 # calculated now, unless it is held and has its value
                 assert model.log == ([] if held else [key])
-                if positions:
-                    assert held or key not in spec.created
+                if not held and key in spec.created:
+                    assert len(positions) < len(names)
+                    outcomes['again'] += 1
                 spec.record(key)
                 outcomes['held' if held else 'new'] += 1
             assert len(held_by_thread(space)) == len(spec.held)
     assert min(outcomes[k] for k in ('refused', 'held', 'new')) > 500
+    assert outcomes['again'] > 100
 
 
 # The runs of ``Inner[t0, shock]`` under a cap of 2, after section 10.14 of
@@ -2248,7 +2251,9 @@ INNER_RUNS = {
     'the other way after two steps': (
         True, [(5, 0), (3, 0), (4, 0)], 2),
     'a key again, among those that agree on the order': (
-        ('shock',), [(0, 0), (3, 0), (1, 0), (0, 0)], 3),
+        ('shock',), [(0, 0), (3, 0), (1, 0), (0, 0), (3, 0)], None),
+    'back to a shock that was left, with t0 not ordered': (
+        ('shock',), [(0, 0), (3, 0), (0, 1), (5, 0)], 3),
     'no check': (
         False, [(2, 2), (0, 0), (2, 2), (1, 5), (0, 0)], None),
 }
@@ -2275,8 +2280,8 @@ def test_several_parameters_run_like_nested_loops(ordered, run):
         else:
             assert space[key].val() == key
     assert refused is None or refused == len(keys) - 1
-    # each ItemSpace was calculated once, unless the check is off
-    if order is not False:
+    # each ItemSpace was calculated once, where every parameter is ordered
+    if order is True or len(order or ()) == 2:
         assert len(set(model.log)) == len(model.log)
 
 
@@ -2397,7 +2402,7 @@ def test_without_the_check_an_itemspace_is_calculated_again(ordered):
     keys = [(1, 1), (0, 0), (1, 1), ('x', 0), (0, 0)]
     assert [pairs[key].val() for key in keys] == keys
     record = thread_record(pairs)
-    assert (record.seen, record.group) == (False, None)
+    assert (record.seen, record.high, record.way) == (False, None, 0)
 
 
 @pytest.mark.parametrize('ordered', list(ORDERED), indirect=True)
@@ -2452,7 +2457,7 @@ def test_clear_items_starts_the_check_afresh(ordered):
     record = thread_record(space)
     assert (record.seen, record.high, record.way) == (True, 3, 1)
     space._mx_clear_items()
-    assert (record.seen, record.way, record.group) == (False, 0, None)
+    assert (record.seen, record.way) == (False, 0)
 
     # a Space with several parameters, where some are not ordered
     three = model.Three
@@ -2463,9 +2468,9 @@ def test_clear_items_starts_the_check_afresh(ordered):
     with pytest.raises(discarded):
         three[0, 1, 0]
     record = thread_record(three)
-    assert record.group == {(0, 2, 0)}      # the keys that agree on b
+    assert (record.seen, record.high) == (True, (0, 2, 0))
     three._mx_clear_items()
-    assert (record.seen, record.group) == (False, None)
+    assert (record.seen, record.way) == (False, 0)
     assert three[0, 1, 0].val() == (0, 1, 0)
     assert three[0, 0, 0].val() == (0, 0, 0)    # downwards now
 
