@@ -3,9 +3,9 @@
 Design record of a session with the maintainer, 2026-11-29 to 2026-12-30. Self-contained.
 
 **Status:** the design is decided, and it is being implemented by the plan of section 12,
-which says which PRs are done. Phase D of that plan is implemented on the branch
-`feature/item-cap-d`: the cap in the exported model, for a parameterized Space that has no
-Space below it, behind a switch of the `Exporter` that is not public yet. Phases E to H,
+which says which PRs are done. Phase D of that plan is implemented and on `main`: the cap
+in the exported model, for a parameterized Space that has no Space below it, behind a
+switch of the `Exporter` that is not public yet. Phases E to H,
 which are the compiled model, the public option and the trees, are not implemented. Every
 figure was measured in the session. Those of sections 1 to 11 are mostly from prototypes
 made by patching exported and mx2cy-generated code, and those in the records of section 12
@@ -3297,13 +3297,15 @@ reaches `main` as one PR (decision 44, section 12.1).
     end. modelx-cython gets the same line when its first group starts. The trigger ran
     for the first PR into `feature/item-cap-d`, fumitoh/modelx#318.
   - A group stays within one repository and one phase. The CI of modelx-cython installs
-    modelx from `main`, so E1 to E3 can be tested only once D1 to D6 are on `main`.
+    modelx from `main`, so E1 to E3 can be tested only once D1 to D6 are on `main`. They
+    are, since fumitoh/modelx#330.
   - When `main` moves, it is merged into the branch. The branch is not rebased, so the
     commits of the PRs that were merged into it stay as they were reviewed.
   - The switch is internal until F1, as above, so a phase that reaches `main` this way is
     no more public than one that reaches it PR by PR.
   - How the last PR is merged, as one commit or with a commit for each task, is chosen
-    when it is opened.
+    when it is opened. Phase D went in with a merge commit, which keeps the commits of
+    its tasks as they are on the branch.
   - Proposed in the session for the later groups, each to be decided when it starts: E1 to
     E3, G1 to G2, and H1 to H3. A task that stands alone, such as A3 or F1, goes to `main`
     directly.
@@ -3345,13 +3347,16 @@ B1 keeps its id although it now merges after B2 (decision 42).
 
 Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
 (fumitoh/modelx#311), B2 (fumitoh/modelx#313), B1 (fumitoh/modelx-cython#72), B3
-(fumitoh/modelx#314), B4 (fumitoh/modelx-cython#74) and C1 (fumitoh/modelx-cython#75).
-Phases B and C are complete. A3 and the cap itself, phases D to H, remain.
+(fumitoh/modelx#314), B4 (fumitoh/modelx-cython#74), C1 (fumitoh/modelx-cython#75) and
+phase D (fumitoh/modelx#330). Phases B, C and D are complete. A3 and phases E to H
+remain.
 
-On `feature/item-cap-d` and not on `main` yet: D1 (fumitoh/modelx#318), D2
-(fumitoh/modelx#320), D3 (fumitoh/modelx#322), D4 (fumitoh/modelx#326), D5
-(fumitoh/modelx#327) and D6 (fumitoh/modelx#328). Phase D is complete there, and the
-branch goes into `main` as one pull request (decision 44).
+Phase D went into `main` as one pull request, from the branch `feature/item-cap-d`
+(decision 44). Its tasks had been merged into the branch one by one: D1
+(fumitoh/modelx#318), D2 (fumitoh/modelx#320), D3 (fumitoh/modelx#322), D4
+(fumitoh/modelx#326), D5 (fumitoh/modelx#327) and D6 (fumitoh/modelx#328).
+fumitoh/modelx#324, which numbered the notes of `devnotes/`, had been merged into the
+branch as well, and came with it.
 
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
@@ -3514,10 +3519,10 @@ fumitoh/modelx-cython#75.
 
 ### 12.6 Phase D: the cap for a single Space, in the exported model
 
-All in modelx. The PRs of this phase go into `feature/item-cap-d`, which then goes into
-`main` as one PR (decision 44). The tests go into a new
-`modelx/tests/export/test_item_cap.py` and run with `use_slots` on and off (decision 27).
-The thread tests also run in the free-threaded job of the CI, which runs
+All in modelx, and all on `main`. The PRs of this phase went into `feature/item-cap-d`,
+which then went into `main` as one PR, fumitoh/modelx#330 (decision 44). The tests are in
+a new `modelx/tests/export/test_item_cap.py` and run with `use_slots` on and off (decision
+27). The thread tests also run in the free-threaded job of the CI, which runs
 `modelx/tests/export`.
 
 **D1 (modelx): What every exported model has** (decisions 22, 23, 24, 25, 30). Done:
