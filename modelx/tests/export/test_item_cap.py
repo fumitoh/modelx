@@ -2822,7 +2822,7 @@ def test_capped_classes_have_a_handle_class(switched, switch_sample, request):
                       and isinstance(n.func, ast.Attribute)
                       and isinstance(n.func.value, ast.Name)
                       and n.func.value.id == '_mx_root']
-            assert called == [cells, cells], (name, cells)
+            assert called == [cells], (name, cells)
         # the class of the Space returns it, and only from __call__
         users = [n.name for n in classes['_c_' + name].body
                  if isinstance(n, ast.FunctionDef)

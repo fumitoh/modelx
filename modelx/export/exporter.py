@@ -1053,21 +1053,20 @@ class SpaceTranslator(ParentTranslator):
     # The method of a handle for one Cells. A call from outside the
     # ItemSpace comes through it, and marks the object as in use until it
     # returns. The Cells of the object call each other on the object
-    # itself, as without a cap. So does a call that comes through the
-    # handle while the object is in use, which leaves the mark alone.
+    # itself, as without a cap. A call that comes through the handle while
+    # the object is in use leaves the mark as it found it.
     handle_method = textwrap.dedent("""\
 
     def {name}({params}):
         _mx_root = {SELF}._mx_root
         if _mx_root.{GEN_ATTR} != {SELF}.{GEN_ATTR}:
             raise {SELF}._mx_stale()
-        if _mx_root._mx_in_use:
-            return _mx_root.{name}({args})
+        _mx_in_use = _mx_root._mx_in_use
         _mx_root._mx_in_use = True
         try:
             return _mx_root.{name}({args})
         finally:
-            _mx_root._mx_in_use = False
+            _mx_root._mx_in_use = _mx_in_use
     """)
 
     def __init__(self, parent: BaseParent, io_manager: DataManager,
