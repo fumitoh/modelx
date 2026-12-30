@@ -1,6 +1,6 @@
 # Capped ItemSpaces: many model points in bounded memory
 
-Design record of a session with the maintainer, 2026-11-29 to 2026-12-29. Self-contained.
+Design record of a session with the maintainer, 2026-11-29 to 2026-12-30. Self-contained.
 
 **Status:** the design is decided, and it is being implemented by the plan of section 12,
 which says which PRs are done. The cap itself, phases D to H of that plan, is not
@@ -341,7 +341,9 @@ if partial:
 
 The code keeps neither the key asked for last nor whether there is one (decision 49). Both are
 in the dict of the thread, whose last key is that of the newest ItemSpace. The listing above
-and that of section 6 have them as the fields `high` and `seen`.
+and that of section 6 have them as the fields `high` and `seen`. The last key is read with
+`next(reversed(held))`, and `reversed()` takes a dict from Python 3.8 on. So a model exported
+with the cap code needs Python 3.8, where a default export runs on 3.7 (D5 in section 12.6).
 
 ### 5.4 The handle
 
@@ -3295,8 +3297,8 @@ reaches `main` as one PR (decision 44, section 12.1).
 | D1 | modelx | What every exported model has: the two errors and the members of the base class | | 22, 23, 24, 25, 30 |
 | D2 | modelx | The internal switch, and clearing | D1 | 13 |
 | D3 | modelx | The capped `__call__`: reuse, per thread, and the method that sets the cap | D2 | 2, 3, 5, 7, 10, 24, 31, 33, 38, 39, 45 |
-| D4 | modelx | The discard-everything action under a cap, and `del`, which does nothing there | D3 | 11, 21, 22, 46 |
-| D5 | modelx | The ordering check and its setting | D4 | 4, 8, 25, 34 |
+| D4 | modelx | The discard-everything action under a cap, and `del`, which does nothing there | D3 | 11, 21, 22, 46, 47 |
+| D5 | modelx | The ordering check and its setting | D4 | 4, 8, 25, 34, 48, 49 |
 | D6 | modelx | The handle, and the ItemSpace in use | D5 | 9, 21, 29, 30 |
 | E1 | modelx-cython | Compile an export that has the cap code | D6 | 14 |
 | E2 | modelx-cython | Typed request path | E1 | |
@@ -3320,8 +3322,9 @@ Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
 (fumitoh/modelx#314), B4 (fumitoh/modelx-cython#74) and C1 (fumitoh/modelx-cython#75).
 Phases B and C are complete. A3 and the cap itself, phases D to H, remain.
 
-On `feature/item-cap-d` and not on `main` yet: D1 (fumitoh/modelx#318) and D2
-(fumitoh/modelx#320).
+On `feature/item-cap-d` and not on `main` yet: D1 (fumitoh/modelx#318), D2
+(fumitoh/modelx#320), D3 (fumitoh/modelx#322), D4 (fumitoh/modelx#326) and D5
+(fumitoh/modelx#327).
 
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
@@ -3686,12 +3689,37 @@ Done: fumitoh/modelx#322, into `feature/item-cap-d`.
   module of `BasicTerm_SC` has 1,387 lines, 15 more than after D3.
 - modelx-cython needed no change: a default export is that of D3.
 
-**D5 (modelx): The ordering check and its setting** (decisions 4, 8, 25, 34, 48, 49)
-- The check for several parameters, written once in `_mx_sys.py` (section 5.3). In the
-  generated `__call__`: the inline form for a Space with one parameter, and a call of the
-  shared one otherwise. `_mx_set_item_order()` and `_mx_item_order`, which check the value
-  and store it. `ItemDiscardedError`.
-- Tests:
+**D5 (modelx): The ordering check and its setting** (decisions 4, 8, 25, 34, 48, 49).
+Done: fumitoh/modelx#327, into `feature/item-cap-d`, as one commit.
+- Generated for each parameterized Space class that is not locked, 86 lines added to
+  `exporter.py` and 4 changed:
+  - the check in `__call__`, for a key that the thread does not hold. A Space with one
+    parameter has it written out, and a Space with several calls the shared one;
+  - `_mx_set_item_order()` and `_mx_item_order`, which check the value and store it, and
+    the field `_mx_order`, which holds it as the positions of the ordered parameters;
+  - an `_mx_clear_items()` that starts the check afresh.
+- In `_mx_sys.py`, 116 lines added and 2 changed:
+  - `way`, the direction, in the record of a thread;
+  - `check_item_order()`, the check for several parameters (section 5.3);
+  - `item_order()`, which checks the value of the setting;
+  - `item_discarded()` and `item_unordered()`, which make the two errors of the check.
+- How the PR got there. Its first form kept three more things in the record of a thread:
+  the key asked for last and whether there was one, as section 6 lists them, and the keys
+  created for the current values of the ordered parameters. Decision 48 came at its review
+  and took the keys out, and decision 49 took out the other two.
+- Settled here:
+  - The test `d == 0` of section 6 stays, for another reason than the one it had. A key
+    that is not held never equals the key asked for last: with the test taken out, the
+    test of every short sequence still passes. It is needed for a key that is neither
+    above nor below the last one, such as NaN, which would be accepted without it.
+  - Arguments that cannot be compared raise `TypeError`, which names the Space and the
+    arguments and says that the parameter has to be left out of the order (item 5 of
+    section 5.3).
+  - A request that the check refuses leaves the check as it was: the direction is stored
+    once the ItemSpace is held.
+  - A setting that is changed in the run holds from the next request. The directions start
+    again where their number no longer fits the setting.
+- Tests, 72 in `test_item_cap.py` and one more step in a lifelib test:
   - every sequence of requests up to a length of 7 for small Spaces, against a
     specification that remembers every key (section 10.14);
   - both directions, taken from the first step; several parameters as nested loops, each in
@@ -3702,11 +3730,30 @@ Done: fumitoh/modelx#322, into `feature/item-cap-d`.
     tuple, a repeated name and an unknown name;
   - the check starts afresh after the discard-everything action, and `del` changes nothing
     for it (decision 46);
-  - two threads in opposite directions.
-- To settle in the PR: the test `d == 0` of section 6, for a key that is not held and
-  equals the key asked for last. The builds needed it after `del` of that key. With
-  decision 46 the key asked for last is always held, so the case should not arise; the
-  test of every short sequence shows whether it does.
+  - arguments that cannot be compared, a key that is neither above nor below, and keys of
+    NumPy integers;
+  - two threads in opposite directions, and 1, 4 and 8 threads each in its own order;
+  - lifelib `BasicTerm_SC` under a cap: going back to point 1 raises.
+- What the check costs, in the exported `BasicTerm_SC` with nothing calculated. A new key
+  at a cap of 1 takes 989 ns with the check and 849 ns with the check off, against 833 ns
+  before; at a cap of 1,000, 1,337 ns and 1,214 ns against 1,175 ns. With two parameters it
+  takes 1,012 ns with both ordered, 760 ns with one and 455 ns with the check off, because
+  the shared check is a call. A request for an ItemSpace that is held takes 139 ns as
+  before.
+- Checked on the merged code:
+  - the suite of modelx-cython passes, so it needed no change;
+  - broken in 37 ways in a copy, the code fails the tests each time;
+  - the tests that use threads pass 12 times out of 12 on free-threaded Python 3.14 and
+    6 out of 6 on Python 3.13.
+- The exported source, over the 25 sample models. With the switch off `_mx_sys.py` has 114
+  lines more and nothing else changes. With it on, 28 lines are added to the class of a
+  Space with one parameter and 20 to that of a Space with several, and one line goes; the
+  generated module of `BasicTerm_SC` has 1,414 lines, 27 more than after D4.
+- Python 3.8 (decision 49). A model exported with the cap code needs it for
+  `reversed()` of a dict; a small one gave the same results on Python 3.8.20 and 3.13.
+  The exporter itself still runs on Python 3.7: the two things it takes from 3.8,
+  `functools.cached_property` and `sort_dicts` of `pprint.pformat`, both have a fallback.
+  `setup.py` allows 3.7 and CI starts at 3.10. What to do about it is open, and F1 has it.
 
 **D6 (modelx): The handle, and the ItemSpace in use** (decisions 9, 21, 29, 30)
 - Generated for each parameterized Space class: a handle class with one forwarding method
@@ -3789,6 +3836,9 @@ where modelx does not have it.
   does not make an ItemSpace calculate again, which `_mx_clear_items()` does.
 - `_mx_clear_items()` under a cap (decision 47): the memory is released when the garbage
   collector runs, so a script that calls it repeatedly calls `gc.collect()` after it.
+- The Python version (decision 49): a model exported with the option runs on Python 3.8
+  and later, where modelx and a default export allow 3.7. To decide here: say so in the
+  documentation, or raise `python_requires` of modelx.
 - The release notes.
 - Decision 40: it merges once E3 is in. A model whose only parameterized Space has no
   child Space, such as `BasicTerm_SC`, is then served in both forms. The two refusals for
