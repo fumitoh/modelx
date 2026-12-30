@@ -39,14 +39,20 @@ class of a parameterized Space:
   in one direction, and a key that it does not hold has to lie beyond the
   key of the ItemSpace it created last. Otherwise the ItemSpace was
   discarded, or was skipped, and the request raises
-  ``ItemDiscardedError`` where it would calculate the ItemSpace again.
-
-Under a cap ``space[args]`` still returns the ItemSpace itself.
+  ``ItemDiscardedError`` where it would calculate the ItemSpace again;
+* a class for its handles, generated beside it. Under a cap
+  ``space[args]`` returns a handle, not the ItemSpace itself, whose object
+  the next key may be given. The handle raises ``ItemDiscardedError``
+  once its ItemSpace is discarded, where the object would answer for
+  another key. A Cells that is called through it marks the object as in
+  use until it returns, and a request that would discard an object in use
+  raises ``ItemInUseError``.
 
 The design is in ``devnotes/007-ItemSpaceCapDesign.md``.
 """
 import ast
 import collections
+import copy
 import importlib
 import inspect
 import itertools
@@ -545,14 +551,30 @@ def switched(switch_sample, tmp_path, request):
         switch_sample, tmp_path, 'ItemCapOn_' + variant, **SWITCHED[variant])
 
 
-def space_classes(package):
-    """The classes of the generated modules of ``package``, by name."""
+def generated_classes(package, prefix):
+    """The classes of the generated modules of ``package``, by name.
+
+    Those whose names start with ``prefix``: ``_c_`` for the classes of the
+    model and of its Spaces, ``_h_`` for those of the handles.
+    """
     classes = {}
     for path in generated_modules(pathlib.Path(package.__file__).parent):
         for node in ast.parse(path.read_text(encoding='utf-8')).body:
             if isinstance(node, ast.ClassDef):
-                classes[node.name] = node
+                assert node.name[:3] in ('_c_', '_h_'), node.name
+                if node.name.startswith(prefix):
+                    classes[node.name] = node
     return classes
+
+
+def space_classes(package):
+    """The classes of the model and of its Spaces in ``package``, by name."""
+    return generated_classes(package, '_c_')
+
+
+def handle_classes(package):
+    """The classes of the handles in ``package``, by name."""
+    return generated_classes(package, '_h_')
 
 
 def method(class_node, name):
@@ -597,7 +619,7 @@ def test_switch_off_generates_nothing(switch_sample, tmp_path):
     assert [p.relative_to(tmp_path / 'default') for p in default] == [
         p.relative_to(tmp_path / 'off') for p in off]
 
-    name = re.compile(r'\b(_mx_gen|_mx_clear)\b')
+    name = re.compile(r'\b(_mx_gen|_mx_clear|_mx_in_use|_h_\w+)\b')
     for one, other in zip(default, off):
         assert one.read_bytes() == other.read_bytes()
         assert not name.search(one.read_text(encoding='utf-8'))
@@ -918,6 +940,15 @@ def test_the_sample_of_the_base_members(cap_sample, tmp_path, locked):
 CAPS = [1, 3, 50]       # 50 is more than the number of keys asked for
 
 
+def object_of(item):
+    """The object of an ItemSpace that a Space returned.
+
+    Under a cap the Space returns a handle, which has the object. Without
+    a cap it returns the object itself.
+    """
+    return getattr(item, '_mx_root', item)
+
+
 def thread_record(space):
     """What the calling thread has for ``space``: its ``ThreadItems``."""
     mx_sys = importlib.import_module(type(space).__module__.rsplit(
@@ -938,10 +969,10 @@ class Specification:
     """What a thread holds under a cap: the ``cap`` most recently created
     since ``_mx_clear_items()`` was last called.
 
-    ``ask`` says what the request has to return: the object that holds the
-    key, the object that is reused for it, or :obj:`None` for a new
-    object. The object that is reused is that of the oldest ItemSpace, when
-    the cap is reached.
+    ``ask`` says which object the request has to return the handle of: the
+    object that holds the key, the object that is reused for it, or
+    :obj:`None` for a new object. The object that is reused is that of the
+    oldest ItemSpace, when the cap is reached.
     """
 
     def __init__(self, cap):
@@ -974,7 +1005,7 @@ def test_capped_classes_have_the_cap_members(switched, request):
     variant = request.node.callspec.params['switched']
     locked = 'locked' in variant
     expected = CAPPED | (set() if locked else {'_c_L'})
-    fields = ['_mx_gen', '_mx_cap', '_mx_tls', '_mx_order']
+    fields = ['_mx_gen', '_mx_in_use', '_mx_cap', '_mx_tls', '_mx_order']
     members = ['_mx_new_item', '_mx_item_cap', '_mx_set_item_cap',
                '_mx_clear_items', '_mx_item_order', '_mx_set_item_order']
 
@@ -1163,19 +1194,21 @@ def test_cap_holds_the_most_recently_created(switched, cap):
     space._mx_set_item_cap(cap)
     space._mx_set_item_order(False)
     spec = Specification(cap)
-    objects = []                # every object the Space returned
+    objects = []                # every object the Space made
 
     for key in list(range(8)) + [7, 6] + list(range(8, 12)):
         kind, expected = spec.ask(key)
         del model.log[:]
         item = space[key]
+        obj = object_of(item)
+        assert obj is not item              # what is returned is a handle
 
         if kind == 'new':
-            assert all(item is not obj for obj in objects), key
-            objects.append(item)
+            assert all(obj is not other for other in objects), key
+            objects.append(obj)
         else:
-            assert item is expected, (key, kind)
-        spec.record(key, item)
+            assert obj is expected, (key, kind)
+        spec.record(key, obj)
 
         # the value is that of the key, and a new or reused ItemSpace
         # calculates it, where one that is held has it
@@ -1196,15 +1229,15 @@ def test_the_oldest_created_goes_not_the_least_used(switched):
     """Asking for an ItemSpace that is held does not move it in the order."""
     space = switched.mx_model.P
     space._mx_set_item_cap(3)
-    one, two, three = space[1], space[2], space[3]
+    one, two, three = (object_of(space[i]) for i in (1, 2, 3))
 
-    assert space[1] is one                  # the oldest is used again
+    assert object_of(space[1]) is one       # the oldest is used again
     assert held_by_thread(space) == [1, 2, 3]
 
-    assert space[4] is one                  # and it is still the one that goes
+    assert object_of(space[4]) is one       # and it is still the one that goes
     assert held_by_thread(space) == [2, 3, 4]
-    assert space[5] is two
-    assert space[6] is three
+    assert object_of(space[5]) is two
+    assert object_of(space[6]) is three
     assert held_by_thread(space) == [4, 5, 6]
 
 
@@ -1223,10 +1256,10 @@ def test_a_long_run_discards_in_the_order_of_creation(switched, cap):
     for key in range(4000):
         item = space[key]
         if key < cap:
-            objects.append(item)
+            objects.append(object_of(item))
         else:
             # the object of the key that is cap places back, round and round
-            assert item is objects[key % cap], key
+            assert object_of(item) is objects[key % cap], key
         assert item.i == key
         if key % 7 == 0:
             oldest = max(key - cap + 1, 0)
@@ -1259,12 +1292,13 @@ def test_random_requests_follow_the_specification(switched, cap):
             key = rng.choice(keys)
             kind, expected = spec.ask(key)
             item = space[key]
+            obj = object_of(item)
             if kind == 'new':
-                assert all(item is not obj for obj in objects)
-                objects.append(item)
+                assert all(obj is not other for other in objects)
+                objects.append(obj)
             else:
-                assert item is expected
-            spec.record(key, item)
+                assert obj is expected
+            spec.record(key, obj)
             assert item.val() == value(item, key)
         assert held_by_thread(space) == spec.order
         assert len(objects) == min(cap, len(keys))
@@ -1283,8 +1317,8 @@ def test_reuse_clears_rebinds_and_keeps_the_references(switched):
     del model.log[:]
 
     second = space[2]
-    assert second is first
-    assert (second.i, second._mx_gen) == (2, 1)
+    assert object_of(second) is object_of(first)
+    assert (second.i, object_of(second)._mx_gen) == (2, 1)
     assert model.log == []                  # reuse calculates nothing
     # no value of the first key is left
     assert [second.val(), second.at(3), second.both(2), second.raw(4)] == [
@@ -1293,15 +1327,17 @@ def test_reuse_clears_rebinds_and_keeps_the_references(switched):
                          ('raw', 2, 4)]
     # the References are those it was created with
     assert second.rate == 0.5 and second.log is model.log
-    assert second._space is second and second._parent is space
+    obj = object_of(second)
+    assert obj._space is obj and obj._parent is space
 
     # every parameter is assigned, with the default where none is given
     pairs = model.Q
     pairs._mx_set_item_cap(1)
     item = pairs[3, 4]
     assert (item.a, item.b, item.val()) == (3, 4, 12)
-    assert pairs[5] is item
-    assert (item.a, item.b, item.val()) == (5, 2, 10)
+    again = pairs[5]
+    assert object_of(again) is object_of(item)
+    assert (again.a, again.b, again.val()) == (5, 2, 10)
     assert held_by_thread(pairs) == [(5, 2)]
 
     # a Space in a Space without parameters
@@ -1309,7 +1345,8 @@ def test_reuse_clears_rebinds_and_keeps_the_references(switched):
     inner._mx_set_item_cap(1)
     item = inner[6]
     assert item.val() == 7
-    assert inner[8] is item and item.val() == 9
+    again = inner[8]
+    assert object_of(again) is object_of(item) and again.val() == 9
 
 
 @pytest.mark.parametrize('switched', ['on', 'on_noslots'], indirect=True)
@@ -1338,13 +1375,15 @@ def test_reuse_drops_the_itemspaces_made_from_the_object(switched):
     space = switched.mx_model.P
     space._mx_set_item_cap(1)
 
-    first = space[1]
+    # A formula reaches them through the object. The handle that a script
+    # gets cannot be asked for an ItemSpace
+    first = object_of(space[1])
     assert first._mx_item_cap is None       # it has no cap of its own
     made = first[5]                         # as in modelx, the values of P[5]
     assert (made.i, made.val()) == (5, 50)
     assert first[5] is made
 
-    second = space[2]
+    second = object_of(space[2])
     assert second is first
     assert second._mx_itemspaces == {}
     assert second[5] is not made
@@ -1434,11 +1473,11 @@ def chunk_total(space, k, seen):
     used = seen.setdefault(threading.get_ident(), [])
     for i in range(k * CHUNK, (k + 1) * CHUNK):
         item = space[i]
-        if all(item is not obj for obj in used):
-            used.append(item)
+        if all(object_of(item) is not obj for obj in used):
+            used.append(object_of(item))
         assert item.i == i
         total += item.val() * 0.1 + item.both(3) + item.at(2)
-        assert space[i] is item             # held: the same object
+        assert space[i] is item             # held: the same handle
     return total
 
 
@@ -1490,7 +1529,7 @@ def test_two_threads_asking_for_one_key_get_two_objects(switched):
     def ask():
         barrier.wait(timeout=60)
         item = space[7]
-        theirs.append((item, item.val(), held_by_thread(space)))
+        theirs.append((object_of(item), item.val(), held_by_thread(space)))
 
     threads = [threading.Thread(target=ask) for _ in range(2)]
     for thread in threads:
@@ -1500,7 +1539,7 @@ def test_two_threads_asking_for_one_key_get_two_objects(switched):
         assert not thread.is_alive()
 
     assert len(theirs) == 2
-    objects = [mine] + [item for item, _, _ in theirs]
+    objects = [object_of(mine)] + [obj for obj, _, _ in theirs]
     assert len(set(map(id, objects))) == 3
     assert [value for _, value, _ in theirs] == [70, 70]
     assert [held for _, _, held in theirs] == [[7], [7]]
@@ -1547,7 +1586,7 @@ def test_a_locked_space_takes_no_cap(switched):
 
     # a Space of the same model that is not locked takes a cap
     model.P._mx_set_item_cap(1)
-    assert model.P[1] is model.P[2]
+    assert object_of(model.P[1]) is object_of(model.P[2])
     assert model.P[2].val() == 20
 
 
@@ -1587,28 +1626,30 @@ def test_del_under_a_cap_does_nothing(switched):
     space = model.P
     space._mx_set_item_cap(3)
     one, two, three = space[1], space[2], space[3]
+    objects = [object_of(item) for item in (one, two, three)]
     assert [item.val() for item in (one, two, three)] == [10, 20, 30]
     assert two.at(4) == 6
-    made = two[9]                           # an ItemSpace made from the object
+    made = objects[1][9]                    # an ItemSpace made from the object
     assert made.val() == 90
     del model.log[:]
 
     assert space.__delitem__(2) is None
     del space[2]                            # and as the statement, again
     assert held_by_thread(space) == [1, 2, 3]
-    # the ItemSpace is as it was: the object, its values, what was made
-    # from it, and its generation
-    assert space[2] is two
+    # the ItemSpace is as it was: the handle, the object, its values, what
+    # was made from it, and its generation
+    assert space[2] is two and object_of(two) is objects[1]
     assert (two._has_val, two._v_val, two._v_at) == (True, 20, {4: 6})
-    assert two[9] is made
-    assert [item._mx_gen for item in (one, two, three)] == [0, 0, 0]
+    assert objects[1][9] is made
+    assert [obj._mx_gen for obj in objects] == [0, 0, 0]
     assert [two.val(), two.at(4), made.val()] == [20, 6, 90]
     assert model.log == []                  # nothing is calculated again
 
     # the cap discards in the order of creation, as without the del
-    assert space[4] is one
+    assert object_of(space[4]) is objects[0]
     assert held_by_thread(space) == [2, 3, 4]
-    assert space[5] is two                  # 2 goes in its turn, not before
+    assert space[2] is two                  # 2 goes in its turn, not before
+    assert object_of(space[5]) is objects[1]
     assert held_by_thread(space) == [3, 4, 5]
     assert [space[i].val() for i in (3, 4, 5)] == [30, 40, 50]
     assert not space._mx_itemspaces         # nothing is in the dictionary
@@ -1668,8 +1709,8 @@ def test_ask_use_del_runs_unchanged_under_a_cap(switched, cap):
         objects = []
         for key in range(40):
             item = space[key]
-            if all(item is not obj for obj in objects):
-                objects.append(item)
+            if all(object_of(item) is not obj for obj in objects):
+                objects.append(object_of(item))
             assert (item.i, item.val(), item.at(1)) == (key, 10 * key, key + 1)
             del space[key]
             assert held_by_thread(space) == list(
@@ -1697,17 +1738,17 @@ def test_clear_items_under_a_cap(switched):
     assert space._mx_clear_items() is None  # when the thread holds none
     assert held_by_thread(space) == []
 
-    items = [space[i] for i in (1, 2, 3)]
-    assert [item.val() for item in items] == [10, 20, 30]
-    assert items[2].at(5) == 8
+    handles = [space[i] for i in (1, 2, 3)]
+    items = [object_of(handle) for handle in handles]
+    assert [handle.val() for handle in handles] == [10, 20, 30]
+    assert handles[2].at(5) == 8
     made = items[2][6]                      # an ItemSpace made from the object
     assert made.val() == 60
     del model.log[:]
 
     assert space._mx_clear_items() is None
     assert held_by_thread(space) == []
-    # the generation is raised, and an object that the script kept has its
-    # values
+    # the generation is raised, and the objects have their values
     assert [item._mx_gen for item in items] == [1, 1, 1]
     assert [item._has_val for item in items] == [True, True, True]
     assert model.log == []                  # the action calculates nothing
@@ -1716,17 +1757,21 @@ def test_clear_items_under_a_cap(switched):
 
     # asked for again, an ItemSpace is calculated again, in a new object
     again = space[3]
-    assert all(again is not item for item in items)
-    assert (again._mx_gen, again._has_val, again._v_at) == (0, False, {})
+    assert again is not handles[2]
+    assert all(object_of(again) is not item for item in items)
+    assert (object_of(again)._mx_gen, again._has_val, again._v_at) == (
+        0, False, {})
     assert again._mx_itemspaces == {}
     assert (again.val(), again.at(5)) == (30, 8)
     assert model.log == [('val', 3), ('at', 3, 5)]
     more = [space[i] for i in (7, 8)]
-    assert len(set(map(id, items + [again] + more))) == 6
+    assert len(set(map(id, items + [
+        object_of(handle) for handle in [again] + more]))) == 6
     assert [item._mx_gen for item in items] == [1, 1, 1]    # left alone
     assert held_by_thread(space) == [3, 7, 8]
     assert [space[i].val() for i in (3, 7, 8)] == [30, 70, 80]
-    assert space[9] is again                # the cap is reached: no new object
+    # the cap is reached: no new object
+    assert object_of(space[9]) is object_of(again)
     assert held_by_thread(space) == [7, 8, 9]
 
     # twice in a row
@@ -1738,10 +1783,11 @@ def test_clear_items_under_a_cap(switched):
     # a Space with two parameters
     pairs = model.Q
     pairs._mx_set_item_cap(2)
-    kept = [pairs[1], pairs[3, 4]]
+    kept = [object_of(pairs[1]), object_of(pairs[3, 4])]
     pairs._mx_clear_items()
     assert held_by_thread(pairs) == []
-    assert len(set(map(id, kept + [pairs[5, 6], pairs[1]]))) == 4
+    assert len(set(map(id, kept + [
+        object_of(pairs[5, 6]), object_of(pairs[1])]))) == 4
     assert [pairs[5, 6].val(), pairs[1].val()] == [30, 2]
 
 
@@ -1796,9 +1842,9 @@ def test_clear_items_when_the_cap_was_changed_later(switched):
     ``_mx_clear_items()`` also discards what the thread holds from a cap.
     """
     space = switched.mx_model.P
-    made = [space[i] for i in (1, 2)]       # without a cap
+    made = [space[i] for i in (1, 2)]       # without a cap: the objects
     space._mx_set_item_cap(2)
-    held = [space[i] for i in (1, 5)]
+    held = [object_of(space[i]) for i in (1, 5)]
     assert all(a is not b for a in held for b in made)
 
     del space[2]                            # nothing, under a cap
@@ -1809,7 +1855,7 @@ def test_clear_items_when_the_cap_was_changed_later(switched):
     assert list(space._mx_itemspaces) == [1, 2]     # left alone
 
     # the objects are not reused
-    dropped, held = held, [space[i] for i in (1, 5)]
+    dropped, held = held, [object_of(space[i]) for i in (1, 5)]
     assert all(a is not b for a in held for b in dropped)
     space._mx_set_item_cap(None)
     assert [space[i] for i in (1, 2)] == made       # found again
@@ -1819,7 +1865,8 @@ def test_clear_items_when_the_cap_was_changed_later(switched):
 
     space._mx_set_item_cap(2)
     again = space[1]
-    assert all(again is not item for item in made + dropped + held)
+    assert all(
+        object_of(again) is not item for item in made + dropped + held)
     assert again.val() == 10
 
 
@@ -1847,12 +1894,13 @@ def test_random_requests_and_deletions_follow_the_specification(switched, cap):
                 key = rng.choice(keys)
                 kind, expected = spec.ask(key)
                 item = space[key]
+                obj = object_of(item)
                 if kind == 'new':
-                    assert all(item is not obj for obj in objects)
-                    objects.append(item)
+                    assert all(obj is not other for other in objects)
+                    objects.append(obj)
                 else:
-                    assert item is expected
-                spec.record(key, item)
+                    assert obj is expected
+                spec.record(key, obj)
                 assert item.val() == value(key)
                 steps[kind] += 1
             elif step < 0.97:
@@ -1909,8 +1957,8 @@ def test_threads_that_delete_or_clear(switched, release, n_threads):
         keys = range(k * CHUNK, (k + 1) * CHUNK)
         for i in keys:
             item = space[i]
-            if all(item is not obj for obj in used):
-                used.append(item)
+            if all(object_of(item) is not obj for obj in used):
+                used.append(object_of(item))
             assert item.i == i
             total += item.val() * 0.1 + item.both(3) + item.at(2)
             if release == 'del':
@@ -1964,7 +2012,8 @@ def test_clear_items_is_for_the_calling_thread(switched):
 
         # the other thread has its own, which its del leaves as well
         theirs = other(lambda: [space[i] for i in (1, 2, 3)])
-        assert all(a is not b for a in theirs for b in mine)
+        assert all(object_of(a) is not object_of(b)
+                   for a in theirs for b in mine)
         assert other(lambda: [item.val() for item in theirs]) == [10, 20, 30]
         assert other(delete, 1) == [1, 2, 3]
         assert [space[i] for i in (1, 2, 3)] == mine
@@ -2676,3 +2725,805 @@ def test_threads_each_in_its_own_order(ordered, n_threads):
     assert total == sum(
         1000 * k + b for k in range(n_chunks) for b in range(size))
     assert len(ordered.mx_model.log) == n_chunks * size
+
+
+# ---------------------------------------------------------------------------
+# The handle, and the ItemSpace in use
+
+@pytest.fixture(scope='module')
+def handle_sample():
+    """``P[i]`` and ``Q[a, b]``, with formulas that ask for other ItemSpaces.
+
+    ``val`` and ``at`` record their runs in ``log``, a Reference of the
+    model. A formula reaches the Space of its ItemSpace as
+    ``_space._parent``.
+    """
+    m = mx.new_model('ItemHandle')
+    m.log = []
+
+    p = m.new_space('P', formula='lambda i: None')
+    p.rate = 0.5
+    p.new_cells('val', formula='lambda: log.append(("val", i)) or 10 * i')
+    p.new_cells('at', formula='lambda t: log.append(("at", i, t)) or i + t')
+    p.new_cells('both', formula='lambda t, u=1: rate * i * t * u')
+    p.new_cells('raw', formula='lambda t: i * t')
+    p.raw.is_cached = False
+    # the value of the next key, of the ``n`` keys that follow in rising
+    # order, and of the key of the ItemSpace itself
+    p.new_cells('next_val', formula='lambda: _space._parent[i + 1].val()')
+    p.new_cells('chain', formula=(
+        'lambda n: 0 if n == 0 else '
+        'chain(n - 1) + _space._parent[i + n].val()'))
+    p.new_cells('own', formula='lambda: _space._parent[i].val() + 1')
+    p.new_cells('fails', formula='lambda: 1 // (i - i)')
+    p.new_cells('clears', formula='lambda: _space._parent._mx_clear_items()')
+    # whether the object is marked as in use, read while it is calculated,
+    # and the same after a call that came through the handle meanwhile
+    p.new_cells('marked', formula='lambda: _space._mx_in_use')
+    p.marked.is_cached = False
+    p.new_cells('still', formula=(
+        'lambda: (_space._parent[i].marked(), _space._mx_in_use)'))
+    p.still.is_cached = False
+
+    q = m.new_space('Q', formula='lambda a, b=2: None')
+    q.new_cells('val', formula='lambda: a * b')
+    q.new_cells('far', formula='lambda: _space._parent[a + 1, b].val()')
+
+    yield m
+    m.close()
+
+
+@pytest.fixture
+def handled(handle_sample, tmp_path, request):
+    """A package of ``handle_sample``, exported with the switch on."""
+    variant = getattr(request, 'param', 'on')
+    return import_export(
+        handle_sample, tmp_path, 'ItemHandle_' + variant, **SWITCHED[variant])
+
+
+BOTH = ['on', 'on_noslots']
+
+STALE = ('%s is discarded: it was obtained before the cap or '
+         '_mx_clear_items() discarded it, and can no longer be used')
+
+
+@pytest.mark.parametrize('switched', list(SWITCHED), indirect=True)
+def test_capped_classes_have_a_handle_class(switched, switch_sample, request):
+    """One beside each class that has the cap code, and no other.
+
+    It has a method for each Cells of the Space, with the parameters of
+    the Cells, and its slots whether or not the Space classes have theirs.
+    """
+    variant = request.node.callspec.params['switched']
+    locked = 'locked' in variant
+    spaces = {'P': switch_sample.P, 'Q': switch_sample.Q,
+              'Empty': switch_sample.Empty, 'Item': switch_sample.Box.Item}
+    if not locked:
+        spaces['L'] = switch_sample.L
+    classes = space_classes(switched)
+    handles = handle_classes(switched)
+    assert set(handles) == {'_h_' + name for name in spaces}
+
+    fixed = ['__init__', '_mx_stale', '__getattr__', '_space', '_cells']
+    for name, space in spaces.items():
+        node = handles['_h_' + name]
+        assert not node.bases
+        assert slots(node) == ['_mx_root', '_mx_gen', '_mx_key']
+        defined = [n.name for n in node.body if isinstance(n, ast.FunctionDef)]
+        assert defined == fixed + list(space.cells), name
+        for cells in space.cells:
+            forward = method(node, cells)
+            # the parameters of the Cells, with their defaults
+            assert ast.unparse(forward.args) == ast.unparse(
+                method(classes['_c_' + name], cells).args), (name, cells)
+            # it calls that Cells of the object, and nothing else of it
+            called = [n.func.attr for n in ast.walk(forward)
+                      if isinstance(n, ast.Call)
+                      and isinstance(n.func, ast.Attribute)
+                      and isinstance(n.func.value, ast.Name)
+                      and n.func.value.id == '_mx_root']
+            assert called == [cells, cells], (name, cells)
+        # the class of the Space returns it, and only from __call__
+        users = [n.name for n in classes['_c_' + name].body
+                 if isinstance(n, ast.FunctionDef)
+                 and ('_h_' + name) in ast.unparse(n)]
+        assert users == ['__call__'], name
+
+    # the objects agree with the source
+    model = switched.mx_model
+    for space in (model.P, model.Q, model.Empty, model.Box.Item, model.L):
+        assert type(space[1]) is type(space)            # without a cap
+    for space in (model.P, model.Q, model.Empty, model.Box.Item):
+        space._mx_set_item_cap(1)
+        item = space[1]
+        assert type(item).__name__ == '_h_' + space._name
+        assert type(item).__module__ == type(space).__module__
+        assert not hasattr(item, '__dict__')
+        assert hasattr(object_of(item), '__dict__') is ('noslots' in variant)
+    assert model.Empty[1].n == 1 and model.Empty[1]._cells == {}
+
+
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_what_a_space_returns_with_and_without_a_cap(handled):
+    """The ItemSpace itself without a cap, and its handle with one."""
+    model = handled.mx_model
+    space, pairs = model.P, model.Q
+    base = handled._mx_sys.BaseSpace
+
+    plain = space[1]
+    assert type(plain) is type(space) and isinstance(plain, base)
+    assert object_of(plain) is plain
+
+    space._mx_set_item_cap(2)
+    item = space[1]
+    assert type(item).__name__ == '_h_P' and not isinstance(item, base)
+    assert type(object_of(item)) is type(space)
+    assert object_of(item) is not plain     # made without a cap: left alone
+    # one handle for an ItemSpace, as long as it is held
+    assert space[1] is item and space(1) is item and space(i=1) is item
+    assert space[2] is not item
+    assert space[1] is item
+
+    pairs._mx_set_item_cap(2)
+    pair = pairs[3]
+    assert type(pair).__name__ == '_h_Q'
+    assert pairs[3, 2] is pair and pairs(3) is pair and pairs(3, b=2) is pair
+    assert pairs[3, 4] is not pair
+
+    # and the ItemSpace itself again, once the cap is taken off
+    space._mx_set_item_cap(None)
+    assert space[1] is plain
+
+
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_a_handle_gives_what_its_itemspace_has(handled):
+    """The Cells, the parameters, the References and modelx's own names."""
+    model = handled.mx_model
+    space = model.P
+    plain = space[3]                        # without a cap, to compare with
+    expected = [plain.val(), plain.at(2), plain.both(2), plain.both(2, 3),
+                plain.raw(4)]
+    assert expected == [30, 5, 3.0, 9.0, 12]
+    del model.log[:]
+
+    space._mx_set_item_cap(2)
+    item = space[3]
+    obj = object_of(item)
+    assert [item.val(), item.at(2), item.both(2), item.both(2, 3),
+            item.raw(4)] == expected
+    assert [item.at(t=2), item.both(t=2), item.both(2, u=3),
+            item.both(u=3, t=2), item.raw(t=4)] == [5, 3.0, 9.0, 9.0, 12]
+    assert model.log == [('val', 3), ('at', 3, 2)]      # calculated once
+    with pytest.raises(TypeError):
+        item.val(1)
+    with pytest.raises(TypeError):
+        item.at()
+
+    # a parameter, the References, and the names that modelx gives a Space
+    assert (item.i, item.rate) == (3, 0.5) and item.log is model.log
+    assert (item._name, item._parent, item._model) == ('P', space, model)
+    # the two that would give the object away are the handle's own
+    assert obj._space is obj and item._space is item
+    assert list(item._cells) == list(obj._cells) == [
+        'val', 'at', 'both', 'raw', 'next_val', 'chain', 'own', 'fails',
+        'clears', 'marked', 'still']
+    for name, bound in item._cells.items():
+        assert bound.__self__ is item and bound.__name__ == name
+        assert obj._cells[name].__self__ is obj
+    assert item._cells['at'](2) == 5 and item._space.val() == 30
+
+    # anything else is read from the object
+    assert item._mx_itemspaces is obj._mx_itemspaces
+    assert item._f_val.__self__ is obj
+    with pytest.raises(AttributeError, match="no attribute 'nosuch'"):
+        item.nosuch
+    assert not hasattr(item, 'nosuch') and getattr(item, 'nosuch', 5) == 5
+
+    # two parameters, one by its default
+    pairs = model.Q
+    pairs._mx_set_item_cap(1)
+    pair = pairs[3]
+    assert (pair.a, pair.b, pair.val(), pair._name) == (3, 2, 6, 'Q')
+    assert list(pair._cells) == ['val', 'far']
+
+
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_a_handle_is_not_the_itemspace(handled):
+    """It cannot be asked for an ItemSpace, and takes no assignment.
+
+    An ItemSpace can be made from an ItemSpace, as ``P[1][5]``, which has
+    the values of ``P[5]``. A script asks for ``P[5]``. An assignment
+    would stay on the handle, or on an object that the next key is given.
+    """
+    space = handled.mx_model.P
+    space._mx_set_item_cap(1)
+    item = space[1]
+    obj = object_of(item)
+
+    assert not callable(item)
+    with pytest.raises(TypeError):
+        item[5]
+    with pytest.raises(TypeError):
+        item(5)
+    with pytest.raises(TypeError):
+        del item[5]
+    assert obj[5].val() == 50               # the object can, for a formula
+    # nor by the methods behind those: none of Python's own names is read
+    # from the object
+    for name in ('__getitem__', '__call__', '__delitem__', '__dict__',
+                 '__wrapped__', '__len__'):
+        with pytest.raises(AttributeError):
+            getattr(item, name)
+        assert not hasattr(item, name)
+    assert hasattr(obj, '__getitem__') and hasattr(obj, '__call__')
+
+    for name in ('rate', 'i', 'another', 'val', '_space', '_cells', '_name'):
+        with pytest.raises(AttributeError):
+            setattr(item, name, 1)
+    for name in ('rate', 'i', 'val', '_space', '_name'):
+        with pytest.raises(AttributeError):
+            delattr(item, name)
+    assert (item.rate, item.i, item.val(), item._name) == (0.5, 1, 10, 'P')
+    assert (obj.rate, obj.i) == (0.5, 1)
+
+
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_the_four_misuses_raise(handled):
+    """Section 5.4 of the note: each returned a wrong value with no error."""
+    model = handled.mx_model
+    discarded = handled._mx_sys.ItemDiscardedError
+    space = model.P
+    space._mx_set_item_cap(1)
+
+    # an ItemSpace kept from before the next one was asked for
+    kept = space[1]
+    assert kept.val() == 10
+    assert space[2].val() == 20
+    with pytest.raises(discarded) as error:
+        kept.val()
+    assert str(error.value) == STALE % 'P[1]'
+    assert object_of(kept).val() == 20      # what it would have returned
+
+    # a list of ItemSpaces, used afterwards
+    items = [space[i] for i in range(3, 8)]
+    with pytest.raises(discarded) as error:
+        sum(item.val() for item in items)
+    assert str(error.value) == STALE % 'P[3]'
+    assert [object_of(item).i for item in items] == [7] * 5
+    assert items[-1].val() == 70            # the last one is held
+
+    # a method kept from one point, called after the next
+    method_of_8 = space[8].val
+    assert method_of_8() == 80
+    space[9]
+    with pytest.raises(discarded) as error:
+        method_of_8()
+    assert str(error.value) == STALE % 'P[8]'
+
+    # a formula that asks for another point
+    with pytest.raises(handled._mx_sys.ItemInUseError) as error:
+        space[9].next_val()
+    assert str(error.value) == (
+        'P[9] would be discarded to make room for P[10] while it is being '
+        'calculated: the cap is 1')
+    assert held_by_thread(space) == [9]
+    assert space[9].val() == 90
+
+
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_a_stale_handle_raises_whatever_it_is_asked(handled):
+    """For a Cells, a parameter, a Reference, and with a default given."""
+    model = handled.mx_model
+    discarded = handled._mx_sys.ItemDiscardedError
+    space = model.P
+    space._mx_set_item_cap(1)
+    old = space[1]
+    assert old.val() == 10
+    current = space[2]
+    del model.log[:]
+
+    calls = [lambda: old.val(), lambda: old.at(1), lambda: old.both(1),
+             lambda: old.both(1, u=2), lambda: old.raw(1),
+             lambda: old.next_val(), lambda: old.marked(),
+             lambda: old._cells, lambda: old._space]
+    names = ['i', 'rate', 'log', '_name', '_parent', '_model', '_mx_cap',
+             '_mx_itemspaces', '_f_val', 'nosuch']
+    for call in calls + [lambda name=name: getattr(old, name)
+                         for name in names]:
+        with pytest.raises(discarded) as error:
+            call()
+        assert str(error.value) == STALE % 'P[1]'
+        assert type(error.value) is discarded
+    assert model.log == []                  # nothing was calculated
+
+    # hasattr and a default do not hide it: it is no AttributeError
+    assert issubclass(discarded, LookupError)
+    assert not issubclass(discarded, (AttributeError, KeyError, IndexError))
+    for name in names:
+        with pytest.raises(discarded):
+            hasattr(old, name)
+        with pytest.raises(discarded):
+            getattr(old, name, 0)
+    # a Cells is a method of the handle, so the error comes when it is called
+    assert hasattr(old, 'val')
+    with pytest.raises(discarded):
+        getattr(old, 'val', None)()
+
+    # the object is that of the other key now, whose handle works
+    assert object_of(old) is object_of(current)
+    assert (old._mx_key, current._mx_key) == (1, 2)
+    assert (current.i, current.val()) == (2, 20)
+
+    # asked for again, the ItemSpace has a new handle. The old one stays
+    # as it is, although the object may be the same
+    space._mx_set_item_order(False)         # the key goes back
+    again = space[1]
+    assert again is not old and object_of(again) is object_of(old)
+    assert again.val() == 10
+    with pytest.raises(discarded):
+        old.val()
+    with pytest.raises(discarded):
+        current.val()
+
+    # two parameters, one by its default
+    pairs = model.Q
+    pairs._mx_set_item_cap(1)
+    pair = pairs[3]
+    assert pair.val() == 6
+    pairs[4, 5]
+    for call in (pair.val, lambda: pair.a, lambda: pair._space):
+        with pytest.raises(discarded) as error:
+            call()
+        assert str(error.value) == STALE % 'Q[3, 2]'
+
+
+@pytest.mark.parametrize('cap', [1, 3, 8])
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_the_handle_of_an_itemspace_that_is_held_keeps_working(handled, cap):
+    """Of the handles of a run, those of the last ``cap`` keys work."""
+    model = handled.mx_model
+    discarded = handled._mx_sys.ItemDiscardedError
+    space = model.P
+    space._mx_set_item_cap(cap)
+    handles = []
+    for key in range(20):
+        item = space[key]
+        assert item.val() == 10 * key
+        handles.append(item)
+        del model.log[:]
+        for old_key, old in enumerate(handles):
+            if old_key > key - cap:         # held
+                assert space[old_key] is old
+                assert (old.i, old.val(), old._space) == (
+                    old_key, 10 * old_key, old)
+            else:
+                with pytest.raises(discarded):
+                    old.val()
+                with pytest.raises(discarded):
+                    old.i
+        assert model.log == []              # held: nothing is calculated
+    assert len({id(object_of(item)) for item in handles}) == min(cap, 20)
+    assert len(set(map(id, handles))) == 20
+
+
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_handles_after_del_and_after_clear_items(handled):
+    """``del`` leaves them as they are. The action makes them stale at once."""
+    model = handled.mx_model
+    discarded = handled._mx_sys.ItemDiscardedError
+    space = model.P
+    space._mx_set_item_cap(3)
+    handles = [space[i] for i in (1, 2, 3)]
+    objects = [object_of(item) for item in handles]
+    assert [item.val() for item in handles] == [10, 20, 30]
+    del model.log[:]
+
+    for key in (2, 1, 3, 2, 9):
+        del space[key]
+    assert [space[i] for i in (1, 2, 3)] == handles
+    assert [item.val() for item in handles] == [10, 20, 30]
+    assert model.log == []
+
+    space._mx_clear_items()
+    for key, item in zip((1, 2, 3), handles):
+        with pytest.raises(discarded) as error:
+            item.val()
+        assert str(error.value) == STALE % ('P[%d]' % key)
+        with pytest.raises(discarded):
+            item.rate
+    # although the objects have their values, and are no other key's
+    assert [(obj.i, obj._has_val, obj._v_val) for obj in objects] == [
+        (1, True, 10), (2, True, 20), (3, True, 30)]
+
+    # asked for again, each has a new handle and a new object, and what
+    # was kept from before stays stale
+    again = [space[i] for i in (1, 2, 3)]
+    assert all(new is not old for new in again for old in handles)
+    assert all(object_of(new) is not obj for new in again for obj in objects)
+    assert [item.val() for item in again] == [10, 20, 30]
+    assert model.log == [('val', 1), ('val', 2), ('val', 3)]
+    for item in handles:
+        with pytest.raises(discarded):
+            item.val()
+
+    # without a cap there is no handle, and an object that the script kept
+    # answers after the action, as today
+    space._mx_clear_items()
+    space._mx_set_item_cap(None)
+    plain = space[5]
+    assert plain.val() == 50
+    space._mx_clear_items()
+    assert plain.val() == 50 and space[5] is not plain
+
+
+@pytest.mark.parametrize('cap', [1, 2, 3, 7])
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_a_formula_that_asks_for_more_than_the_cap_holds(handled, cap):
+    """It raises, and the request that it could not make changes nothing.
+
+    ``chain(n)`` of one key asks for the ``n`` keys after it. The cap has
+    to hold them and the ItemSpace that is being calculated.
+    """
+    model = handled.mx_model
+    in_use = handled._mx_sys.ItemInUseError
+    space = model.P
+    space._mx_set_item_cap(cap)
+    item = space[1]
+
+    # as many as the cap holds beside it
+    assert item.chain(cap - 1) == sum(10 * (1 + k) for k in range(1, cap))
+    assert held_by_thread(space) == list(range(1, cap + 1))
+    handles = [space[key] for key in range(1, cap + 1)]
+    way = thread_record(space).way
+    del model.log[:]
+
+    # one more
+    with pytest.raises(in_use) as error:
+        item.chain(cap)
+    assert str(error.value) == (
+        'P[1] would be discarded to make room for P[%d] while it is being '
+        'calculated: the cap is %d' % (cap + 1, cap))
+    assert type(error.value) is in_use and isinstance(error.value, RuntimeError)
+    # nothing has changed: what is held, in which order and by which
+    # handles, the direction of the thread, and no value was calculated
+    assert held_by_thread(space) == list(range(1, cap + 1))
+    assert [space[key] for key in range(1, cap + 1)] == handles
+    assert thread_record(space).way == way
+    assert model.log == []
+    assert [handle.val() for handle in handles] == [
+        10 * key for key in range(1, cap + 1)]
+    # the ItemSpace is no longer in use, and gives way to the next key
+    assert not object_of(item)._mx_in_use
+    assert space[cap + 1].val() == 10 * (cap + 1)
+    assert held_by_thread(space) == list(range(2, cap + 2))
+    with pytest.raises(handled._mx_sys.ItemDiscardedError):
+        item.val()
+
+
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_every_point_that_needs_more_than_the_cap_raises(handled):
+    """30 points that each ask for 9 others: under a cap of 7, and of 10."""
+    space = handled.mx_model.P
+    space._mx_set_item_cap(7)
+    for key in range(30):
+        with pytest.raises(handled._mx_sys.ItemInUseError):
+            space[key].chain(9)
+        assert len(held_by_thread(space)) <= 7
+
+    space._mx_clear_items()
+    space._mx_set_item_cap(10)
+    for key in range(30):
+        assert space[key].chain(9) == sum(10 * (key + k) for k in range(1, 10))
+    assert held_by_thread(space) == list(range(29, 39))
+
+
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_the_mark_of_an_itemspace_in_use(handled):
+    """Set while a Cells is called through the handle, and only then."""
+    model = handled.mx_model
+    space = model.P
+    plain = space[1]
+    assert plain._mx_in_use is False and plain.marked() is False
+
+    space._mx_set_item_cap(2)
+    item = space[1]
+    obj = object_of(item)
+    assert obj._mx_in_use is False
+    assert item.marked() is True            # read while it is calculated
+    assert obj._mx_in_use is False          # and taken off afterwards
+    # a Cells of the object calls another on the object itself
+    assert obj.marked() is False
+    assert obj._mx_in_use is False
+
+    # a call that comes through the handle while the object is in use
+    # leaves the mark as it is
+    assert item.still() == (True, True)
+    assert obj._mx_in_use is False
+    assert item.own() == 11                 # its own key, asked of the Space
+    assert obj._mx_in_use is False
+
+    # an error takes the mark off as well
+    with pytest.raises(ZeroDivisionError):
+        item.fails()
+    assert obj._mx_in_use is False
+    with pytest.raises(TypeError):
+        item.at()                           # refused before it is marked
+    assert obj._mx_in_use is False
+    assert (item.val(), item.at(1), item.raw(2)) == (10, 2, 2)
+    assert obj._mx_in_use is False
+
+    # each object has its own
+    assert item.next_val() == 20
+    other = object_of(space[2])
+    assert (obj._mx_in_use, other._mx_in_use) == (False, False)
+
+
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_an_itemspace_in_use_is_not_discarded(handled):
+    """Neither by the cap nor by ``_mx_clear_items()``, which change nothing."""
+    model = handled.mx_model
+    in_use = handled._mx_sys.ItemInUseError
+    space = model.P
+    space._mx_set_item_cap(3)
+    handles = {key: space[key] for key in (1, 2, 3)}
+    assert [handles[key].val() for key in (1, 2, 3)] == [10, 20, 30]
+
+    # one that is in use and is not the oldest does not stop the cap
+    assert handles[3].next_val() == 40      # 1 goes for 4
+    assert held_by_thread(space) == [2, 3, 4]
+    assert handles[2].chain(2) == 70        # 3 and 4 are held
+    # the oldest, in use
+    with pytest.raises(in_use) as error:
+        handles[2].chain(3)
+    assert str(error.value) == (
+        'P[2] would be discarded to make room for P[5] while it is being '
+        'calculated: the cap is 3')
+    assert held_by_thread(space) == [2, 3, 4]
+
+    # _mx_clear_items() from within a calculation, whichever one is in
+    # use: the newest here
+    handles[4] = space[4]
+    del model.log[:]
+    for key in (4, 2, 3):
+        with pytest.raises(in_use) as error:
+            handles[key].clears()
+        assert str(error.value) == (
+            'P[%d] would be discarded by _mx_clear_items() while it is '
+            'being calculated' % key)
+        assert held_by_thread(space) == [2, 3, 4]
+        assert [space[k] for k in (2, 3, 4)] == [handles[k] for k in (2, 3, 4)]
+        assert [object_of(handles[k])._mx_gen for k in (2, 3, 4)] == [0, 0, 1]
+        assert [handles[k].val() for k in (2, 3, 4)] == [20, 30, 40]
+        assert not any(object_of(handles[k])._mx_in_use for k in (2, 3, 4))
+    assert model.log == []
+    # called by the script, it discards them
+    space._mx_clear_items()
+    assert held_by_thread(space) == []
+
+    # a failed request leaves the direction of the thread as it was: the
+    # second key of a thread may lie either way from the first
+    space._mx_set_item_cap(1)
+    with pytest.raises(in_use):
+        space[5].next_val()                 # 6 would have been the second
+    assert held_by_thread(space) == [5] and thread_record(space).way == 0
+    assert space[4].val() == 40             # downwards
+    assert thread_record(space).way == -1
+
+    # two parameters
+    pairs = model.Q
+    pairs._mx_set_item_cap(1)
+    with pytest.raises(in_use) as error:
+        pairs[1, 5].far()
+    assert str(error.value) == (
+        'Q[1, 5] would be discarded to make room for Q[2, 5] while it is '
+        'being calculated: the cap is 1')
+    assert held_by_thread(pairs) == [(1, 5)] and pairs[1, 5].val() == 5
+    pairs._mx_set_item_cap(2)
+    assert pairs[1, 5].far() == 10
+
+
+@pytest.mark.parametrize('cap', [1, 2, 3, 5, 8])
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_random_steps_with_every_handle_kept(handled, cap):
+    """3,000 steps: a handle answers for its own key, or raises.
+
+    Every handle that the Space returns is kept. A step asks for a key,
+    deletes one, calls ``_mx_clear_items()`` or uses one of the handles.
+    A handle works if it is the one that its key has now, and raises
+    ``ItemDiscardedError`` otherwise: it never gives the value of the key
+    that has its object.
+    """
+    model = handled.mx_model
+    discarded = handled._mx_sys.ItemDiscardedError
+    rng = random.Random(2000 + cap)
+    for space, keys, key_of, value in (
+            (model.P, list(range(12)), lambda item: item.i,
+             lambda key: 10 * key),
+            (model.Q, [(a, b) for a in range(4) for b in range(3)],
+             lambda item: (item.a, item.b), lambda key: key[0] * key[1])):
+        space._mx_set_item_cap(cap)
+        space._mx_set_item_order(False)     # the keys come in no order
+        spec = Specification(cap)
+        current = {}            # key -> the handle of the key that is held
+        handles = []            # every handle, with its key
+        steps = collections.Counter()
+
+        def check(key, old):
+            if current.get(key) is old:
+                assert (key_of(old), old.val()) == (key, value(key))
+                assert old._space is old
+                return 'works'
+            for call in (old.val, lambda: key_of(old), lambda: old._space):
+                with pytest.raises(discarded):
+                    call()
+            return 'stale'
+
+        for step in range(3000):
+            kind = rng.random()
+            if kind < 0.55:
+                key = rng.choice(keys)
+                kind, expected = spec.ask(key)
+                item = space[key]
+                if kind == 'held':
+                    assert item is current[key]
+                else:
+                    assert all(item is not old for _, old in handles)
+                    handles.append((key, item))
+                assert object_of(item) is expected or kind == 'new'
+                spec.record(key, object_of(item))
+                current = {k: h for k, h in current.items()
+                           if k in spec.objects}
+                current[key] = item
+                assert check(key, item) == 'works'
+                steps[kind] += 1
+            elif kind < 0.70:
+                del space[rng.choice(keys)]
+                steps['del'] += 1
+            elif kind < 0.73:
+                spec.clear()
+                current.clear()
+                space._mx_clear_items()
+                steps['cleared'] += 1
+            elif current and rng.random() < 0.5:
+                key = rng.choice(list(current))     # one that is held
+                steps[check(key, current[key])] += 1
+            elif handles:
+                steps[check(*rng.choice(handles))] += 1
+            if step % 250 == 0:
+                working = [old for key, old in handles
+                           if check(key, old) == 'works']
+                assert working == [current[key] for key in spec.order]
+            assert held_by_thread(space) == spec.order
+        kinds = ['held', 'new', 'del', 'cleared', 'works', 'stale']
+        if len(keys) > cap:
+            kinds.append('reused')
+        assert all(steps[kind] > 20 for kind in kinds), steps
+
+
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_a_copy_of_a_handle(handled):
+    """It is a handle of the same ItemSpace, and goes stale with it."""
+    space = handled.mx_model.P
+    space._mx_set_item_cap(1)
+    item = space[1]
+    twin = copy.copy(item)
+    assert twin is not item and type(twin) is type(item)
+    assert object_of(twin) is object_of(item)
+    assert (twin.val(), twin.i, twin.marked()) == (10, 1, True)
+    assert not object_of(item)._mx_in_use
+
+    space[2]
+    for old in (item, twin):
+        with pytest.raises(handled._mx_sys.ItemDiscardedError):
+            old.val()
+    # and so is a copy of a stale one
+    with pytest.raises(handled._mx_sys.ItemDiscardedError):
+        copy.copy(item).i
+
+
+# -- threads
+
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_each_thread_has_its_own_handles(handled):
+    """What one thread discards leaves the handles of another as they are."""
+    discarded = handled._mx_sys.ItemDiscardedError
+    space = handled.mx_model.P
+    space._mx_set_item_cap(2)               # before the threads start
+    mine = space[7]
+    assert mine.val() == 70
+
+    def raises(call):
+        try:
+            call()
+        except discarded as error:
+            return str(error)
+        return None
+
+    with ThreadPoolExecutor(1) as pool:     # one other thread, kept alive
+        def other(function, *args):
+            return pool.submit(function, *args).result(timeout=60)
+
+        theirs = other(lambda: space[7])
+        assert theirs is not mine and object_of(theirs) is not object_of(mine)
+        assert other(theirs.val) == 70
+
+        # the other thread moves on: its handle goes stale, and mine does not
+        assert other(lambda: [space[8].val(), space[9].val()]) == [80, 90]
+        assert other(raises, theirs.val) == STALE % 'P[7]'
+        assert mine.val() == 70 and space[7] is mine
+
+        # the other thread discards everything it holds
+        kept = other(lambda: space[9])
+        assert other(space._mx_clear_items) is None
+        assert other(raises, kept.val) == STALE % 'P[9]'
+        assert mine.val() == 70 and space[7] is mine
+
+        # and this thread what it holds
+        kept = other(lambda: space[10])
+        assert other(kept.val) == 100
+        space._mx_clear_items()
+        assert raises(mine.val) == STALE % 'P[7]'
+        assert other(kept.val) == 100 and other(lambda: space[10]) is kept
+
+
+@pytest.mark.parametrize('n_threads', [1, 4, 8])
+@pytest.mark.parametrize('handled', BOTH, indirect=True)
+def test_threads_that_keep_their_handles(handled, n_threads):
+    """Each thread keeps the handles of a chunk: the last three work.
+
+    The chunks are added in their order, so the total does not depend on
+    which thread calculated which chunk.
+    """
+    discarded = handled._mx_sys.ItemDiscardedError
+    space = handled.mx_model.P
+    space._mx_set_item_cap(3)               # before the threads start
+
+    def chunk(k):
+        total = 0.0
+        kept = []
+        for i in range(k * CHUNK, (k + 1) * CHUNK):
+            item = space[i]
+            kept.append((i, item))
+            total += item.val() * 0.1 + item.both(3) + item.at(2)
+            assert item.next_val() == 10 * (i + 1)      # asks for the next key
+        for i, item in kept[:-2]:           # the next key of the last is held
+            with pytest.raises(discarded):
+                item.val()
+        for i, item in kept[-2:]:
+            assert (item.i, item.val()) == (i, 10 * i)
+        return total
+
+    with ThreadPoolExecutor(n_threads) as pool:
+        futures = [pool.submit(chunk, k) for k in range(N_POINTS // CHUNK)]
+        total = 0.0
+        for future in futures:
+            total += future.result(timeout=120)
+
+    expected = 0.0
+    for k in range(N_POINTS // CHUNK):
+        expected += expected_chunk_total(k)
+    assert total == expected
+    assert not space._mx_itemspaces
+
+
+# -- the two errors, as _mx_sys.py makes them
+
+def test_the_messages_of_a_handle(cap_sample, tmp_path):
+    """In every export, whether or not it has the cap code."""
+    mx_sys = import_export(cap_sample, tmp_path, 'ItemCap_messages')._mx_sys
+
+    error = mx_sys.item_stale('P', (1,))
+    assert type(error) is mx_sys.ItemDiscardedError
+    assert str(error) == STALE % 'P[1]'
+    assert str(mx_sys.item_stale('Q', (1, 'x', 2.5))) == STALE % "Q[1, 'x', 2.5]"
+
+    error = mx_sys.item_in_use('P', (1,), (2,), 3)
+    assert type(error) is mx_sys.ItemInUseError
+    assert str(error) == (
+        'P[1] would be discarded to make room for P[2] while it is being '
+        'calculated: the cap is 3')
+    error = mx_sys.item_in_use('Q', (1, 'x'))
+    assert type(error) is mx_sys.ItemInUseError
+    assert str(error) == (
+        "Q[1, 'x'] would be discarded by _mx_clear_items() while it is "
+        'being calculated')

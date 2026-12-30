@@ -31,12 +31,13 @@ class ItemInUseError(RuntimeError):
 class ThreadItems:
     """The ItemSpaces that one thread holds for one Space with a cap
 
-    ``held`` maps the key of each to the ItemSpace. A dict keeps its keys
-    in the order they were put in, and a key is put in when its ItemSpace
-    is created or reused and never again while it is held. So the keys
-    are in the order of creation. The first is the oldest, which the cap
-    discards next. The last is the newest, which is always held, and with
-    which the ordering check compares a key that is not.
+    ``held`` maps the key of each to its handle, which is what the Space
+    returns for the key and which has the object of the ItemSpace. A dict
+    keeps its keys in the order they were put in, and a key is put in when
+    its ItemSpace is created or reused and never again while it is held.
+    So the keys are in the order of creation. The first is the oldest,
+    which the cap discards next. The last is the newest, which is always
+    held, and with which the ordering check compares a key that is not.
 
     ``way`` is for the ordering check. It is the direction in which the
     keys run: 1 upwards, -1 downwards, and 0 until the second key shows
@@ -168,6 +169,43 @@ def check_item_order(items, order, key, name):
     if len(order) == len(key):
         raise item_discarded(name, key, last)
     return way
+
+
+# The handle of a Space with a cap: what the Space returns for an
+# ItemSpace, in place of the object, which the next key may be given. Its
+# class is generated beside the class of the Space. The two functions
+# below make its errors, and that of a request that would discard an
+# ItemSpace while it is being calculated.
+
+def item_stale(name, args):
+    """The error for a handle whose ItemSpace was discarded
+
+    ``name`` is the name of the Space and ``args`` are the arguments that
+    the handle was made for. The script got it from ``Space[args]`` and
+    kept it, and the cap or ``_mx_clear_items()`` has discarded the
+    ItemSpace since.
+    """
+    return ItemDiscardedError(
+        "%s[%s] is discarded: it was obtained before the cap or "
+        "_mx_clear_items() discarded it, and can no longer be used" % (
+            name, _item_args(args)))
+
+
+def item_in_use(name, args, new=None, cap=0):
+    """The error for the ItemSpace of ``args``, which is being calculated
+
+    The cap, ``cap``, would discard it to make room for the ItemSpace of
+    ``new``. Without ``new`` it is ``_mx_clear_items()`` that would
+    discard it.
+    """
+    if new is None:
+        return ItemInUseError(
+            "%s[%s] would be discarded by _mx_clear_items() while it is "
+            "being calculated" % (name, _item_args(args)))
+    return ItemInUseError(
+        "%s[%s] would be discarded to make room for %s[%s] while it is "
+        "being calculated: the cap is %d" % (
+            name, _item_args(args), name, _item_args(new), cap))
 
 
 class BaseMxObject:

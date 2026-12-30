@@ -252,6 +252,7 @@ def test_basicterm_sc_item_cap(basicterm_sc, tmp_path, cap):
     ``Projection`` is the one parameterized Space of the model, with a
     model point for each ItemSpace. The cap code is generated only when
     the Exporter is given ``use_item_cap``, which is internal for now.
+    Under a cap ``Projection[point_id]`` is a handle, which has the object.
     """
     from test_locked_spaces import import_export
 
@@ -264,12 +265,13 @@ def test_basicterm_sc_item_cap(basicterm_sc, tmp_path, cap):
     capped._mx_set_item_cap(cap)
     assert capped._mx_item_order == ('idx',)
 
-    objects = []
+    objects, handles = [], {}
     for point_id in range(1, 41):
         expected = plain[point_id]
-        item = capped[point_id]
-        if all(item is not obj for obj in objects):
-            objects.append(item)
+        item = handles[point_id] = capped[point_id]
+        assert type(item).__name__ == '_h_Projection'
+        if all(item._mx_root is not obj for obj in objects):
+            objects.append(item._mx_root)
 
         assert item.pv_net_cf() == expected.pv_net_cf()
         pd.testing.assert_frame_equal(item.result_pv(), expected.result_pv())
@@ -284,6 +286,20 @@ def test_basicterm_sc_item_cap(basicterm_sc, tmp_path, cap):
     assert len(plain._mx_itemspaces) == 40
     assert not capped._mx_itemspaces
 
+    # what the script kept of a model point that the cap has discarded
+    # raises, where it would give the values of the point that has the
+    # object now. What it kept of one that is held gives its values
+    for point_id in range(1, 41):
+        if point_id > 40 - cap:
+            assert handles[point_id].pv_net_cf() == plain[point_id].pv_net_cf()
+            continue
+        with pytest.raises(package._mx_sys.ItemDiscardedError) as error:
+            handles[point_id].pv_net_cf()
+        assert str(error.value) == (
+            'Projection[%d] is discarded: it was obtained before the cap or '
+            '_mx_clear_items() discarded it, and can no longer be used'
+            % point_id)
+
     # a model point that the cap has discarded is not calculated again:
     # the ordering check refuses it, and one that is held is still found
     with pytest.raises(package._mx_sys.ItemDiscardedError) as error:
@@ -291,7 +307,8 @@ def test_basicterm_sc_item_cap(basicterm_sc, tmp_path, cap):
     assert str(error.value) == (
         'Projection[1] is discarded or was skipped: this thread has moved '
         'on to [40]')
-    assert capped[40] is objects[(40 - 1) % cap]
+    assert capped[40] is handles[40]
+    assert capped[40]._mx_root is objects[(40 - 1) % cap]
     # without the check it is calculated again, to the same value
     capped._mx_set_item_order(False)
     assert capped[1].pv_net_cf() == plain[1].pv_net_cf()
@@ -310,17 +327,17 @@ def test_basicterm_sc_item_cap_release(basicterm_sc, tmp_path, release):
 
     plain = import_export(
         basicterm_sc, tmp_path, 'BasicTerm_SC_plain').mx_model.Projection
-    capped = import_export(
-        basicterm_sc, tmp_path, 'BasicTerm_SC_' + release,
-        use_item_cap=True).mx_model.Projection
+    package = import_export(
+        basicterm_sc, tmp_path, 'BasicTerm_SC_' + release, use_item_cap=True)
+    capped = package.mx_model.Projection
     capped._mx_set_item_cap(10)
 
     objects = []
     for point_id in range(1, 41):
         expected = plain[point_id]
-        item = capped[point_id]
-        if all(item is not obj for obj in objects):
-            objects.append(item)
+        item = capped[point_id]             # a handle, which has the object
+        if all(item._mx_root is not obj for obj in objects):
+            objects.append(item._mx_root)
 
         assert item.pv_net_cf() == expected.pv_net_cf()
         pd.testing.assert_frame_equal(item.result_pv(), expected.result_pv())
@@ -330,8 +347,11 @@ def test_basicterm_sc_item_cap_release(basicterm_sc, tmp_path, release):
 
         if release == 'del':
             del capped[point_id]
+            assert item.pv_net_cf() == expected.pv_net_cf()     # still held
         elif point_id % 5 == 0:
             capped._mx_clear_items()
+            with pytest.raises(package._mx_sys.ItemDiscardedError):
+                item.pv_net_cf()
 
     assert len(objects) == (10 if release == 'del' else 40)
     assert not capped._mx_itemspaces
