@@ -183,6 +183,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 46 | `del Space[args]` on a capped Space | It does nothing, for any key, held or not, and raises no error. The ItemSpace stays held until the cap discards it in its turn, or `_mx_clear_items()` does. Without a cap `del` is as today. Replaces decision 18. Under a cap `del` has no use of its own, because the cap bounds the memory, and only the scripts that already call it have to keep working: a script that deletes each ItemSpace after use, as lifelib's run scripts do, runs unchanged. What it costs: with `del` after each point a thread keeps up to the cap of ItemSpaces where it kept one object, for the exported `BasicTerm_SC` 2.0 MB at a cap of 10 and 187 MB at 1,000, against 0.1 MB. And `del` no longer makes an ItemSpace calculate again under a cap: `_mx_clear_items()` does that (sections 5.11 and 10.11). |
 | 47 | The objects that `_mx_clear_items()` discards | They are dropped, not kept in a free list for reuse. Replaces that part of D4 as first built. The action is for the driving script and is rare: the cap alone bounds the memory of a run that asks for one model point after another, so such a run has no need of it. What it costs: a script that calls the action again and again under a large cap can hold much more than the cap until the garbage collector runs (section 5.8). |
 | 48 | A discarded ItemSpace, where some parameter is not ordered | It may be asked for again while the ordered parameters keep their values, and is calculated again. The thread does not remember the keys it has created for those values, as section 5.3 first had it. Leaving a parameter out of the order means that it is not checked, as `False` means for every parameter. What it costs: a run that goes back and forth between more of them than the cap holds calculates them again each time, with no error (section 5.3). |
+| 49 | What the ordering check compares a key with | The newest key in the dict of the thread, `next(reversed(held))`, in place of the fields `high` and `seen` of section 6. The cap discards the oldest, so the newest ItemSpace is always held, and nothing was created since everything was discarded exactly where the dict is empty. The record of a thread keeps the dict and the direction. The direction is still found by the check (decision 8). `reversed` of a dict needs Python 3.8 (section 5.3). |
 
 ## 5. Semantics
 
@@ -337,6 +338,10 @@ if moved:
 if partial:
     st.group.add(key)
 ```
+
+The code keeps neither the key asked for last nor whether there is one (decision 49). Both are
+in the dict of the thread, whose last key is that of the newest ItemSpace. The listing above
+and that of section 6 have them as the fields `high` and `seen`.
 
 ### 5.4 The handle
 
@@ -3681,7 +3686,7 @@ Done: fumitoh/modelx#322, into `feature/item-cap-d`.
   module of `BasicTerm_SC` has 1,387 lines, 15 more than after D3.
 - modelx-cython needed no change: a default export is that of D3.
 
-**D5 (modelx): The ordering check and its setting** (decisions 4, 8, 25, 34, 48)
+**D5 (modelx): The ordering check and its setting** (decisions 4, 8, 25, 34, 48, 49)
 - The check for several parameters, written once in `_mx_sys.py` (section 5.3). In the
   generated `__call__`: the inline form for a Space with one parameter, and a call of the
   shared one otherwise. `_mx_set_item_order()` and `_mx_item_order`, which check the value
