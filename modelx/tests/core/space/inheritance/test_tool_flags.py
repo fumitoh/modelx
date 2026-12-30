@@ -1,6 +1,6 @@
 """Which objects are dynamic, and which are inherited, as tools tell them.
 
-devnotes/ToolAPIDesign.md, section 6, PR 2.
+devnotes/006-ToolAPIDesign.md, section 6, PR 2.
 
 T2 (decisions 15 and 16).  An object is dynamic when modelx generated it
 inside an ItemSpace, and its class says so: ``ItemSpace``,

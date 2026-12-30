@@ -1,6 +1,6 @@
 """Characterization tests for the ItemSpace lifecycle.
 
-Phase 0 of the core refactoring (devnotes/CoreRefactorDesign.md)
+Phase 0 of the core refactoring (devnotes/001-CoreRefactorDesign.md)
 froze how itemspaces are created and deleted through the trace graph
 (``clear_with_descs`` -> ``on_clear_trace`` -> ``_del_itemspace``) and
 how ``dynamic_cache`` reuses interface objects. Phase 7 replaced the

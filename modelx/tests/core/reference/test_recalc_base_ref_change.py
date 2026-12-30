@@ -1,6 +1,6 @@
 """Characterization tests for notification propagation on ref changes.
 
-Phase 0 of the core refactoring (devnotes/CoreRefactorDesign.md):
+Phase 0 of the core refactoring (devnotes/001-CoreRefactorDesign.md):
 these tests guard the observable effect of the per-mutation
 ``on_notify`` fan-out — cells values computed in subs are invalidated
 and recalculated after a ref changes in a base — before notification
@@ -119,7 +119,7 @@ def test_recalc_on_override_delete_deeper_sub(inheritance_chain):
     ``UserSpaceImpl.on_inherit`` rewrote sub containers without
     ``on_notify``, so Leaf's ``own_refs['mult']`` was re-derived to 2
     but Leaf.foo kept evaluating with the stale namespace binding (3).
-    The pipeline's batched notify (CoreRefactorDesign.md §5.4) marks
+    The pipeline's batched notify (001-CoreRefactorDesign.md §5.4) marks
     rebound refs' containers dirty and invalidates their namespaces.
     """
     m, Base, Mid, Leaf = inheritance_chain

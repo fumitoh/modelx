@@ -1,7 +1,7 @@
 """``_direct_bases`` of every kind of Space, and the inheritance graph's
 preds of a name that is not a node.
 
-devnotes/ToolAPIDesign.md, section 3.3, F6.
+devnotes/006-ToolAPIDesign.md, section 3.3, F6.
 
 ``_direct_bases`` lists the Spaces given as the bases of a Space, in the
 order they were added; ``bases`` is the method resolution order.  An

@@ -1,6 +1,6 @@
 """Display names of ItemSpaces, of what is in them, and of nodes.
 
-devnotes/ToolAPIDesign.md, section 6, PR 2.
+devnotes/006-ToolAPIDesign.md, section 6, PR 2.
 
 F1.  An ItemSpace shows its arguments whatever ``add_params`` is, and an
 ItemSpace of an ItemSpace is shown by its parent's arguments and its

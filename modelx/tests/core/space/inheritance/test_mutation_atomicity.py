@@ -1,6 +1,6 @@
 """Characterization tests for failed-mutation atomicity.
 
-Phase 0 of the core refactoring (devnotes/CoreRefactorDesign.md):
+Phase 0 of the core refactoring (devnotes/001-CoreRefactorDesign.md):
 a mutation that raises must leave the model bit-identical to its state
 before the edit.
 

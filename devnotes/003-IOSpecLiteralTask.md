@@ -183,7 +183,7 @@ Spec state, per subclass (`_on_serialize` adds to the base state):
    reloads as an ordinary one (`_is_hidden` False; the v4-era
    `_mx_dataclient` attachment in `_read_pandas` no longer triggers).
 
-10. **Dependent packages**: consult `devnotes/DependentPackages.md`
+10. **Dependent packages**: consult `devnotes/002-DependentPackages.md`
     before finalizing. modelx-cython's exporter calls `_on_serialize`
     directly — keep that hook working (or coordinate an exporter
     change). spyder-modelx uses runtime paths (`_get_attrdict`,

@@ -63,6 +63,34 @@ SPACE_CLS_PREFIX = '_c_'
 # a locked Space class from an unlocked one.
 LOCK_ATTR = '_mx_lock'
 
+# The cap on the ItemSpaces of a Space (devnotes/007-ItemSpaceCapDesign.md),
+# generated only when the Exporter is given ``use_item_cap``. Each object of
+# a parameterized Space class then has a generation, which CLEAR_METHOD
+# raises when it empties the values of the object's Cells.
+GEN_ATTR = '_mx_gen'
+CLEAR_METHOD = '_mx_clear'
+
+# Under a cap ``Space[args]`` returns a handle in place of the ItemSpace.
+# The class of the handles of a Space is generated beside the class of the
+# Space, and has this prefix where that one has SPACE_CLS_PREFIX.
+HANDLE_CLS_PREFIX = '_h_'
+
+# The attributes that the cap code gives each object of such a class, with
+# the values that __init__ assigns. The templates of SpaceTranslator write
+# the names out.
+CAP_ATTRS = (
+    (GEN_ATTR, '0'),
+    ('_mx_in_use', 'False'),    # a Cells of the object is being calculated
+    ('_mx_cap', '0'),           # the cap of the Space, 0 for none
+    ('_mx_tls', 'None'),        # the per-thread store of a Space with a cap
+)
+
+# One more such attribute, whose value depends on the Space: the parameters
+# that the ordering check covers, as their positions among the parameters of
+# the Space, most significant first. It is every parameter when an object is
+# made, and an empty tuple for no check.
+ORDER_ATTR = '_mx_order'
+
 
 def resolve_locked_spaces(model: Model, spec):
     """Return the fullnames of the Spaces that ``spec`` asks to lock.
@@ -139,6 +167,43 @@ def _resolve_space(model: Model, item):
             % (item,))
 
 
+def check_item_cap_spaces(model: Model, locked_spaces):
+    """Refuse the Spaces that the cap code does not support yet.
+
+    The cap code is generated for every parameterized Space that is not
+    locked. For now such a Space can have no Space below it: an ItemSpace
+    with child Spaces, and one with nested ItemSpaces, cannot be reused
+    yet. ``locked_spaces`` holds the fullnames of the locked Spaces, as
+    :func:`resolve_locked_spaces` returns them. Validation happens here,
+    before the export writes anything.
+    """
+    que = collections.deque(model.spaces.values())
+    while que:
+        space = que.popleft()
+        que.extend(space.spaces.values())
+        if space.formula is None or space.fullname in locked_spaces:
+            continue
+
+        below = collections.deque(space.spaces.values())
+        while below:
+            s = below.popleft()
+            if s.formula is not None:
+                raise NotImplementedError(
+                    "use_item_cap: %r is a parameterized Space below the "
+                    "parameterized Space %r. The cap code does not support "
+                    "nested ItemSpaces yet."
+                    % (s.fullname, space.fullname))
+            below.extend(s.spaces.values())
+
+        if space.spaces:
+            child = next(iter(space.spaces.values()))
+            raise NotImplementedError(
+                "use_item_cap: the parameterized Space %r has the child "
+                "Space %r. The cap code does not support an ItemSpace with "
+                "child Spaces yet."
+                % (space.fullname, child.fullname))
+
+
 def normalize(name):
     """Return ``name`` as the compiler stores it.
 
@@ -167,11 +232,16 @@ def get_space_formula_attrs(space: BaseSpace):
 class Exporter:
 
     def __init__(self, model: Model, path, use_slots: bool = True,
-                 locked_spaces=None):
+                 locked_spaces=None, use_item_cap: bool = False):
         self.model = model
         self.path = pathlib.Path(path)
         self.use_slots = use_slots
         self.locked_spaces = resolve_locked_spaces(model, locked_spaces)
+        # Whether the cap code is generated. Model.export and export_model
+        # do not have the parameter yet: the cap is not complete.
+        self.use_item_cap = bool(use_item_cap)
+        if self.use_item_cap:
+            check_item_cap_spaces(model, self.locked_spaces)
 
     def gen_parents(self):
         """Generator yielding model and spaces in breadth-first order"""
@@ -220,7 +290,8 @@ class Exporter:
                 # Write space modules
                 write_str_utf8(
                     SpaceTranslator(parent, io_manager, self.use_slots,
-                                    self.locked_spaces).code,
+                                    self.locked_spaces,
+                                    self.use_item_cap).code,
                     cur_dir / (SPACE_MODULE + '.py'))
 
         # Write IO metadata
@@ -557,7 +628,7 @@ class SpaceTranslator(ParentTranslator):
     {getitem}
 
     {delitem}
-    """)
+    {handle_class}""")
 
     # Attributes that ``class_template`` assigns in ``__init__`` on its own,
     # in the order they appear there. Everything else is contributed by one of
@@ -690,6 +761,127 @@ class SpaceTranslator(ParentTranslator):
 
     """)
 
+    # The cap code. Without a cap, the ItemSpaces are in the dictionary of
+    # the Space as above, with a single lookup as in the locked template.
+    # With a cap they belong to the thread that asks for them: a thread
+    # holds no more than the cap, and reuses the object of the oldest one it
+    # created for a key that it does not hold. The dict of the thread has
+    # its keys in the order they were put in, so the first is the oldest.
+    # A reused object is cleared and gets the new arguments. It keeps its
+    # References, and the ItemSpaces made from the object itself are
+    # dropped.
+    #
+    # With a cap the request returns a handle, not the object, which the
+    # next key may be given. The dict of the thread holds the handle of
+    # each ItemSpace, and a new one is made each time an object is created
+    # or reused. An object that is in use, because one of its Cells is
+    # being calculated for a caller outside it, is not reused: the request
+    # raises ItemInUseError before anything has changed.
+    #
+    # The ordering check comes first for a key that the thread does not
+    # hold. It compares the key with the last one in the dict, that of the
+    # newest ItemSpace, which is always held. The direction is kept last,
+    # once the ItemSpace is held: a request that fails leaves it as it was.
+    # {order_check} and {order_keep} are one of the two pairs below.
+    itemspace_methods_capped = textwrap.dedent("""\
+    def _mx_copy_params({SELF}, other):
+    {param_copies}
+
+    @staticmethod
+    def _mx_assign_params(_mx_space, {args}):
+    {param_assigns}
+
+    def _mx_new_item({SELF}, {args}):
+        _mx_base = {SELF}
+        _mx_root = _mx_base.__class__({SELF})
+        for _mx_s, _mx_b in zip(_mx_root._mx_walk(), _mx_base._mx_walk()):
+            _mx_s._mx_copy_refs(_mx_b, _mx_base)
+            for _mx_r in {SELF}._mx_roots:
+                _mx_r._mx_copy_params(_mx_s)
+
+            {SELF}._mx_assign_params(_mx_s, {args})
+            _mx_s._mx_roots.extend({SELF}._mx_roots)
+            _mx_s._mx_roots.append(_mx_root)
+
+        return _mx_root
+
+    def __call__({SELF}, {params}):
+        _mx_key = {idx_args}
+        _mx_cap = {SELF}._mx_cap
+        if _mx_cap <= 0:
+            # No cap: the ItemSpaces of the Space, shared by the threads
+            _mx_root = {SELF}._mx_itemspaces.get(_mx_key)
+            if _mx_root is None:
+                _mx_root = {SELF}._mx_new_item({args})
+                {SELF}._mx_itemspaces[_mx_key] = _mx_root
+            return _mx_root
+
+        # A cap: the ItemSpaces that the calling thread holds, by their
+        # handles
+        _mx_items = _mx_sys.thread_items({SELF}._mx_tls)
+        _mx_handle = _mx_items.held.get(_mx_key)
+        if _mx_handle is None:
+    {order_check}
+            if len(_mx_items.held) >= _mx_cap:
+                # Reuse the object of the oldest one the thread created,
+                # which is the first in its dict, unless it is in use
+                _mx_old = next(iter(_mx_items.held))
+                _mx_root = _mx_items.held[_mx_old]._mx_root
+                if _mx_root._mx_in_use:
+                    raise _mx_sys.item_in_use(
+                        {SELF}._name, {old_args}, {new_args}, _mx_cap)
+                del _mx_items.held[_mx_old]
+                _mx_root.{CLEAR_METHOD}()
+                _mx_root._mx_itemspaces.clear()
+                {SELF}._mx_assign_params(_mx_root, {args})
+            else:
+                _mx_root = {SELF}._mx_new_item({args})
+            _mx_handle = {HANDLE}(_mx_root, _mx_key)
+            _mx_items.held[_mx_key] = _mx_handle
+    {order_keep}
+        return _mx_handle
+
+    """)
+
+    # The ordering check of a Space with one parameter, written out in its
+    # __call__. The key is the argument itself. It has to lie beyond the
+    # key of the ItemSpace that the thread created last, in the direction
+    # in which the thread runs, which its second key sets. A key that is
+    # neither above nor below that one does not lie beyond it.
+    order_check_one = textwrap.dedent("""\
+    # The ordering check: the key has to lie beyond the last one
+    _mx_way = 0
+    if {SELF}.{ORDER_ATTR} and _mx_items.held:
+        _mx_last = next(reversed(_mx_items.held))
+        try:
+            _mx_way = (1 if _mx_key > _mx_last
+                       else -1 if _mx_key < _mx_last else 0)
+        except TypeError as _mx_error:
+            raise _mx_sys.item_unordered(
+                {SELF}._name, (_mx_key,), (_mx_last,), _mx_error) from None
+        if _mx_way == 0 or _mx_way == -_mx_items.way:
+            raise _mx_sys.item_discarded(
+                {SELF}._name, (_mx_key,), (_mx_last,))""")
+
+    order_keep_one = textwrap.dedent("""\
+    if _mx_way:
+        # The direction of the thread, for the check of its next key
+        _mx_items.way = _mx_way""")
+
+    # The ordering check of a Space with several parameters, which
+    # _mx_sys.py has once for every such Space.
+    order_check_many = textwrap.dedent("""\
+    # The ordering check: the key has to lie beyond the last one
+    _mx_order = {SELF}.{ORDER_ATTR}
+    if _mx_order:
+        _mx_way = _mx_sys.check_item_order(
+            _mx_items, _mx_order, _mx_key, {SELF}._name)""")
+
+    order_keep_many = textwrap.dedent("""\
+    if _mx_order:
+        # The directions of the thread, for the check of its next key
+        _mx_items.way = _mx_way""")
+
     lock_assign = textwrap.dedent("""\
     # Lock shared by the locked Spaces
     {SELF}.{LOCK_ATTR} = {SELF}._model.{LOCK_ATTR}""").format(SELF=SELF_NAME, LOCK_ATTR=LOCK_ATTR)
@@ -717,11 +909,173 @@ class SpaceTranslator(ParentTranslator):
         del {SELF}._mx_itemspaces[item]
     """).format(SELF=SELF_NAME)
 
+    # With the cap code. Under a cap del does nothing, for any key and
+    # without an error. The cap bounds the memory, so del has no use of its
+    # own there, and a script that deletes each ItemSpace after use runs
+    # unchanged. The ItemSpace stays with its thread until the cap discards
+    # it in its turn, or _mx_clear_items() does.
+    delitem_capped = textwrap.dedent("""\
+    def __delitem__({SELF}, item):
+        # Under a cap this does nothing, whatever the key. The ItemSpaces
+        # of a thread go when the cap or _mx_clear_items() discards them
+        if {SELF}._mx_cap <= 0:
+            del {SELF}._mx_itemspaces[item]
+    """).format(SELF=SELF_NAME)
+
+    # Generated with the cap code, for the class of a parameterized Space.
+    # It makes the Cells of one object calculate again: the caches are
+    # emptied by the statements that __init__ assigns them with, so that
+    # the two cannot drift apart. The arguments and the References of the
+    # object stay.
+    clear_method = textwrap.dedent("""\
+    def {CLEAR_METHOD}({SELF}):
+        {SELF}.{GEN_ATTR} += 1
+    {cache_assigns}
+    """)
+
+    # Generated with the cap code after the clearing method. They take the
+    # place of the members of _mx_sys.BaseSpace, which answer for a Space
+    # without a cap to set. The per-thread store is made here, the first
+    # time a cap is set, so that it exists before any thread uses the Space.
+    #
+    # _mx_clear_items() discards what the calling thread holds, and without
+    # a cap it empties the dictionary of the Space as the one of BaseSpace
+    # does. The objects of the thread are dropped, not kept for reuse, and
+    # their generation is raised, so that their handles raise from then
+    # on. Each refers to itself, so its memory is released when the garbage
+    # collector finds it, not by this call. The ordering check starts
+    # afresh. If one of the objects is in use, the call raises
+    # ItemInUseError and discards nothing.
+    #
+    # _mx_set_item_order() checks the value and stores it, as
+    # _mx_set_item_cap() does. {names} are the parameters of the Space.
+    cap_methods = textwrap.dedent("""\
+    @property
+    def _mx_item_cap({SELF}):
+        return {SELF}._mx_cap if {SELF}._mx_cap > 0 else None
+
+    def _mx_set_item_cap({SELF}, cap):
+        if cap is None:
+            _mx_cap = 0
+        elif isinstance(cap, int) and not isinstance(cap, bool) and cap >= 1:
+            _mx_cap = cap
+        else:
+            raise ValueError(
+                "the cap must be None or a positive integer, not %r" % (cap,))
+        if _mx_cap > 0 and {SELF}._mx_tls is None:
+            {SELF}._mx_tls = _mx_sys.threading.local()
+        {SELF}._mx_cap = _mx_cap
+
+    @property
+    def _mx_item_order({SELF}):
+        return tuple(
+            {names}[_mx_p] for _mx_p in {SELF}.{ORDER_ATTR}) or False
+
+    def _mx_set_item_order({SELF}, order):
+        {SELF}.{ORDER_ATTR} = _mx_sys.item_order({names}, order)
+
+    def _mx_clear_items({SELF}):
+        if {SELF}._mx_tls is not None:
+            # The Space has a cap, or had one: the ItemSpaces that the
+            # calling thread holds
+            _mx_items = _mx_sys.thread_items({SELF}._mx_tls)
+            for _mx_key, _mx_handle in _mx_items.held.items():
+                if _mx_handle._mx_root._mx_in_use:
+                    raise _mx_sys.item_in_use({SELF}._name, {key_args})
+            for _mx_handle in _mx_items.held.values():
+                _mx_handle._mx_root.{GEN_ATTR} += 1
+            _mx_items.held.clear()
+            # The ordering check starts afresh
+            _mx_items.way = 0
+        if {SELF}._mx_cap <= 0:
+            # No cap: the ItemSpaces of the Space, shared by the threads
+            {SELF}._mx_itemspaces.clear()
+    """)
+
+    # Generated with the cap code, after the class of a parameterized
+    # Space: the class of the handles that the Space returns under a cap.
+    # A handle is for one ItemSpace of one thread, as long as the object
+    # has the generation it had when the handle was made. From then on the
+    # object may be that of another key, and the handle raises
+    # ItemDiscardedError whatever it is asked for.
+    #
+    # It has a method for each Cells of the Space, {methods}, which are
+    # made from ``handle_method``. Anything else is read from the object:
+    # a Reference, a parameter, or a member of the Space class. The two
+    # names that would give away the object itself are the handle's own:
+    # ``_space`` is the handle, and ``_cells`` has its methods. A name that
+    # starts with two underscores is one of Python's own and is not read
+    # from the object. So a handle cannot be asked for an ItemSpace, and
+    # ``copy`` makes a second handle from the fields of the first.
+    #
+    # The slots are declared whatever ``use_slots`` is. A handle then
+    # refuses an assignment, which would otherwise stay on the handle and
+    # hide the attribute of the object.
+    handle_class = textwrap.dedent("""\
+
+
+    # What {name}[...] returns under a cap. It stands for the ItemSpace of
+    # its arguments, and raises ItemDiscardedError once that is discarded.
+    class {HANDLE}:
+
+        __slots__ = ('_mx_root', '{GEN_ATTR}', '_mx_key')
+
+        def __init__({SELF}, root, key):
+            {SELF}._mx_root = root
+            {SELF}.{GEN_ATTR} = root.{GEN_ATTR}
+            {SELF}._mx_key = key
+
+        def _mx_stale({SELF}):
+            return _mx_sys.item_stale("{name}", {key_args})
+
+        def __getattr__({SELF}, name):
+            if name.startswith('__'):
+                raise AttributeError(name)      # one of Python's own names
+            _mx_root = {SELF}._mx_root
+            if _mx_root.{GEN_ATTR} != {SELF}.{GEN_ATTR}:
+                raise {SELF}._mx_stale()
+            return getattr(_mx_root, name)
+
+        @property
+        def _space({SELF}):
+            if {SELF}._mx_root.{GEN_ATTR} != {SELF}.{GEN_ATTR}:
+                raise {SELF}._mx_stale()
+            return {SELF}
+
+        @property
+        def _cells({SELF}):
+            if {SELF}._mx_root.{GEN_ATTR} != {SELF}.{GEN_ATTR}:
+                raise {SELF}._mx_stale()
+            return {{_mx_name: getattr({SELF}, _mx_name)
+                    for _mx_name in _v_cells_names_{name}}}
+    {methods}""")
+
+    # The method of a handle for one Cells. A call from outside the
+    # ItemSpace comes through it, and marks the object as in use until it
+    # returns. The Cells of the object call each other on the object
+    # itself, as without a cap. A call that comes through the handle while
+    # the object is in use leaves the mark as it found it.
+    handle_method = textwrap.dedent("""\
+
+    def {name}({params}):
+        _mx_root = {SELF}._mx_root
+        if _mx_root.{GEN_ATTR} != {SELF}.{GEN_ATTR}:
+            raise {SELF}._mx_stale()
+        _mx_in_use = _mx_root._mx_in_use
+        _mx_root._mx_in_use = True
+        try:
+            return _mx_root.{name}({args})
+        finally:
+            _mx_root._mx_in_use = _mx_in_use
+    """)
+
     def __init__(self, parent: BaseParent, io_manager: DataManager,
-                 use_slots: bool = True, locked_spaces=frozenset()):
+                 use_slots: bool = True, locked_spaces=frozenset(),
+                 use_item_cap: bool = False):
         super().__init__(parent, io_manager)
         self.use_slots = use_slots
         self.locked_spaces = locked_spaces
+        self.use_item_cap = use_item_cap
 
     @cached_property
     def class_defs(self):
@@ -813,6 +1167,7 @@ class SpaceTranslator(ParentTranslator):
                     self.cache_method_noparam_locked if locked
                     else self.cache_method_noparam).format(
                     SELF=SELF_NAME, name=func.name))
+        cache_assigns = list(cache_vars)    # the statements alone
         if cache_vars:
             cache_vars.insert(0, "# Cache variables")
         if locked:
@@ -823,6 +1178,7 @@ class SpaceTranslator(ParentTranslator):
 
         slot_names.extend(self.ref_names(space))    # ref_assigns / ref_copies
 
+        handle_class = ''
         # ItemSpace
         if space.formula:
             itemspace_dict = SELF_NAME + "._mx_itemspaces = {}"
@@ -841,10 +1197,34 @@ class SpaceTranslator(ParentTranslator):
             else:
                 getitem = self.getitem_select
 
+            # The cap code. A locked Space has none.
+            capped = self.use_item_cap and not locked
+
+            # The class of the handles, and the arguments of a key for the
+            # message of an error. The key of a Space with one parameter is
+            # the argument itself.
+            handle = HANDLE_CLS_PREFIX + space.name
+            key_args = '(%s,)' if len(attrs.params) == 1 else '%s'
+
+            # The ordering check is written out for one parameter
+            order = ('one' if len(attrs.params) == 1 else 'many')
+            order_check, order_keep = (
+                textwrap.indent(
+                    getattr(self, part + order).format(
+                        SELF=SELF_NAME, ORDER_ATTR=ORDER_ATTR), ' ' * 8)
+                for part in ('order_check_', 'order_keep_'))
+
             itemspace_methods = (
                 self.itemspace_methods_locked if locked
+                else self.itemspace_methods_capped if capped
                 else self.itemspace_methods).format(
                 SELF=SELF_NAME,
+                CLEAR_METHOD=CLEAR_METHOD,
+                HANDLE=handle,
+                old_args=key_args % '_mx_old',
+                new_args=key_args % '_mx_key',
+                order_check=order_check,
+                order_keep=order_keep,
                 args=attrs.arg_str,
                 params=attrs.param_str,
                 idx_args=attrs.key_str,
@@ -853,7 +1233,46 @@ class SpaceTranslator(ParentTranslator):
                 param_assigns=textwrap.indent(
                     self.param_assigns(attrs.params), ' ' * 4)
             )
-            delitem = self.delitem_asis
+            delitem = self.delitem_capped if capped else self.delitem_asis
+
+            if capped:
+                # every parameter is ordered when the object is made
+                every = repr(tuple(range(len(attrs.params))))
+                for name, value in CAP_ATTRS + ((ORDER_ATTR, every),):
+                    itemspace_dict += (
+                        "\n" + SELF_NAME + "." + name + " = " + value)
+                    slot_names.append(name)
+                class_names.update([
+                    '_mx_new_item', CLEAR_METHOD,
+                    '_mx_item_cap', '_mx_set_item_cap', '_mx_clear_items',
+                    '_mx_item_order', '_mx_set_item_order'])
+                delitem += "\n" + self.clear_method.format(
+                    SELF=SELF_NAME, GEN_ATTR=GEN_ATTR,
+                    CLEAR_METHOD=CLEAR_METHOD,
+                    cache_assigns=textwrap.indent(
+                        "\n".join(cache_assigns), ' ' * 4)
+                ).rstrip() + "\n"
+                delitem += "\n" + self.cap_methods.format(
+                    SELF=SELF_NAME, GEN_ATTR=GEN_ATTR,
+                    ORDER_ATTR=ORDER_ATTR,
+                    key_args=key_args % '_mx_key',
+                    names=repr(tuple(attrs.params)))
+
+                # A method of the handle for each Cells, cached or not
+                handle_methods = [
+                    self.handle_method.format(
+                        SELF=SELF_NAME, GEN_ATTR=GEN_ATTR,
+                        name=func.name,
+                        params=', '.join(
+                            filter(None, [SELF_NAME, func.param_str])),
+                        args=func.arg_str)
+                    for func in trans.func_attrs.values()]
+                handle_class = self.handle_class.format(
+                    SELF=SELF_NAME, GEN_ATTR=GEN_ATTR,
+                    HANDLE=handle,
+                    name=space.name,
+                    key_args=key_args % (SELF_NAME + '._mx_key'),
+                    methods=textwrap.indent(''.join(handle_methods), ' ' * 4))
         else:
             itemspace_dict = ''
             itemspace_methods = ''
@@ -881,7 +1300,8 @@ class SpaceTranslator(ParentTranslator):
             cache_methods=textwrap.indent(''.join(cache_methods), ' ' * 4),
             itemspace_methods=textwrap.indent(itemspace_methods, ' ' * 4),
             getitem=textwrap.indent(getitem, ' ' * 4),
-            delitem=textwrap.indent(delitem, ' ' * 4)
+            delitem=textwrap.indent(delitem, ' ' * 4),
+            handle_class=handle_class
         )
 
     def space_assigns(self, parent):

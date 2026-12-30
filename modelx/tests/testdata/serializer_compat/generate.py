@@ -3,7 +3,7 @@
 The ``model_v<N>`` directories next to this module hold the fixture
 model of ``fixturemodel.py`` saved with serializer versions 4-7.  They
 are load-compatibility gates for the core refactoring (Phase 0 of
-devnotes/CoreRefactorDesign.md): later modelx versions must keep
+devnotes/001-CoreRefactorDesign.md): later modelx versions must keep
 loading these exact files, so they are normally never regenerated.
 
 Serializers 2-3 are deprecated for loading and 2-5 for writing (design

@@ -1,6 +1,6 @@
 """Characterization tests for IOSpec lifecycle tied to ref counting.
 
-Phase 0 of the core refactoring (devnotes/CoreRefactorDesign.md):
+Phase 0 of the core refactoring (devnotes/001-CoreRefactorDesign.md):
 ReferenceManager keeps ``_valid_to_refs`` (id(value) -> [refs]) and
 deletes the associated IOSpec exactly when the last ref to a value
 disappears.  ValueRegistry (Phase 3) must reproduce this ordering.
