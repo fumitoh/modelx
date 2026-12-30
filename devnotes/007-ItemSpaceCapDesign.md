@@ -3,11 +3,14 @@
 Design record of a session with the maintainer, 2026-11-29 to 2026-12-30. Self-contained.
 
 **Status:** the design is decided, and it is being implemented by the plan of section 12,
-which says which PRs are done. The cap itself, phases D to H of that plan, is not
-implemented in modelx or in modelx-cython yet. Every figure was measured in the session,
-most of them on prototypes made by patching exported and mx2cy-generated code. The
-prototype scripts lived in the session's scratchpad and are not in the repository, so
-section 6 reproduces the code that matters.
+which says which PRs are done. Phase D of that plan is implemented on the branch
+`feature/item-cap-d`: the cap in the exported model, for a parameterized Space that has no
+Space below it, behind a switch of the `Exporter` that is not public yet. Phases E to H,
+which are the compiled model, the public option and the trees, are not implemented. Every
+figure was measured in the session. Those of sections 1 to 11 are mostly from prototypes
+made by patching exported and mx2cy-generated code, and those in the records of section 12
+are from the code of each PR. The prototype scripts lived in the session's scratchpad and
+are not in the repository, so section 6 reproduces the code that matters.
 
 **Scope:** the model exported by `Model.export` and its version compiled by modelx-cython.
 Live modelx models are not supported.
@@ -374,6 +377,18 @@ So `Space[args]` returns a handle that remembers which arguments it was issued f
   µs per call from outside; the generated one costs 0.02 µs (section 10.3).
 - **What it changes for users.** `Projection[i]` is a handle, not the Space object, so
   `type()` and `isinstance` checks on it give a different answer.
+- **What a handle gives** (settled in D6). It has a method for each Cells. Anything else
+  is read from the ItemSpace: a parameter, a Reference, and `_parent`, `_model` and
+  `_name`. `_space` is the handle itself, and `_cells` has the handle's methods: read
+  from the ItemSpace, the two would give the object away.
+- **What a handle does not take** (settled in D6):
+  - It cannot be asked for an ItemSpace. `Projection[1][5]` raises `TypeError` under a
+    cap, where without one it gives an ItemSpace with the values of `Projection[5]`.
+  - It takes no assignment. `Projection[1].x = value` raises `AttributeError`, where on
+    the object the value would stay when the object is given to the next key.
+  - It reads none of Python's own double-underscore names from the ItemSpace.
+- **Not covered.** A formula that returns its own Space, `_space`, gives its caller the
+  object itself. Nothing checks what a Cells returns.
 - **No switch** (decision 29). A Space with a cap always returns the handle. The prototype
   had a setting that turned it off, `_mx_checked`, for the measurements of section 10.3 and
   to reach the object in tests. Turning it off saves 24 to 27 ns per Cells call from
@@ -978,6 +993,13 @@ Local variables and the fields of the handle are written short here (`w`, `K`,
 prefix (section 7, Names). The sketches also write the instance as `self`, as today's export
 does; by decision 16 generated code names it `_self`. The pure-Python export would carry the
 same logic with attribute assignments in place of `memset`.
+
+The pure-Python export is built since, in D2 to D6. Its code differs from the listing in
+its names and in two things about the handle. The dict of the thread holds the handles,
+each of which has its object, where the listing has the dict hold the objects and each
+object keep its handle in `_mx_handle`. And the method of a handle reads the mark and puts
+it back, with one call of the Cells, where the listing has two branches. The records of D2
+to D6 in section 12.6 say what each fixed. Follow the code where the two differ.
 
 Per-thread record and the errors, in `_mx_sys`. The generated code reaches the errors as
 `_mx_sys.ItemDiscardedError` and `_mx_sys.ItemInUseError`, the way it reaches
@@ -3210,10 +3232,13 @@ Not tested:
 - The compiled form of the reuse of a tree; the handle for child Spaces and nested ItemSpaces;
   marking enclosing ItemSpaces as in use; more than two levels of nesting.
 - The capped `__call__` and the handle in the pure-Python export (only the compiled form was
-  built for a single Space, and only the logic for trees).
+  built for a single Space, and only the logic for trees). Built and tested since for a
+  single Space, in D3 to D6.
 - A formula that raises in the middle of a point. The ItemSpace is left partly filled and the
-  next rebind clears it, by reasoning only.
-- More than 4 threads; nested Spaces under threads.
+  next rebind clears it, by reasoning only. Tested since: in D3, and in D6 for the mark of
+  an ItemSpace in use.
+- More than 4 threads, but for the tests of D3 to D6, which run 8 on the exported model;
+  nested Spaces under threads.
 - The ordering check with several parameters in compiled form (only the logic was run, in pure
   Python).
 - Breaking the self-references in `del` for a Space with child Spaces.
@@ -3260,7 +3285,8 @@ reaches `main` as one PR (decision 44, section 12.1).
 - **Names.** The decided names are in decisions 13, 24, 25, 30 and 37. The names of
   internal fields, of the per-thread record and of the handle class are placeholders in
   section 6. Each is fixed in the PR that adds it, under the convention in force then
-  (fumitoh/modelx#308).
+  (fumitoh/modelx#308). Those of the exported model are fixed by D2 to D6, whose records
+  list them.
 - **Tests come from the session.** The prototypes and their test scripts are not in the
   repository. Each PR writes its tests anew, after the tables of section 10 that it names.
 - **Intermediate branches** (decision 44). The PRs of a phase can go into a branch named
@@ -3323,8 +3349,9 @@ Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
 Phases B and C are complete. A3 and the cap itself, phases D to H, remain.
 
 On `feature/item-cap-d` and not on `main` yet: D1 (fumitoh/modelx#318), D2
-(fumitoh/modelx#320), D3 (fumitoh/modelx#322), D4 (fumitoh/modelx#326) and D5
-(fumitoh/modelx#327).
+(fumitoh/modelx#320), D3 (fumitoh/modelx#322), D4 (fumitoh/modelx#326), D5
+(fumitoh/modelx#327) and D6 (fumitoh/modelx#328). Phase D is complete there, and the
+branch goes into `main` as one pull request (decision 44).
 
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
@@ -3755,25 +3782,115 @@ Done: fumitoh/modelx#327, into `feature/item-cap-d`, as one commit.
   `functools.cached_property` and `sort_dicts` of `pprint.pformat`, both have a fallback.
   `setup.py` allows 3.7 and CI starts at 3.10. What to do about it is open, and F1 has it.
 
-**D6 (modelx): The handle, and the ItemSpace in use** (decisions 9, 21, 29, 30)
-- Generated for each parameterized Space class: a handle class with one forwarding method
-  per Cells and `__getattr__` for the rest. It raises `ItemDiscardedError` when its
-  ItemSpace was discarded, and marks the ItemSpace as in use during a call from outside.
-- `__call__` and `_mx_clear_items()` raise `ItemInUseError` where an ItemSpace in use
-  would be discarded. `__call__` looks at the oldest ItemSpace before it takes it out of
-  the dict, so that nothing has changed when it raises; D3 takes it out in one step
-  (section 10.22). `__delitem__` discards nothing under a cap and raises nothing (decision
-  46).
-- With a cap `__call__` returns the handle, one per ItemSpace and generation. Without a cap
-  it returns the ItemSpace itself, as today.
-- To settle in the PR: the name of the handle class, which is a new kind of generated name
-  (fumitoh/modelx#308); and what the handle gives for modelx's own names such as `_space`
-  and `_parent`.
-- Tests: the four misuses of section 5.4 raise where they returned wrong values; a formula
-  that asks for more points than the cap holds raises; handles go stale at once after
-  the discard-everything action, and not after `del`; the handle of an ItemSpace that is
-  held keeps working; `hasattr` and `getattr` with a default raise on a stale handle; the
-  type of what `Space[args]` returns with and without a cap.
+**D6 (modelx): The handle, and the ItemSpace in use** (decisions 9, 21, 29, 30). Done:
+fumitoh/modelx#328, into `feature/item-cap-d`, as one commit. It completes phase D.
+- Generated for each parameterized Space class that is not locked, 144 lines added to
+  `exporter.py` and 14 changed:
+  - a second class beside the class of the Space, `_h_<Space>`, for its handles. A handle
+    has the object, the generation that the object had when the handle was made, and the
+    key. It has a method for each Cells of the Space, cached or not, with the parameters
+    of the Cells, and `__getattr__` for the rest. Each raises `ItemDiscardedError` once
+    the generation of the object is no longer that of the handle;
+  - the mark of an ItemSpace in use, the field `_mx_in_use` of the object. The method of
+    a handle for a Cells sets it, calls the Cells of the object, and puts it back as it
+    was;
+  - in `__call__`: under a cap it returns the handle, and the dict of the thread holds the
+    handle of each ItemSpace. Before it reuses the object of the oldest one, it looks
+    whether that object is in use, and raises `ItemInUseError` with the dict as it was.
+    Without a cap it returns the ItemSpace itself, as today;
+  - in `_mx_clear_items()`: it raises `ItemInUseError` if an ItemSpace of the thread is
+    in use, whichever one, and has then discarded nothing.
+- In `_mx_sys.py`, 44 lines added and 6 changed: `item_stale()` and `item_in_use()`,
+  which make the two errors, and the docstring of `ThreadItems`.
+- Settled here, the two points that the plan left:
+  - The handle class is named `_h_<Space>`, from the constant `HANDLE_CLS_PREFIX`. It is
+    a prefix of its own, which fumitoh/modelx#308 asks of every kind of generated name,
+    and the list of that issue gains it.
+  - `_space` of a handle is the handle, and `_cells` has the handle's methods. Read from
+    the object they would give the object away. `_parent`, `_model` and `_name` are read
+    from the ItemSpace.
+- Settled here as well, where the code differs from section 6 or changes what a script
+  sees. Section 5.4 has what a script sees:
+  - The dict of the thread holds the handles, and a handle has the object. Section 6 has
+    the dict hold the objects, and each object keep its handle in a field, `_mx_handle`.
+    The code needs no such field and no line that resets it, and a request for an
+    ItemSpace that is held is one lookup, as before D6.
+  - The mark is on the object, not on the handle, so that a copy of a handle shares it.
+    Its name is `_mx_in_use`, for the placeholder `_mx_busy`.
+  - The method of a handle reads the mark and puts it back, with one call of the Cells,
+    where section 6 has two branches with the call in each. It is one line less for each
+    Cells.
+  - A handle cannot be asked for an ItemSpace: `P[1][5]` raises `TypeError` under a cap.
+  - A handle takes no assignment. It has its slots whatever `use_slots` is.
+  - A handle reads none of Python's own double-underscore names from the object.
+    Otherwise `handle.__getitem__(5)` would work where `handle[5]` does not, and
+    `copy.copy` of a handle would fail. A copy is a second handle of the same ItemSpace.
+  - The messages are longer than those of section 6:
+    - `P[1] is discarded: it was obtained before the cap or _mx_clear_items() discarded
+      it, and can no longer be used`;
+    - `P[10] would be discarded to make room for P[11] while it is being calculated: the
+      cap is 1`;
+    - `P[1] would be discarded by _mx_clear_items() while it is being calculated`.
+  - Names fixed here: `_h_<Space>` and `HANDLE_CLS_PREFIX`; `_mx_in_use`; the fields
+    `_mx_root`, `_mx_gen` and `_mx_key` and the method `_mx_stale` of a handle;
+    `item_stale` and `item_in_use`; and the local variables `_mx_handle`, `_mx_old` and
+    `_mx_in_use` of the generated methods.
+- Not covered: a formula that returns its own Space, `_space`, gives its caller the object
+  itself. Nothing checks what a Cells returns.
+- Tests, 57 in `test_item_cap.py` and more steps in the two lifelib tests:
+  - the four misuses of section 5.4 raise where they returned wrong values. Run on the
+    code before D6, on a Space whose `val()` gives `10 * i` under a cap of 1, they
+    returned 20 for 10, 350 for 250, 90 for 80, and 210 for 230;
+  - a formula that asks for more keys than the cap holds raises, under caps of 1, 2, 3
+    and 7, and nothing has changed after the error; 30 points that each ask for 9 others
+    all raise under a cap of 7 and are all right under a cap of 10;
+  - handles raise at once after the discard-everything action, and work after `del`; the
+    handle of an ItemSpace that is held keeps working, for the last 1, 3 and 8 of 20 keys
+    under those caps;
+  - a handle whose ItemSpace was discarded raises for every Cells, a parameter, a
+    Reference, `_space` and `_cells`, with `hasattr` and with a default. A Cells is a
+    method of the handle, so for a Cells the error comes when it is called;
+  - the type of what `Space[args]` returns with and without a cap, and which classes get
+    a handle class;
+  - the mark: set while a Cells is called through the handle and only then, left as it is
+    by a call that comes through the handle meanwhile, and taken off after an error;
+  - an ItemSpace in use is not discarded, by the cap or by the action, whichever of the
+    held ones is in use, and one that is not the oldest does not stop the cap;
+  - 3,000 random steps with every handle kept, for caps of 1 to 8: a handle answers for
+    its own key or raises;
+  - threads: what one thread discards leaves the handles of another, and a pool of 1, 4
+    and 8 threads that keep the handles of each chunk gives the same total;
+  - the earlier tests compare the objects behind the handles where they compared what the
+    Space returned. 88 of them failed with the handle.
+- What it costs, in the exported `BasicTerm_SC`, Python 3.13. Nothing is calculated but in
+  the last row:
+
+  | | Before | With the handle |
+  | --- | ---: | ---: |
+  | A new key at a cap of 1 | 1.00 µs | 1.15 µs |
+  | A new key at a cap of 1,000 | 1.34 µs | 1.52 µs |
+  | A request for an ItemSpace that is held | 0.14 µs | 0.14 µs |
+  | `pv_net_cf()` called from outside | 0.04 µs | 0.08 µs |
+  | `net_cf(3)` called from outside | 0.06 µs | 0.09 µs |
+  | A parameter read from outside | 0.02 µs | 0.09 µs |
+  | One model point under a cap of 1 | 617 µs | 621 µs |
+
+  Without a cap nothing is added: the Space returns the object.
+- Checked on the code that was merged:
+  - the whole suite, and all 16 checks of the CI;
+  - the export tests on free-threaded Python 3.14 without the GIL, and the 48 tests that
+    use threads 12 more times there and 6 times with the GIL;
+  - the suite of modelx-cython, which needed no change;
+  - a small model exported with the switch, on Python 3.8.20, a copy of a handle
+    included;
+  - broken in 45 ways in a copy, the code fails the tests each time.
+- The exported source, over the 25 sample models. With the switch off `_mx_sys.py` has 38
+  lines more and nothing else changes. With it on, the generated module of `BasicTerm_SC`
+  has 1,891 lines: 477 more than after D5, and 623 more than with the switch off. The
+  handle class of `Projection` is 465 of them, 11 for each of its 39 Cells and 36 that
+  every handle class has.
+- For phase E: an export made with the switch now has a second kind of class in
+  `_mx_classes.py`, the field `_mx_in_use`, and handles in the dict of the thread.
 
 ### 12.7 Phase E: the cap for a single Space, in the compiled model
 
@@ -3807,9 +3924,10 @@ where modelx does not have it.
   read by `next(iter(...))` and by a loop that stops at once (section 10.22).
 
 **E3 (modelx-cython): Typed handle**
-- The handle as an extension class, with its methods typed so that they call the compiled
-  Cells directly: 0.02 µs per call from outside in the session, against 0.38 µs for a
-  handle that looks the Cells up by name (section 10.3).
+- The handle, which D6 generates as the class `_h_<Space>`, as an extension class, with
+  its methods typed so that they call the compiled Cells directly: 0.02 µs per call from
+  outside in the session, against 0.38 µs for a handle that looks the Cells up by name
+  (section 10.3).
 
 **E4 (modelx-cython): A CI job on free-threaded Python**
 - The CI has none today. A job on Python 3.14t that builds and runs the capped and the
