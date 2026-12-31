@@ -5,15 +5,15 @@ Design record of a session with the maintainer, 2026-11-29 to 2026-12-31. Self-c
 **Status:** the design is decided, and it is being implemented by the plan of section 12,
 which says which PRs are done. Phase D of that plan is implemented and on `main`: the cap
 in the exported model, for a parameterized Space that has no Space below it, behind a
-switch of the `Exporter` that is not public yet. Phase E, the compiled model, has two of
-its PRs: mx2cy compiles such an export, the compiled model gives the right values under a
-cap, and the path of a request for an ItemSpace has C types. They are in a branch of
-modelx-cython that is not on its `main` yet. The typed handle, which is the rest of phase
-E, and phases F to H, the public option and the trees, are not implemented. Every
-figure was measured in the session. Those of sections 1 to 11 are mostly from prototypes
-made by patching exported and mx2cy-generated code, and those in the records of section 12
-are from the code of each PR. The prototype scripts lived in the session's scratchpad and
-are not in the repository, so section 6 reproduces the code that matters.
+switch of the `Exporter` that is not public yet. Phase E, the compiled model, has its
+three PRs: mx2cy compiles such an export, the compiled model gives the right values under
+a cap, and the path of a request for an ItemSpace and the handle have C types. They are in
+a branch of modelx-cython that is not on its `main` yet. Phases F to H, the public option
+and the trees, are not implemented. Every figure was measured in the session. Those of
+sections 1 to 11 are mostly from prototypes made by patching exported and mx2cy-generated
+code, and those in the records of section 12 are from the code of each PR. The prototype
+scripts lived in the session's scratchpad and are not in the repository, so section 6
+reproduces the code that matters.
 
 **Scope:** the model exported by `Model.export` and its version compiled by modelx-cython.
 Live modelx models are not supported.
@@ -1388,8 +1388,7 @@ modelx-cython:
 | `transformer.py` | Regenerate `_mx_clear` from the compiled cache layout (`memset` for flag arrays, nothing for uncached Cells); type the handle methods so that they call the compiled Cells directly; keep the capped `__call__`. |
 | `cli.py` | No new option. mx2cy compiles the cap code when the exported package has it, and the compiled model then takes the cap at run time. |
 
-E1 and E2 built the first parts of this (section 12.7). Where their code differs from the
-table:
+E1 to E3 built this (section 12.7). Where their code differs from the table:
 
 - The five fields of the cap are declared with each generated class, not in `_mx_sys.pxd`.
   That file got a helper for `_mx_clear` in E1. In E2 it got the record class and the
@@ -1398,7 +1397,10 @@ table:
 - A class is taken for capped when its `__init__` assigns the cap.
 - `tracer.py` changed as well.
 - `__call__` is kept as exported, under declarations for its local variables.
-- The typed methods of the handle wait for E3.
+- The methods of the handle are kept as exported too, with no declaration. The handle class
+  is an extension class whose field for the object is typed, and Cython takes the type of
+  the object in each method from that field. The class also gets properties that the
+  exported one has not (E3).
 
 **Names.** Decision 15: no parameter of a Space or of a Cells may start with an underscore.
 modelx itself refuses such a parameter where a formula is set. The exporter does not check
@@ -3371,10 +3373,10 @@ B1 keeps its id although it now merges after B2 (decision 42).
 Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
 (fumitoh/modelx#311), B2 (fumitoh/modelx#313), B1 (fumitoh/modelx-cython#72), B3
 (fumitoh/modelx#314), B4 (fumitoh/modelx-cython#74), C1 (fumitoh/modelx-cython#75) and
-phase D (fumitoh/modelx#330). Phases B, C and D are complete. Of phase E, E1
-(fumitoh/modelx-cython#77) and E2 (fumitoh/modelx-cython#79) are merged into its
-intermediate branch, and E4 turned out to be covered already. A3, E3 and phases F to H
-remain.
+phase D (fumitoh/modelx#330). Phases B, C and D are complete. Phase E is complete on its
+intermediate branch: E1 (fumitoh/modelx-cython#77), E2 (fumitoh/modelx-cython#79) and E3
+(fumitoh/modelx-cython#80) are merged into it, and E4 turned out to be covered already.
+The branch is not on `main` of modelx-cython yet. A3 and phases F to H remain.
 
 Phase D went into `main` as one pull request, from the branch `feature/item-cap-d`
 (decision 44). Its tasks had been merged into the branch one by one: D1
@@ -3383,9 +3385,10 @@ Phase D went into `main` as one pull request, from the branch `feature/item-cap-
 fumitoh/modelx#324, which numbered the notes of `devnotes/`, had been merged into the
 branch as well, and came with it.
 
-Phase E goes the same way in modelx-cython, through the branch `feature/item-cap-e`, which
-is not on `main` yet. Merged into it so far: the CI trigger (fumitoh/modelx-cython#76),
-E1 (fumitoh/modelx-cython#77) and E2 (fumitoh/modelx-cython#79).
+Phase E goes the same way in modelx-cython, through the branch `feature/item-cap-e`.
+Merged into it: the CI trigger (fumitoh/modelx-cython#76), E1 (fumitoh/modelx-cython#77),
+E2 (fumitoh/modelx-cython#79) and E3 (fumitoh/modelx-cython#80). The pull request that
+takes the branch into `main` is what is left of the phase.
 
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
@@ -4168,16 +4171,129 @@ nothing of the exported body.
 - Found on the way: a parameterized Space that the sample never asks for cannot be asked
   in the compiled model, with or without the cap code. It is fumitoh/modelx-cython#78.
 
-**E3 (modelx-cython): Typed handle**
-- The handle, which D6 generates as the class `_h_<Space>`, as an extension class, with
-  its methods typed so that they call the compiled Cells directly: 0.02 µs per call from
-  outside in the session, against 0.38 µs for a handle that looks the Cells up by name
-  (section 10.3).
-- From E1: `_mx_gen` and `_mx_in_use` are `public` for the handle of plain Python. E3
-  looks at whether they still have to be.
-- From E2: a new key at a cap of 1 takes 795 ns in the compiled `BasicTerm_SC`, and still
-  makes a handle of plain Python each time. `_mx_handle`, the variable of `__call__` for
-  it, has no type yet.
+**E3 (modelx-cython): Typed handle** (decision 9). Done: fumitoh/modelx-cython#80, into
+`feature/item-cap-e`, with a merge commit. Under a cap `Space[args]` returns a handle, an
+object of the class `_h_<Space>` that D6 generates. E1 and E2 compiled that class as the
+plain Python class that modelx exports, so each of its methods reached the object of the
+ItemSpace through Python attributes, and called the Cells through a Python call. E3 makes
+it an extension class whose field for the object has the Space class for its type.
+- 263 lines added and 19 changed, in five files of `modelx_cython`:
+  - `parser.py` and `builder.py`: a handle class is a top-level class named `_h_...`.
+    `ModuleVisitor.handle_classes` has them, `ClassInfo.handle_name` gives the one of a
+    capped class, and `ClassInfo.forwarded_names` the names that get a property.
+  - `typedefs.py`: the three attributes of a handle, in the tuple `HANDLE_FIELDS`, and two
+    fields of `CAP_FIELDS` declared anew.
+
+    | Attribute | Declared as | Why so |
+    | --- | --- | --- |
+    | `_mx_root` of a handle | `readonly`, the Space class | With the type, the methods of the handle reach the object in C. `__call__` reads it from a handle that it takes out of the dict, without a type. |
+    | `_mx_gen` of a handle | `long long` | |
+    | `_mx_key` of a handle | `object` | A key is any Python object. |
+    | `_mx_gen` of a Space class | `long long`, `public` in E1 | Only compiled code reads it now. |
+    | `_mx_in_use` of a Space class | `readonly bint`, `public` in E1 | Only compiled code sets it. A formula of the sample reads it, through `_space`. |
+
+  - `transformer.py`, for the handle class: `@_mx_cy.cclass`; the three attributes
+    declared in the class, in place of `__slots__`, and in a `cdef class` block of the
+    `.pxd` file, after that of the Space class; the Space class as the type of the
+    parameter of `__init__` for the object; and a read-only property for each of
+    `forwarded_names`.
+  - `transformer.py`, for a capped Space class: `_mx_handle` declared with the handle
+    class in `__call__`, and `_mx_items` and `_mx_handle` declared in `_mx_clear_items`.
+  - `consts.py`: the names.
+- The rest of the handle class is compiled as modelx exported it: the method for each
+  Cells, `__getattr__`, `_mx_stale()`, and the properties `_space` and `_cells`.
+- What each part gives, as seen in the generated C:
+  - Each method of the handle reads the object into a local variable. Cython infers the
+    Space class for that variable from the typed field, so no method needs a declaration.
+    The generation and the mark are then read as C fields, and the Cells is called through
+    the C method table: its argument is converted to C, and its result back.
+  - In `_mx_clear_items` the mark and the generation of each object are read and written
+    as C fields, through the typed `_mx_handle`. That is what lets `_mx_gen` be private.
+  - A property is found at once. `__getattr__` of an extension class is reached only after
+    the ordinary lookup has made an `AttributeError`.
+- Settled here:
+  - **The compiled handle has properties that the exported one has not**, one for each
+    name that a handle reads from the object and that the translation knows: `_parent`,
+    `_model` and `_name`, and the References and the parameters of the Space. Each does
+    what `__getattr__` does for its name: it raises for a stale handle, and gives the
+    value of the object. With `__getattr__` alone, a parameter read through the handle
+    took 285 ns, against 101 ns for the plain class of E2. With the property it takes
+    16 ns. A property is 6 lines: `Projection` of `BasicTerm_SC` gets 7.
+  - **A name without a property is slower than in E2**, 285 ns against 101 ns. That is a
+    member such as `_mx_item_cap`, or the parameter of a Space that the sample never asks
+    for (fumitoh/modelx-cython#78).
+  - **What a script reaches.** `_mx_gen` of the object, and `_mx_gen` and `_mx_key` of a
+    handle, cannot be read from a script in the compiled model. `_mx_root` of a handle and
+    `_mx_in_use` of the object can be read and not set. In the exported model a script
+    can read and set all five.
+  - **No method of the handle gets a declaration**, where section 6 declares the object in
+    each. The methods are the `def` methods of the export, so a Cells takes keyword
+    arguments through a handle as it does in the exported model.
+  - **A Cells that its Space class keeps as a plain Python method is called through Python
+    by the handle too.** Checked for a Cells that is called with a keyword argument
+    somewhere in the model, which mx2cy leaves as such a method
+    (fumitoh/modelx-cython#81).
+  - **Not taken: the plain class with typed variables.** The class stays a Python class,
+    and each of its methods declares the type of the object. It is the smaller change and
+    needs no property, but it gains less, and `_mx_gen` stays `public`. The forms on
+    hand-edited copies of E2's translation, in nanoseconds:
+
+    | | E2 | Plain class, typed variables | Extension class | Extension class with properties |
+    | --- | ---: | ---: | ---: | ---: |
+    | `pv_net_cf()` through the handle | 111 | 63 | 51 | 49 |
+    | `net_cf(3)` through the handle | 127 | 67 | 65 | 61 |
+    | A parameter read through the handle | 102 | 92 | 285 | 17 |
+    | A new key at a cap of 1 | 824 | 799 | 685 | 683 |
+
+- Measured on the compiled `BasicTerm_SC`, Python 3.13.18. Nanoseconds, the loop of the
+  script taken off, the best of three runs.
+
+  | | E2 | E3 |
+  | --- | ---: | ---: |
+  | `pv_net_cf()` on the object, without a cap | 22 | 21 |
+  | `pv_net_cf()` through the handle | 108 | 51 |
+  | `pols_if(3)` through the handle | 114 | 54 |
+  | `net_cf(3)` through the handle | 122 | 62 |
+  | A parameter read through the handle | 101 | 16 |
+  | A new key at a cap of 1 | 801 | 658 |
+  | A new key at a cap of 1,000 | 1,583 | 1,397 |
+  | An ItemSpace that is held, at a cap of 1 | 86 | 85 |
+
+  - A Cells called from outside costs about 30 ns more through the handle than on the
+    object, where it cost about 90 ns more in E2. The session had 24 ns more on its
+    prototype (section 10.3), on a machine about one and a half times as fast.
+  - A model point takes what it took: 84 µs under a cap of 1, against 85 µs in E2 and
+    91 µs for the default export with each point deleted. The memory held is that of E2:
+    0.47 MB at a cap of 10 and 38.1 MB at 1,000, after 2,000 points.
+  - The build is not larger: 3.48 MB of generated C for 3.53 MB in E2, and a binary of
+    4.06 MB for 4.26 MB.
+  - E2 was measured again for this table, so its figures differ a little from those of
+    its own record.
+- Tests:
+  - `test_item_cap.py`, 10 tests that translate and do not compile, 1 of them new: the
+    handle class with its decorator and its three attributes, in the class and in the
+    `.pxd` file; every method and the two properties of modelx as exported, but for the
+    type in `__init__`; which names each class gets a property for, and their text; no
+    such class for a Space without the cap code; and the declarations of `__call__` and
+    of `_mx_clear_items`.
+  - `test_parser.py`: only a top-level class with the prefix `_h_` is a handle class.
+  - The sample `item_cap`: `assert_cy.py` takes the two models through the same 107
+    steps, which already called Cells through handles with keyword arguments, copied a
+    handle and used discarded ones. One step now also reads three names that have no
+    property. It also checks what a script reaches in the compiled model, as above.
+- Checked on the code that was merged:
+  - the whole suite on Python 3.13.18, against modelx `main` at `e7c46e3`: 273 passed and
+    7 skipped;
+  - all 25 checks of the CI;
+  - the tests that translate and the two samples that run threads, on free-threaded Python
+    3.14.6 without the GIL: 62 passed;
+  - broken in 39 ways in a copy, the code fails the tests that only translate each time.
+    Seven of the ways change what the compiled model does, and the compiled sample fails
+    for each of those as well.
+- The translated source of `BasicTerm_SC`: `_mx_classes.py` has 2,100 lines for 2,049, and
+  `_mx_classes.pxd` 233 for 225. A default export is translated as before.
+- Found on the way: a Cells that is called with a keyword argument somewhere in the model
+  has no C method, whoever calls it. It is fumitoh/modelx-cython#81.
 
 **E4 (modelx-cython): A CI job on free-threaded Python.** Covered since E1, with no PR of
 its own.
@@ -4209,6 +4325,9 @@ its own.
 - What a large cap costs: the time of a new key grows with the cap (decision 45). In the
   compiled `BasicTerm_SC` it is 0.8 µs at a cap of 1, 1.6 µs at 1,000 and 6.7 µs at
   10,000, where a point takes 85 µs (E2).
+- What the handle costs: in the compiled `BasicTerm_SC` a Cells called through it from a
+  script takes about 30 ns more than on the object, and a parameter read through it takes
+  16 ns (E3).
 - `del Space[args]` under a cap (decision 46): it does nothing, so a script that deletes
   each ItemSpace after use runs unchanged and keeps up to the cap of ItemSpaces; and it
   does not make an ItemSpace calculate again, which `_mx_clear_items()` does.
@@ -4227,6 +4346,7 @@ its own.
 - The README; a lower bound on modelx in `pyproject.toml`; the release.
 - From E1: `doc/source/releases.md` and `architecture.md` describe the translation of the
   cap code already.
+- From E3: the two pages describe the handle class as well.
 - From E2: the bound is a modelx that has phase D. `_mx_sys.pxd` declares a class and a
   function that `_mx_sys.py` has only since then.
 
@@ -4264,6 +4384,9 @@ its own.
 - `_mx_clear` for the classes of the child Spaces, the typed tree reuse, and the handles of
   G2 as extension classes. The compiled form of the reuse of a tree was not built in the
   session.
+- From E3: mx2cy makes an extension class of `_h_<Space>` only where `<Space>` is a capped
+  class. A handle class of G2 for a child Space passes through as a plain Python class
+  until G3 takes it in. The handle of the parent has no property for a child Space.
 
 ### 12.10 Phase H: nested ItemSpaces
 
@@ -4320,6 +4443,9 @@ Each is a task of its own.
 - `x in Space` and `list(Space)` that never end: fumitoh/modelx-cython#70.
 - A parameterized Space that the sample script never asks for, which cannot be used in the
   compiled model: fumitoh/modelx-cython#78.
+- A Cells that is called with a keyword argument somewhere in the model, which gets no C
+  method: fumitoh/modelx-cython#81. Every call of it goes through Python, that of a handle
+  included.
 - `del` that frees the ItemSpace at once (section 8.1), taken out by decision 41. It is 20
   lines, but a reference that a script kept to a deleted ItemSpace could no longer
   calculate through `_space` or `_parent` (section 10.20). Without it the garbage collector
