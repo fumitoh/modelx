@@ -5,11 +5,11 @@ Design record of a session with the maintainer, 2026-11-29 to 2026-12-31. Self-c
 **Status:** the design is decided, and it is being implemented by the plan of section 12,
 which says which PRs are done. Phase D of that plan is implemented and on `main`: the cap
 in the exported model, for a parameterized Space that has no Space below it, behind a
-switch of the `Exporter` that is not public yet. Phase E, the compiled model, has its
-first PR: mx2cy compiles such an export, and the compiled model gives the right values
-under a cap. That PR is in a branch of modelx-cython that is not on its `main` yet. The
-rest of phase E, which makes the capped path fast, and phases F to H, the public option
-and the trees, are not implemented. Every
+switch of the `Exporter` that is not public yet. Phase E, the compiled model, has two of
+its PRs: mx2cy compiles such an export, the compiled model gives the right values under a
+cap, and the path of a request for an ItemSpace has C types. They are in a branch of
+modelx-cython that is not on its `main` yet. The typed handle, which is the rest of phase
+E, and phases F to H, the public option and the trees, are not implemented. Every
 figure was measured in the session. Those of sections 1 to 11 are mostly from prototypes
 made by patching exported and mx2cy-generated code, and those in the records of section 12
 are from the code of each PR. The prototype scripts lived in the session's scratchpad and
@@ -1388,13 +1388,17 @@ modelx-cython:
 | `transformer.py` | Regenerate `_mx_clear` from the compiled cache layout (`memset` for flag arrays, nothing for uncached Cells); type the handle methods so that they call the compiled Cells directly; keep the capped `__call__`. |
 | `cli.py` | No new option. mx2cy compiles the cap code when the exported package has it, and the compiled model then takes the cap at run time. |
 
-E1 built the first part of this (section 12.7). Where its code differs from the table:
+E1 and E2 built the first parts of this (section 12.7). Where their code differs from the
+table:
 
 - The five fields of the cap are declared with each generated class, not in `_mx_sys.pxd`.
-  That file got a helper for `_mx_clear`, and `_mx_itemspaces` declared `public`.
+  That file got a helper for `_mx_clear` in E1. In E2 it got the record class and the
+  function that gives a thread its own, which `_mx_sys.py` of a package then has to
+  define.
 - A class is taken for capped when its `__init__` assigns the cap.
 - `tracer.py` changed as well.
-- The record class and the typed methods of the handle wait for E2 and E3.
+- `__call__` is kept as exported, under declarations for its local variables.
+- The typed methods of the handle wait for E3.
 
 **Names.** Decision 15: no parameter of a Space or of a Cells may start with an underscore.
 modelx itself refuses such a parameter where a formula is set. The exporter does not check
@@ -3223,7 +3227,9 @@ stand-in for the typed request path of E2. ns per step, the best pass:
   nested.
 - **E2, how the oldest is read.** In the stand-in, `next(iter(held))` took 406 ns a step
   at cap 1,000, and a `for` loop over the dict that stops at once took 1,196 ns. At caps 1
-  and 10 the loop was 5 to 9 ns faster. E2 measures the two on the compiled model.
+  and 10 the loop was 5 to 9 ns faster. E2 measures the two on the compiled model. It did
+  (section 12.7): the loop is 30 to 40 ns faster at caps of 1 and 10 and slower from 100
+  on, so `next(iter(held))` stays.
 
 **Decided:** the dict (decision 45).
 
@@ -3366,8 +3372,9 @@ Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
 (fumitoh/modelx#311), B2 (fumitoh/modelx#313), B1 (fumitoh/modelx-cython#72), B3
 (fumitoh/modelx#314), B4 (fumitoh/modelx-cython#74), C1 (fumitoh/modelx-cython#75) and
 phase D (fumitoh/modelx#330). Phases B, C and D are complete. Of phase E, E1
-(fumitoh/modelx-cython#77) is merged into its intermediate branch, and E4 turned out to be
-covered already. A3, E2, E3 and phases F to H remain.
+(fumitoh/modelx-cython#77) and E2 (fumitoh/modelx-cython#79) are merged into its
+intermediate branch, and E4 turned out to be covered already. A3, E3 and phases F to H
+remain.
 
 Phase D went into `main` as one pull request, from the branch `feature/item-cap-d`
 (decision 44). Its tasks had been merged into the branch one by one: D1
@@ -3377,8 +3384,8 @@ fumitoh/modelx#324, which numbered the notes of `devnotes/`, had been merged int
 branch as well, and came with it.
 
 Phase E goes the same way in modelx-cython, through the branch `feature/item-cap-e`, which
-is not on `main` yet. Merged into it so far: the CI trigger (fumitoh/modelx-cython#76) and
-E1 (fumitoh/modelx-cython#77).
+is not on `main` yet. Merged into it so far: the CI trigger (fumitoh/modelx-cython#76),
+E1 (fumitoh/modelx-cython#77) and E2 (fumitoh/modelx-cython#79).
 
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
@@ -4058,19 +4065,108 @@ E3.
     Six of the ways change what the compiled model does, and the compiled run fails for
     each of those as well.
 
-**E2 (modelx-cython): Typed request path**
-- C types for the local variables of the capped `__call__`; the per-thread record declared
-  in `_mx_sys.pxd` as an extension class, with its dict typed `dict` (decision 45); the
-  ordering check of a Space with one integer parameter on C integers. `__delitem__` has no
-  capped path to type (decision 46).
-- From E1: the fields of the cap have their C types, and that of the cap is `readonly`.
-  `_mx_itemspaces` is `public` only for the variable of `__call__` that has no type yet,
-  so E2 looks at taking that off again.
-- Tests and figures, for `BasicTerm_SC` as in section 10: a point under a cap of 1 within
-  the variation of the uncapped model (57 µs in the session); a request for an ItemSpace
-  that is held about 70 ns; the ordering check with several parameters, which the session
-  ran as logic only; a new key at the cap for caps of 1, 1,000 and 10,000, with the oldest
-  read by `next(iter(...))` and by a loop that stops at once (section 10.22).
+**E2 (modelx-cython): Typed request path** (decision 45). Done:
+fumitoh/modelx-cython#79, into `feature/item-cap-e`, with a merge commit. A request for an
+ItemSpace, `Space[args]`, goes through `__call__`. E1 compiled the `__call__` of a capped
+class as modelx exported it, and under a cap it reached what the calling thread holds
+through Python attributes and Python calls. E2 gives that path C types, and rewrites
+nothing of the exported body.
+- 129 lines added and 11 changed, in three files of `modelx_cython`:
+  - `_mx_sys.pxd` declares `ThreadItems` an extension class, with `held` typed `dict` and
+    `way` an object, both `public`, and `thread_items()` a `cpdef` function.
+  - `transformer.py` writes declarations at the top of `__call__` of a capped class.
+
+    | Variable | Declared for | As |
+    | --- | --- | --- |
+    | `_mx_cap` | Every capped class | `long long` |
+    | `_mx_items` | Every capped class | `_mx_sys.ThreadItems` |
+    | `_mx_root` | Every capped class | The class itself |
+    | `_mx_way` | A Space with one parameter | `int` |
+    | `_mx_key`, `_mx_last` | A Space whose one parameter is a C integer | `long long` |
+
+    A Space with several parameters has its key in a tuple, and its ordering check in
+    `check_item_order()` of `_mx_sys.py`, which gives a list for the directions. So it
+    gets the first three.
+  - `consts.py`: the names of the variables and of the class.
+- What each part gives, as seen in the generated C:
+  - With `ThreadItems` and `thread_items()` declared, the dict of the thread is read as a
+    C field, and a key is looked up in it without a method call. This is most of the
+    gain. Cython then infers the type of `_mx_items` from that of the function.
+  - `_mx_root` cannot be inferred: its value comes out of a dict, or from a method without
+    a return type. Declared, the fields of the object are read as C fields.
+  - `_mx_last` as a C integer makes the ordering check compare C integers.
+  - Cython had already inferred C types for `_mx_key`, `_mx_cap` and `_mx_way` in E1. They
+    are declared so that this does not rest on inference.
+- Settled here:
+  - **A package has to have `ThreadItems` and `thread_items()` in its `_mx_sys.py`.**
+    `_mx_sys.pxd` declares them, so a package exported before fumitoh/modelx#330 no longer
+    compiles: the build stops with `Non-extern C function 'thread_items' declared but not
+    defined`. Every export of modelx `main` has both, with or without the cap code.
+    - The two packages in `examples/` of modelx-cython were exported before that. They are
+      exported again, which also gives them `_mx_val` (B3).
+    - Not taken: `mx2cy` leaving the declarations out of the `.pxd` file for a package
+      without the class, in a few lines of `cli.py`. modelx-cython does not accept both
+      forms, as for the `_self` rename (decision 42).
+    - For modelx: `ThreadItems`, its `held` and `way`, and `thread_items()` cannot be
+      renamed or taken out in modelx alone any more.
+  - `_mx_itemspaces` is not `public` any more, in any compiled model, as before E1.
+  - `_mx_clear` stays a plain method. Declared a C method in a hand-edited copy, it gave
+    no gain that shows: 886 ns against 889 ns for a new key.
+  - The oldest ItemSpace is still read by `next(iter(...))`, as exported. The figures are
+    below.
+- Measured on the compiled `BasicTerm_SC`, Python 3.13.18. Nanoseconds for a request with
+  nothing calculated, the loop of the script taken off, the best of three runs.
+
+  | | E1 | E2 | E2, the oldest read by a loop |
+  | --- | ---: | ---: | ---: |
+  | Without a cap | 55 | 54 | 55 |
+  | An ItemSpace that is held, at a cap of 1 | 146 | 87 | 85 |
+  | An ItemSpace that is held, at a cap of 1,000 | 168 | 105 | 103 |
+  | A new key at a cap of 1 | 1,076 | 795 | 764 |
+  | A new key at a cap of 10 | 1,081 | 816 | 776 |
+  | A new key at a cap of 100 | 1,153 | 862 | 903 |
+  | A new key at a cap of 1,000 | 2,003 | 1,608 | 2,224 |
+  | A new key at a cap of 10,000 | 7,170 | 6,748 | 10,546 |
+
+  - A request for an ItemSpace that is held takes 87 ns, of which 54 are the request
+    without a cap. The session had about 70 ns on its prototype, where a point took 57 µs.
+    Here a point takes 85 µs.
+  - A model point takes what it took: 85 µs under a cap of 1 in E1 and in E2, against
+    94 µs for the default export with each point deleted. A new key is 1% of a point.
+  - The loop that stops at once is 30 to 40 ns faster than `next(iter(...))` at caps of 1
+    and 10, and slower from 100 on: by 0.6 µs at 1,000 and by 3.8 µs at 10,000. So the
+    exported form stays.
+  - The ordering check with several parameters runs compiled since E1, and with the typed
+    record here.
+  - About 20 ns of a request are `__getitem__` calling `__call__`, with or without a cap.
+    That is not changed.
+  - The machine was the slower one of E1's record, so these figures compare with each
+    other.
+- Tests:
+  - `test_item_cap.py`, 9 tests that translate and do not compile, 1 of them new: the
+    declarations for each kind of key, which are one integer, one string, one that the
+    sample gave no type, and two parameters; none for a locked class; that every declared
+    variable is one that the exported body assigns, so that the test fails when modelx
+    renames one; what `_mx_sys.pxd` declares; and that `_mx_sys.py` of modelx has the
+    class and the function with these members.
+  - The sample `item_cap` gets `S[name]`, a Space that takes a string, whose key stays a
+    Python object. `assert_cy.py` takes the two models through 107 steps, 6 more, and
+    checks what only the compiled package has: `ThreadItems` is an extension class whose
+    `held` takes only a dict, and `_mx_itemspaces` is not reached from a script.
+- Checked on the code that was merged:
+  - the whole suite on Python 3.13.18, against modelx `main` at `40036ad`: 272 passed and
+    7 skipped;
+  - all 25 checks of the CI;
+  - the tests that translate and the two samples that run threads, on free-threaded Python
+    3.14.6 without the GIL: 61 passed;
+  - broken in 30 ways in a copy, the code fails the tests that only translate each time.
+    Five of the ways change what the compiled model does, and the compiled sample fails
+    for each of those as well.
+- The translated source of `BasicTerm_SC`: `_mx_classes.py` has the six declarations, 2,049
+  lines for 2,043, and `_mx_sys.pxd` has 114 lines for 97. A default export differs in
+  `_mx_sys.pxd` only.
+- Found on the way: a parameterized Space that the sample never asks for cannot be asked
+  in the compiled model, with or without the cap code. It is fumitoh/modelx-cython#78.
 
 **E3 (modelx-cython): Typed handle**
 - The handle, which D6 generates as the class `_h_<Space>`, as an extension class, with
@@ -4079,6 +4175,9 @@ E3.
   (section 10.3).
 - From E1: `_mx_gen` and `_mx_in_use` are `public` for the handle of plain Python. E3
   looks at whether they still have to be.
+- From E2: a new key at a cap of 1 takes 795 ns in the compiled `BasicTerm_SC`, and still
+  makes a handle of plain Python each time. `_mx_handle`, the variable of `__call__` for
+  it, has no type yet.
 
 **E4 (modelx-cython): A CI job on free-threaded Python.** Covered since E1, with no PR of
 its own.
@@ -4107,7 +4206,9 @@ its own.
   name the option from here on (agreed at the review of D1).
 - Golden files for the output with the option on, beside those of the default output.
 - A sample for threads in the documentation, after section 5.14.
-- What a large cap costs: the time of a new key grows with the cap (decision 45).
+- What a large cap costs: the time of a new key grows with the cap (decision 45). In the
+  compiled `BasicTerm_SC` it is 0.8 µs at a cap of 1, 1.6 µs at 1,000 and 6.7 µs at
+  10,000, where a point takes 85 µs (E2).
 - `del Space[args]` under a cap (decision 46): it does nothing, so a script that deletes
   each ItemSpace after use runs unchanged and keeps up to the cap of ItemSpaces; and it
   does not make an ItemSpace calculate again, which `_mx_clear_items()` does.
@@ -4126,10 +4227,15 @@ its own.
 - The README; a lower bound on modelx in `pyproject.toml`; the release.
 - From E1: `doc/source/releases.md` and `architecture.md` describe the translation of the
   cap code already.
+- From E2: the bound is a modelx that has phase D. `_mx_sys.pxd` declares a class and a
+  function that `_mx_sys.py` has only since then.
 
 **F3 (modelx): The notes of the repository**
 - `devnotes/002-DependentPackages.md`, section 2.2: the new members of `_mx_sys.py`, the new
   generated names and the option. The status line of this note.
+- From E2: that note also says which of those members `_mx_sys.pxd` of modelx-cython
+  declares, `ThreadItems` with `held` and `way`, and `thread_items()`. modelx cannot rename
+  them or take them out alone.
 
 ### 12.9 Phase G: child Spaces
 
@@ -4212,6 +4318,8 @@ Each is a task of its own.
   fumitoh/modelx#297.
 - A macro named `mx_model`: fumitoh/modelx#306.
 - `x in Space` and `list(Space)` that never end: fumitoh/modelx-cython#70.
+- A parameterized Space that the sample script never asks for, which cannot be used in the
+  compiled model: fumitoh/modelx-cython#78.
 - `del` that frees the ItemSpace at once (section 8.1), taken out by decision 41. It is 20
   lines, but a reference that a script kept to a deleted ItemSpace could no longer
   calculate through `_space` or `_parent` (section 10.20). Without it the garbage collector
