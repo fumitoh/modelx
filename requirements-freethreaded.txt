@@ -1,4 +1,3 @@
-networkx == ${NETWORKX_VERSION}
 asttokens
 pandas
 numpy >= 1.16.5
