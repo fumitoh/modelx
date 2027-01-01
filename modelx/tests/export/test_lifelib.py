@@ -250,9 +250,10 @@ def test_basicterm_sc_item_cap(basicterm_sc, tmp_path, cap):
     """Under a cap the ItemSpaces are reused, and every value is the same.
 
     ``Projection`` is the one parameterized Space of the model, with a
-    model point for each ItemSpace. The cap code is generated only when
-    the Exporter is given ``use_item_cap``, which is internal for now.
-    Under a cap ``Projection[point_id]`` is a handle, which has the object.
+    model point for each ItemSpace. The cap code is generated only with
+    ``use_item_cap``, the option of ``Model.export`` that the Exporter
+    takes. Under a cap ``Projection[point_id]`` is a handle, which has the
+    object.
     """
     from test_locked_spaces import import_export
 
