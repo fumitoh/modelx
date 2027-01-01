@@ -196,6 +196,22 @@ Backward Incompatible Changes
   require Python 3.10. Python 3.9 reached its end of life in October
   2025. ``pip`` on an older Python keeps to modelx v0.33.0.
 
+* modelx is now built from ``pyproject.toml``, and ``setup.py`` is gone.
+  Installing modelx with ``pip`` or ``conda`` works as before, and the
+  package has the same modules. The change matters to those who build
+  modelx from its source or read its metadata:
+
+  * An editable install requires ``pip`` 21.3 or later. The commands of
+    ``setup.py``, such as ``python setup.py develop``, are no longer
+    available.
+  * A build requires setuptools 77.0.3 or later. ``pip`` gets it for the
+    build by itself, unless ``--no-build-isolation`` is given.
+  * The license is in the metadata as the SPDX expression
+    ``LGPL-3.0-only``, in the field ``License-Expression``. It replaces
+    the field ``License`` and the license classifier. The home page is
+    now in ``Project-URL``, and the name of the author in
+    ``Author-email``.
+
 * A Cells of an ItemSpace or of a DynamicSpace is now a
   :class:`~modelx.core.cells.DynamicCells`, and the proxy of a
   Reference that an ItemSpace makes is a

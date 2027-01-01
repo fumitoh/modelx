@@ -12,7 +12,7 @@ modelx
     :target: https://pypi.org/project/modelx/
 
 .. image:: https://img.shields.io/pypi/l/modelx
-    :target: https://github.com/fumitoh/modelx/blob/master/LICENSE.LESSER.txt
+    :target: https://github.com/fumitoh/modelx/blob/main/LICENSE.txt
 
 
 .. Overview Begin
@@ -174,7 +174,7 @@ Copyright 2017-2026, Fumito Hamamura
 modelx is free software; you can redistribute it and/or
 modify it under the terms of
 `GNU Lesser General Public License v3 (LGPLv3)
-<https://github.com/fumitoh/modelx/blob/master/LICENSE.LESSER.txt>`_.
+<https://github.com/fumitoh/modelx/blob/main/LICENSE.txt>`_.
 
 Contributions, productive comments, requests and feedback from the community
 are always welcome. Information on modelx development is found at Github
@@ -186,8 +186,8 @@ https://github.com/fumitoh/modelx
 
 Requirements
 ------------
-* Python 3.7+
-* NetwrkX 2.0+
+* Python 3.10+
+* NetworkX 2.2+
 * asttokens
 * LibCST
 * Pandas
