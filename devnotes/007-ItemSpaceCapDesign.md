@@ -9,10 +9,11 @@ compiled model, is implemented and on `main` of modelx-cython: mx2cy compiles su
 export, the compiled model gives the right values under a cap, and the path of a request
 for an ItemSpace and the handle have C types. Of phase F, the option is public and
 documented in both repositories: with F1, `use_item_cap` is an option of `Model.export`
-and `export_model`, and with F2, modelx-cython has a page for it and requires Python 3.10.
-What is left of phase F is the two releases, with the lower bound on modelx that
-modelx-cython can declare only after the first, and the notes of the repository. Phases G
-and H, the trees, are not implemented. Every figure was measured in the session.
+and `export_model`, with F2, modelx-cython has a page for it and requires Python 3.10,
+and with F3, `devnotes/002-DependentPackages.md` lists what modelx-cython mirrors of the
+cap code. What is left of phase F is the two releases, with the lower bound on modelx that
+modelx-cython can declare only after the first. Phases G and H, the trees, are not
+implemented. Every figure was measured in the session.
 Those of sections 1 to 11 are mostly from prototypes made by patching exported and
 mx2cy-generated code, and those in the records of section 12 are from the code of each PR.
 The prototype scripts lived in the session's scratchpad and are not in the repository, so
@@ -3385,9 +3386,10 @@ Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
 (fumitoh/modelx#311), B2 (fumitoh/modelx#313), B1 (fumitoh/modelx-cython#72), B3
 (fumitoh/modelx#314), B4 (fumitoh/modelx-cython#74), C1 (fumitoh/modelx-cython#75) and
 phase D (fumitoh/modelx#330), phase E (fumitoh/modelx-cython#82), F1
-(fumitoh/modelx#336) and F2 (fumitoh/modelx-cython#83, and fumitoh/modelx-cython#84 for
-the figures of its page), which leaves its part of the release open. Phases B, C, D and E
-are complete. A3, F3, the two releases and phases G and H remain.
+(fumitoh/modelx#336), F2 (fumitoh/modelx-cython#83, and fumitoh/modelx-cython#84 for
+the figures of its page), which leaves its part of the release open, and F3
+(fumitoh/modelx#343). Phases B, C, D and E are complete, and phase F is but for the two
+releases. A3 and phases G and H remain.
 
 Phase D went into `main` as one pull request, from the branch `feature/item-cap-d`
 (decision 44). Its tasks had been merged into the branch one by one: D1
@@ -4566,15 +4568,86 @@ fumitoh/modelx-cython#84 came after it, for the figures of the page.
   - an install on Python 3.8.20 is refused, and the installed package declares
     `Requires-Python: >=3.10`, with its dependencies as before.
 
-**F3 (modelx): The notes of the repository**
-- `devnotes/002-DependentPackages.md`, section 2.2: the new members of `_mx_sys.py`, the new
-  generated names and the option. The status line of this note.
-- From E2: that note also says which of those members `_mx_sys.pxd` of modelx-cython
-  declares, `ThreadItems` with `held` and `way`, and `thread_items()`. modelx cannot rename
-  them or take them out alone.
-- From F2: modelx-cython no longer calls the `Exporter` of modelx. Its tests export
-  through `Model.export`, with `use_item_cap` and `locked_spaces`, and two of its test
-  modules read the signature of `Model.export` to see whether it has the option.
+**F3 (modelx): The notes of the repository.** Done: fumitoh/modelx#343, rebase-merged
+into `main`. It changes `devnotes/002-DependentPackages.md` alone, the catalog of what
+spymx-kernels and modelx-cython use of modelx. The status line of this note follows with
+this record.
+- What the catalog has now, each part dated 2027-01-01 and with the commits that its
+  locations refer to, modelx `45d4cd2` and modelx-cython `1b62c96`:
+  - **The couplings of the cap code**, at the end of its section 2.2, each with its
+    location on both sides and a risk:
+
+    | What modelx generates | What modelx-cython does with it |
+    | --- | --- |
+    | The marker of a capped class, `_self._mx_cap = 0` in `__init__` | Takes the class as capped |
+    | The five attributes of a capped object, and the types of their values | Declares them as C fields, three of them out of reach of Python code |
+    | `_mx_clear`, by its name and the form of its body | Rewrites it for the compiled caches |
+    | The local variables of the capped `__call__` and of `_mx_clear_items` | Declares them with C types, by name |
+    | The class `_h_<Space>`: its prefix, its slots, its constructor, `_mx_stale()` | Makes it an extension class, and adds properties |
+    | `ThreadItems` with `held` and `way`, and `thread_items()`, in `_mx_sys.py` | Declares them in `_mx_sys.pxd`. modelx cannot rename them, add to them or take them out alone |
+    | `space._mx_tls.items.held`, and `_mx_root` of a handle | The tracer reads the parameters of a Space from there, after a sample that sets a cap |
+    | The refusal of a tree | Has nothing for a child Space of a capped Space |
+    | The rest of the cap code, and the functions of `_mx_sys.py` | Compiles them as exported |
+    | The section of the docstring of `export_model`, and the figures of the release notes | Repeats both on its page |
+
+  - **What `_mx_sys.py` has to allow for**, because modelx-cython compiles it as it is: no
+    function of it reads `_mx_gen`, `_mx_tls` or `_mx_order` of a Space, `held` and `way`
+    have to be reachable from Python code, and `_mx_clear_items()` of the base class allows
+    for `_mx_itemspaces` being `None`.
+  - **The public option** in the list of the API that the tests of modelx-cython use:
+    `Model.export` with `use_item_cap`, and the reading of its signature. Nothing of
+    modelx-cython calls the `Exporter` of modelx now.
+  - **Two rows in the checklist** of its section 3: one for the cap code, which says to
+    try the compiled model under a cap, and one for the documentation that modelx-cython
+    repeats.
+  - **What has changed since its snapshot**, at the top of its section 2: what
+    modelx-cython asks for, the bound on modelx that waits for the release, and that
+    modelx-cython recognises three optional parts of an export by their markers.
+- **What a change on the modelx side alone does.** The catalog calls a coupling high when
+  a change in modelx breaks the dependent silently, so 19 such changes were tried. One
+  name was changed in a copy of the exported package of the model of modelx-cython's
+  `tests/test_item_cap.py`, which still ran as plain Python each time, and `mx2cy`
+  translated and compiled the copy:
+
+  | What happens | Changes | Which |
+  | --- | ---: | --- |
+  | The build stops | 3 | `_mx_cap` renamed; `_mx_clear` renamed; `thread_items` renamed |
+  | It builds, and the compiled package cannot be imported | 2 | A capped object gets one more attribute; `_mx_gen` renamed |
+  | It builds and runs, and fails only under a cap | 8 | `ThreadItems.held` renamed; one more attribute on `ThreadItems` or on a handle; `_mx_root` renamed, or the local variable of that name alone; the prefix `_h_` changed; `_mx_clear_items` or the local variable `_mx_handle` renamed |
+  | It fails only where the sample sets a cap | 1 | The attribute `items` of the `threading.local` renamed |
+  | It builds and runs | 5 | The local variables `_mx_items`, `_mx_way`, `_mx_key` and `_mx_last` renamed; `_mx_stale` renamed |
+
+  - Most of these breaks show neither in the build nor in a run without a cap. Two things
+    catch them: a change of the generated cap code changes
+    `samples/golden_exports_item_cap.json` on this side, and the sample `item_cap` of
+    modelx-cython runs the compiled model under caps.
+  - Two of the three that stop the build do so on the cache assignments of `_mx_clear`,
+    which are then not rewritten: `Cannot assign None to double`. The third is
+    `Non-extern C function 'thread_items' declared but not defined`.
+  - The compiled code reaches `_mx_itemspaces` and `_mx_gen` of an object, which are C
+    fields out of reach of Python code, through the variables that the translation types
+    by their names, `_mx_root` and `_mx_handle`. That is why a renamed local variable can
+    stop the model, and not only slow it.
+  - Of the five that build and run, only `_mx_last` shows: a request for arguments that
+    the thread does not hold takes 505 ns for 462 ns. A renamed `_mx_stale` still gives
+    the right error: the property that calls it finds no such method and falls back on
+    `__getattr__` of the handle, which raises it.
+- Settled here. Both were listed for review, and the PR merged as it was:
+  - **The catalog keeps its snapshot of 2026-07-19, and the additions are dated.** A new
+    audit of both repositories would renew every line number of it, which is a larger
+    task than this one.
+  - **Two things in the catalog are out of date for other reasons, and were left**: its
+    paragraph on `__slots__`, which modelx-cython reads since v0.1.0, and the couplings of
+    locked Spaces, which are not in it (section 12.11).
+- Found on the way, and not changed: a comment in `typedefs.py` of modelx-cython, above
+  `CAP_FIELDS`, still says that the generation and the mark of an object in use are
+  public, and that the handle is a plain Python class. E3 changed both. The code is right.
+- Checked:
+  - every location of the new part was read on both sides, at the two commits;
+  - each of the 19 changes: the changed export ran as plain Python, and the compiled model
+    was run without a cap and under caps, as the unchanged one was, which passed;
+  - the catalog renders, with its two new tables;
+  - all 17 checks of the CI.
 
 ### 12.9 Phase G: child Spaces
 
@@ -4672,6 +4745,10 @@ Each is a task of its own.
   `KeyError: '_self'` on an export of modelx v0.33.0 or earlier. The lower bound on modelx
   keeps a user from it only where the package was exported by the modelx that is
   installed (section 12.8, F2). No issue is open for it.
+- A new audit of `devnotes/002-DependentPackages.md`, whose snapshot is of 2026-07-19. Its
+  paragraph on `__slots__` is out of date since modelx-cython v0.1.0, and the couplings of
+  locked Spaces are not in it: the marker `_self._mx_lock`, the field `_mx_lock` of
+  `_mx_sys.pxd`, and the bodies that modelx-cython regenerates. No issue is open for it.
 - `del` that frees the ItemSpace at once (section 8.1), taken out by decision 41. It is 20
   lines, but a reference that a script kept to a deleted ItemSpace could no longer
   calculate through `_space` or `_parent` (section 10.20). Without it the garbage collector
