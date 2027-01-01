@@ -5,15 +5,15 @@ Design record of a session with the maintainer, 2026-11-29 to 2026-12-31. Self-c
 **Status:** the design is decided, and it is being implemented by the plan of section 12,
 which says which PRs are done. Phase D of that plan is implemented and on `main`: the cap
 in the exported model, for a parameterized Space that has no Space below it, behind a
-switch of the `Exporter` that is not public yet. Phase E, the compiled model, has its
-three PRs: mx2cy compiles such an export, the compiled model gives the right values under
-a cap, and the path of a request for an ItemSpace and the handle have C types. They are in
-a branch of modelx-cython that is not on its `main` yet. Phases F to H, the public option
-and the trees, are not implemented. Every figure was measured in the session. Those of
-sections 1 to 11 are mostly from prototypes made by patching exported and mx2cy-generated
-code, and those in the records of section 12 are from the code of each PR. The prototype
-scripts lived in the session's scratchpad and are not in the repository, so section 6
-reproduces the code that matters.
+switch of the `Exporter` that is not public yet. Phase E, the compiled model, is
+implemented and on `main` of modelx-cython: mx2cy compiles such an export, the compiled
+model gives the right values under a cap, and the path of a request for an ItemSpace and
+the handle have C types. Phases F to H, the public option and the trees, are not
+implemented. Every figure was measured in the session. Those of sections 1 to 11 are
+mostly from prototypes made by patching exported and mx2cy-generated code, and those in
+the records of section 12 are from the code of each PR. The prototype scripts lived in the
+session's scratchpad and are not in the repository, so section 6 reproduces the code that
+matters.
 
 **Scope:** the model exported by `Model.export` and its version compiled by modelx-cython.
 Live modelx models are not supported.
@@ -3330,7 +3330,7 @@ reaches `main` as one PR (decision 44, section 12.1).
     no more public than one that reaches it PR by PR.
   - How the last PR is merged, as one commit or with a commit for each task, is chosen
     when it is opened. Phase D went in with a merge commit, which keeps the commits of
-    its tasks as they are on the branch.
+    its tasks as they are on the branch, and so did phase E.
   - Phase E was decided when E1 started: each of its tasks goes into the branch first.
     Still proposed, each to be decided when it starts: G1 to G2, and H1 to H3. A task that
     stands alone, such as A3 or F1, goes to `main` directly.
@@ -3373,10 +3373,8 @@ B1 keeps its id although it now merges after B2 (decision 42).
 Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
 (fumitoh/modelx#311), B2 (fumitoh/modelx#313), B1 (fumitoh/modelx-cython#72), B3
 (fumitoh/modelx#314), B4 (fumitoh/modelx-cython#74), C1 (fumitoh/modelx-cython#75) and
-phase D (fumitoh/modelx#330). Phases B, C and D are complete. Phase E is complete on its
-intermediate branch: E1 (fumitoh/modelx-cython#77), E2 (fumitoh/modelx-cython#79) and E3
-(fumitoh/modelx-cython#80) are merged into it, and E4 turned out to be covered already.
-The branch is not on `main` of modelx-cython yet. A3 and phases F to H remain.
+phase D (fumitoh/modelx#330) and phase E (fumitoh/modelx-cython#82). Phases B, C, D and E
+are complete. A3 and phases F to H remain.
 
 Phase D went into `main` as one pull request, from the branch `feature/item-cap-d`
 (decision 44). Its tasks had been merged into the branch one by one: D1
@@ -3385,10 +3383,10 @@ Phase D went into `main` as one pull request, from the branch `feature/item-cap-
 fumitoh/modelx#324, which numbered the notes of `devnotes/`, had been merged into the
 branch as well, and came with it.
 
-Phase E goes the same way in modelx-cython, through the branch `feature/item-cap-e`.
-Merged into it: the CI trigger (fumitoh/modelx-cython#76), E1 (fumitoh/modelx-cython#77),
-E2 (fumitoh/modelx-cython#79) and E3 (fumitoh/modelx-cython#80). The pull request that
-takes the branch into `main` is what is left of the phase.
+Phase E went the same way in modelx-cython, from the branch `feature/item-cap-e`. Its
+tasks had been merged into the branch one by one: the CI trigger
+(fumitoh/modelx-cython#76), E1 (fumitoh/modelx-cython#77), E2 (fumitoh/modelx-cython#79)
+and E3 (fumitoh/modelx-cython#80). E4 turned out to be covered already.
 
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
@@ -3931,9 +3929,10 @@ fumitoh/modelx#328, into `feature/item-cap-d`, as one commit. It completes phase
 
 ### 12.7 Phase E: the cap for a single Space, in the compiled model
 
-All in modelx-cython, after D6. The PRs of this phase go into `feature/item-cap-e`, which
-goes into `main` as one PR when the phase is done (decision 44). The tests export with the
-internal switch and are skipped where modelx does not have it.
+All in modelx-cython, after D6, and all on its `main`. The PRs of this phase went into
+`feature/item-cap-e`, which then went into `main` as one PR, fumitoh/modelx-cython#82
+(decision 44). The tests export with the internal switch and are skipped where modelx does
+not have it.
 
 **E1 (modelx-cython): Compile an export that has the cap code** (decision 14). Done:
 fumitoh/modelx-cython#77, into `feature/item-cap-e`, with a merge commit. mx2cy stopped on
@@ -4307,6 +4306,42 @@ its own.
   `integration` jobs run it, with the GIL.
 - So nothing is left for a PR, unless the lifelib sample is wanted in that job too.
 
+**After the phase: lifelib's `_SEC` models under a cap.** A check made once, by hand, on
+the code of fumitoh/modelx-cython#82. None of it is in the tests of either repository.
+- lifelib 0.17.5 has twelve `_SEC` models, one for each product of its `uslib`. Each has
+  the shape that phases D and E serve: one parameterized Space, `Projection[idx]`, with no
+  Space below it, and 64 to 241 Cells. modelx exports each of them with the switch on.
+- The tests of modelx-cython compile none of them. From lifelib they compile
+  `BasicTerm_S`, `BasicTerm_SC`, `TradLife_A`, `TradLife_A_EX1` and `ULSG_US_S`, and only
+  `BasicTerm_SC` under a cap. lifelib builds its `_SEC` models with a tool of its own,
+  which marks each module that mx2cy translates with the Cython directives
+  `infer_types=True` and `cpow=True`.
+- The check, for each model:
+  - It is exported with the cap code, and compiled with its own `spec_sec.py` and
+    `sample_sec.py`.
+  - The reference is the exported model of a default export, on every model point of the
+    committed table, which has 6 to 26 points.
+  - Compared are every Cells of `Projection` without an argument, and every Cells of `t`
+    alone at two values of `t`: 42,297 values over the twelve models. An error is compared
+    by its type.
+  - The compiled model runs without a cap and under caps of 1, 2 and 5, with the points in
+    ascending order, and once more after `_mx_clear_items()`.
+- No value differs, in any model under any cap. In ten models every value is the same bit
+  for bit. In `MYGA_US_SEC` and `RILA_US_SEC`, 8 and 42 values differ in the last bits,
+  without a cap as under one. So that is the compiled model against the exported one, and
+  not the cap. Built with `cpow`, these two are the same bit for bit as well: without it
+  Cython computes a power of C floating-point numbers on complex numbers.
+- Each ItemSpace that is held takes from 0.4 MB, in `Term_US_SEC`, to 5.9 MB, in
+  `VUL_US_SEC`.
+- `DIA_US_SEC` and `VUL_US_SEC` do not compile with mx2cy as it is, with or without the
+  cap code. Cython stops with "complex types are unordered", at a `**` that has a local
+  variable for an operand, which the rewrite of fumitoh/modelx-cython#50 leaves as
+  exported. For this check they were built with `cpow` set by hand in the generated setup
+  file, the directive that lifelib builds all twelve with. The other ten compile as mx2cy
+  writes them.
+- Not covered: threads, other orders of the points, and more points than the committed
+  tables have.
+
 ### 12.8 Phase F: the release of the option
 
 **F1 (modelx): The option becomes public** (decisions 13, 14, 27, 28, 31, 34, 35, 40)
@@ -4337,10 +4372,11 @@ its own.
   and later, where modelx and a default export allow 3.7. To decide here: say so in the
   documentation, or raise `python_requires` of modelx.
 - The release notes.
-- Decision 40: it merges once E3 is in. A model whose only parameterized Space has no
-  child Space, such as `BasicTerm_SC`, is then served in both forms. The two refusals for
-  trees are documented, and each leaves the documentation in the PR that lifts it, G1 and
-  H1.
+- Decision 40: it merges once E3 is in, and E3 is on `main` of modelx-cython since
+  fumitoh/modelx-cython#82. A model whose only parameterized Space has no child Space is
+  then served in both forms: `BasicTerm_SC`, and the `_SEC` models of lifelib's `uslib`
+  (section 12.7). The two refusals for trees are documented, and each leaves the
+  documentation in the PR that lifts it, G1 and H1.
 
 **F2 (modelx-cython): Documentation and release**
 - The README; a lower bound on modelx in `pyproject.toml`; the release.
@@ -4446,6 +4482,9 @@ Each is a task of its own.
 - A Cells that is called with a keyword argument somewhere in the model, which gets no C
   method: fumitoh/modelx-cython#81. Every call of it goes through Python, that of a handle
   included.
+- A `**` that has a local variable for an operand, which stops the build where its result
+  is compared: `DIA_US_SEC` and `VUL_US_SEC` of lifelib (section 12.7).
+  fumitoh/modelx-cython#63 describes an inference through local assignments.
 - `del` that frees the ItemSpace at once (section 8.1), taken out by decision 41. It is 20
   lines, but a reference that a script kept to a deleted ItemSpace could no longer
   calculate through `_space` or `_parent` (section 10.20). Without it the garbage collector
