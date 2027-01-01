@@ -171,9 +171,10 @@ def check_item_cap_spaces(model: Model, locked_spaces):
     """Refuse the Spaces that the cap code does not support yet.
 
     The cap code is generated for every parameterized Space that is not
-    locked. For now such a Space can have no Space below it: an ItemSpace
-    with child Spaces, and one with nested ItemSpaces, cannot be reused
-    yet. ``locked_spaces`` holds the fullnames of the locked Spaces, as
+    locked. Such a Space can have child Spaces without parameters, at any
+    depth. For now it can have no parameterized Space below it: an
+    ItemSpace with nested ItemSpaces cannot be reused yet.
+    ``locked_spaces`` holds the fullnames of the locked Spaces, as
     :func:`resolve_locked_spaces` returns them. Validation happens here,
     before the export writes anything.
     """
@@ -194,14 +195,6 @@ def check_item_cap_spaces(model: Model, locked_spaces):
                     "nested ItemSpaces yet."
                     % (s.fullname, space.fullname))
             below.extend(s.spaces.values())
-
-        if space.spaces:
-            child = next(iter(space.spaces.values()))
-            raise NotImplementedError(
-                "use_item_cap: the parameterized Space %r has the child "
-                "Space %r. The cap code does not support an ItemSpace with "
-                "child Spaces yet."
-                % (space.fullname, child.fullname))
 
 
 def normalize(name):
@@ -769,7 +762,11 @@ class SpaceTranslator(ParentTranslator):
     # its keys in the order they were put in, so the first is the oldest.
     # A reused object is cleared and gets the new arguments. It keeps its
     # References, and the ItemSpaces made from the object itself are
-    # dropped.
+    # dropped. The child Spaces of the ItemSpace, at every depth, hold
+    # values of the old arguments and a copy of those arguments, so each of
+    # them is cleared and gets the new arguments as well: {tree_reuse} has
+    # a direct call of each for every Space of the static tree, and is
+    # empty for a Space that has no child Space. Their References stay too.
     #
     # With a cap the request returns a handle, not the object, which the
     # next key may be given. The dict of the thread holds the handle of
@@ -833,7 +830,7 @@ class SpaceTranslator(ParentTranslator):
                 del _mx_items.held[_mx_old]
                 _mx_root.{CLEAR_METHOD}()
                 _mx_root._mx_itemspaces.clear()
-                {SELF}._mx_assign_params(_mx_root, {args})
+                {SELF}._mx_assign_params(_mx_root, {args}){tree_reuse}
             else:
                 _mx_root = {SELF}._mx_new_item({args})
             _mx_handle = {HANDLE}(_mx_root, _mx_key)
@@ -932,6 +929,26 @@ class SpaceTranslator(ParentTranslator):
         {SELF}.{GEN_ATTR} += 1
     {cache_assigns}
     """)
+
+    # The same for the class of a Space below such a Space, which is part
+    # of each of its ItemSpaces. It is for one object too, and leaves the
+    # Spaces below it to the calls of ``tree_reuse_step``. The object has
+    # no generation of its own: it is reused with its ItemSpace.
+    clear_method_below = textwrap.dedent("""\
+    def {CLEAR_METHOD}({SELF}):
+    {cache_assigns}
+    """)
+
+    # What the reuse of an ItemSpace does for one Space below it, which
+    # {path} leads to from the object: the two steps of section 5.9 of
+    # devnotes/007-ItemSpaceCapDesign.md. Leaving out either one gives
+    # values of the ItemSpace that had the object before, with no error.
+    tree_reuse_comment = textwrap.dedent("""\
+    # The Spaces below the ItemSpace: each is cleared, and gets
+    # the new arguments""")
+    tree_reuse_step = textwrap.dedent("""\
+    _mx_root.{path}.{CLEAR_METHOD}()
+    {SELF}._mx_assign_params(_mx_root.{path}, {args})""")
 
     # Generated with the cap code after the clearing method. They take the
     # place of the members of _mx_sys.BaseSpace, which answer for a Space
@@ -1221,6 +1238,7 @@ class SpaceTranslator(ParentTranslator):
                 SELF=SELF_NAME,
                 CLEAR_METHOD=CLEAR_METHOD,
                 HANDLE=handle,
+                tree_reuse=self.tree_reuse(space, attrs.arg_str),
                 old_args=key_args % '_mx_old',
                 new_args=key_args % '_mx_key',
                 order_check=order_check,
@@ -1278,6 +1296,16 @@ class SpaceTranslator(ParentTranslator):
             itemspace_methods = ''
             getitem = ''
             delitem = ''
+            if self.capped_root(space) is not None:
+                # A Space of the ItemSpaces of a capped Space. The reuse of
+                # an ItemSpace clears it. A locked one is cleared like the
+                # others: under a cap the object is its thread's own.
+                class_names.add(CLEAR_METHOD)
+                delitem = self.clear_method_below.format(
+                    SELF=SELF_NAME, CLEAR_METHOD=CLEAR_METHOD,
+                    cache_assigns=textwrap.indent(
+                        "\n".join(cache_assigns) or 'pass', ' ' * 4)
+                ).rstrip() + "\n"
 
         # _mx_copy_params on the enclosing ItemSpace roots assigns their
         # parameters here as well. See inherited_param_names.
@@ -1315,6 +1343,55 @@ class SpaceTranslator(ParentTranslator):
             result.insert(0, "# Space assignments")
 
         return "\n".join(result)
+
+    def capped_root(self, space: BaseSpace):
+        """The capped Space whose ItemSpaces ``space`` is a part of.
+
+        The parameterized Space above ``space`` that gets the cap code,
+        or :obj:`None`. Such a Space is not locked, so every Space below a
+        locked parameterized Space is left out, as that Space is.
+        :func:`check_item_cap_spaces` has refused a parameterized Space
+        below another, so there is at most one above ``space``.
+        """
+        if not self.use_item_cap:
+            return None
+        parent = space.parent
+        while isinstance(parent, BaseSpace):
+            if parent.formula:
+                return (None if parent.fullname in self.locked_spaces
+                        else parent)
+            parent = parent.parent
+        return None
+
+    def tree_reuse(self, space: BaseSpace, args):
+        """The statements that reuse the Spaces below an ItemSpace.
+
+        ``space`` is a parameterized Space and ``args`` are its arguments
+        as ``__call__`` passes them on. Returns the two statements of
+        ``tree_reuse_step`` for each Space of the static tree below
+        ``space``, a parent before its children, indented as the branch
+        of ``__call__`` that reuses an object is in its template, and with
+        a newline in front. Returns an empty string when ``space`` has no
+        child Space, so that its class is generated as before. Only the
+        template of a capped Space has a place for the result.
+        """
+        paths = []
+        que = collections.deque(
+            (name, space.spaces[name]) for name in self.space_names(space))
+        while que:
+            path, below = que.popleft()
+            paths.append(path)
+            que.extend((path + '.' + name, below.spaces[name])
+                       for name in self.space_names(below))
+        if not paths:
+            return ''
+
+        steps = [self.tree_reuse_comment] + [
+            self.tree_reuse_step.format(
+                SELF=SELF_NAME, CLEAR_METHOD=CLEAR_METHOD,
+                path=path, args=args)
+            for path in paths]
+        return "\n" + textwrap.indent("\n".join(steps), ' ' * 12)
 
     def inherited_param_names(self, space: BaseSpace):
         """Parameter names of the parameterized Spaces enclosing ``space``.
