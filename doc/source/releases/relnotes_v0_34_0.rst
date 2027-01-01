@@ -165,6 +165,12 @@ Enhancements
        - 96 µs
        - 38.1 MB
 
+  The smallest cap that the formulas need is the one to choose. A
+  request for arguments that the thread does not hold takes longer as
+  the cap grows: in the compiled model 0.7 µs at a cap of 1, 1.5 µs at
+  1,000 and 6.1 µs at 10,000. A Cells that a script calls through a
+  handle takes about 30 ns more there than on the object.
+
   What to keep in mind:
 
   * A parameterized Space that has a Space below it, a child Space or

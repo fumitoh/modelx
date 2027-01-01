@@ -1669,6 +1669,12 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
       was discarded from one that was skipped: after ``Projection[1]``,
       ``Projection[2]`` and ``Projection[10]``, ``Projection[5]``
       raises as well.
+    * So each ItemSpace has to give everything in one visit. A total
+      that goes over the model points again for each period, such as
+      ``sum(Projection[i].net_cf(t) for i in points)`` for each ``t``,
+      asks for every ItemSpace once for each period. Sum a Cells that
+      returns all the values of a model point, or set a cap that holds
+      all the model points of such a total.
     * While a Cells that is called through a handle is being
       calculated, its ItemSpace is in use and cannot be discarded. A
       request that would discard it raises ``ItemInUseError``. A
@@ -1715,11 +1721,11 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
     ``ItemDiscardedError`` is a :obj:`LookupError`, and
     ``ItemInUseError`` a :obj:`RuntimeError`.
 
-    With threads, the cap is set before they start, and each thread is
-    given a range of model points of its own. Here a pool of four
-    threads calculates blocks of 64 model points, and the script adds
-    the values in the order of the model points, so the total is the
-    one of a loop on one thread::
+    With threads, the cap is set before they start, and each model
+    point is calculated by one thread. Here a pool of four threads
+    calculates blocks of 64 model points, and the script adds the
+    values in the order of the model points, so the total is the one
+    of a loop on one thread::
 
         from concurrent.futures import ThreadPoolExecutor
         from BasicTerm_SC_nomx import mx_model as m
@@ -1768,6 +1774,10 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
       threads share, and takes no cap.
     * A formula that returns its own Space, ``_space``, gives its caller
       the object of the ItemSpace, not a handle.
+    * The generated code is larger with the option, mostly by the class
+      of the handles, which has a method for each Cells of its Space.
+      The module of lifelib's ``BasicTerm_SC`` has 1,891 lines with the
+      option and 1,268 without it.
     * Choose the smallest cap that the formulas need: 1 for a run that
       finishes each model point before it asks for the next. The memory
       is the cap times the number of threads times the size of an
