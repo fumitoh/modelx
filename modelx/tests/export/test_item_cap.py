@@ -55,7 +55,9 @@ and the reuse of an ItemSpace clears every Space of its tree and gives
 each the new arguments. Each such class has a class of handles beside it
 as well: what a handle gives for a child Space is a handle, which raises
 once the ItemSpace is discarded, and a Cells that is called through it
-marks the ItemSpace as in use.
+marks the ItemSpace as in use. A Reference that refers to a Space or to a
+Cells of the same ItemSpace is read from a handle as a handle too, or as
+the method of one.
 
 The design is in ``devnotes/007-ItemSpaceCapDesign.md``.
 """
@@ -3801,6 +3803,10 @@ def tree_sample():
     through a Reference, ``E`` has no Cells, and ``A.boom`` raises for an
     ``i`` of 3. ``A.marked`` reads the mark of its ItemSpace, and
     ``A.next_val`` asks ``P`` for the next ``i``: neither has a cache.
+    Six References refer into the ItemSpace: ``P.short`` and ``C.a`` to
+    ``A``, ``C.v`` and ``B.up2`` to ``A.val``, ``P.own`` to ``P.val``, and
+    ``A.top`` to ``P``. ``C.fixed`` refers to ``A`` as an absolute
+    Reference, and ``C.out`` to ``Flat``, so neither does.
     ``Q[a, b]`` has two parameters and the child Space ``K``,
     ``R[n]`` has no child Space, and ``Flat.Under`` is below a Space
     without parameters.
@@ -3828,10 +3834,14 @@ def tree_sample():
     a.new_cells('next_val', formula=(
         'lambda: _space._parent._parent[i + 1].val()'))
     a.marked.is_cached = a.next_val.is_cached = False
+    a.top = p                           # a Reference to the Space above
+    p.short = a                         # a short name for a child Space
+    p.own = p.val                       # and one for a Cells of its own
 
     b = a.new_space('B')
     b.new_cells('val', formula='lambda: log.append(("B.val", i)) or 1000 * i')
     b.new_cells('up', formula='lambda t: _space._parent.at(t) + 0.5')
+    b.up2 = a.val                       # a Cells of the Space above
 
     c = p.new_space('C')
     c.a = a                             # a Reference to the Space beside it
@@ -3852,6 +3862,11 @@ def tree_sample():
     f = m.new_space('Flat')             # in no ItemSpace, like the one below
     f.new_cells('one', formula='lambda: 1')
     f.new_space('Under').new_cells('two', formula='lambda: 2')
+
+    # two References of a Space of the tree that do not refer into the
+    # ItemSpace: an absolute one, and one to a Space outside
+    c.set_ref('fixed', a, refmode='absolute')
+    c.out = f
 
     yield m
     m.close()
@@ -4344,13 +4359,16 @@ def test_every_space_below_a_capped_space_gets_a_class_of_handles(
               'K': tree_sample.Q.K}
     fixed = ['__init__', '_mx_stale', '__getattr__',
              '_space', '_parent', '_cells']
+    # the References that refer into the ItemSpace: a property for each
+    refs = {'A': ['top'], 'B': ['up2'], 'C': ['a', 'v'], 'E': [], 'K': []}
     for name, space in spaces.items():
         node = handles['_h_' + name]
         assert not node.bases
         # its slots whether or not the Space classes have theirs
         assert slots(node) == ['_mx_up', '_mx_space', '_mx_root', '_mx_gen']
         defined = [n.name for n in node.body if isinstance(n, ast.FunctionDef)]
-        assert defined == fixed + list(space.cells) + list(space.spaces), name
+        assert defined == (fixed + list(space.cells) + list(space.spaces)
+                           + refs[name]), name
         for cells in space.cells:
             forward = method(node, cells)
             # the parameters of the Cells, with their defaults
@@ -4379,7 +4397,7 @@ def test_every_space_below_a_capped_space_gets_a_class_of_handles(
         made = [n.name for n in node.body
                 if isinstance(n, ast.FunctionDef) and n.decorator_list
                 and n.name not in ('_space', '_cells')]
-        assert made == children
+        assert made == children + (['short', 'own'] if name == 'P' else [])
         for child in children:
             assert ast.unparse(method(node, child).body[-1]) == (
                 'return _m_%s._mx_classes._h_%s(_self, _self._mx_root.%s)'
@@ -4424,10 +4442,8 @@ def test_a_handle_gives_a_handle_for_a_child_space(tree):
         2, 101, 3, 11, 1000, 104.5)
     assert (a._cells['val'](), b._cells['up'](4)) == (2, 104.5)
     assert item.C.at(3) == 6 and item.E._cells == {}
-    # a Reference is read from the object as it is: what it refers to in
-    # the ItemSpace is the object, not a handle
-    assert item.C.a is root.A
-    assert item.C.v.__self__ is root.A and item.C.v() == 2
+    # a Reference to a Space outside the ItemSpace is read as it is
+    assert item.C.out is model.Flat
 
     # a Space with several parameters
     model.Q._mx_set_item_cap(1)
@@ -4628,3 +4644,212 @@ def test_threads_that_keep_their_child_handles(tree, n_threads):
         futures = [pool.submit(chunk, k) for k in range(n_threads)]
         assert sum(future.result(timeout=120)
                    for future in futures) == N_TREE_POINTS
+
+
+# -- References that refer into the same ItemSpace
+
+def handle_ref(class_node, name):
+    """The last three statements of the property for a Reference."""
+    return [ast.unparse(node) for node in method(class_node, name).body[1:]]
+
+
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_the_handles_have_a_property_for_a_reference_into_the_itemspace(
+        tree):
+    """The path of the Reference, from the object and from the handle."""
+    handles = handle_classes(tree)
+
+    # to a Space: the handle of that Space, if the object has that Space
+    assert handle_ref(handles['_h_P'], 'short') == [
+        '_mx_ref = _self._mx_root.short',
+        'if _mx_ref is _self._mx_root.A:\n    return _self.A',
+        'return _mx_ref']
+    assert handle_ref(handles['_h_C'], 'a') == [
+        '_mx_ref = _self._mx_space.a',
+        'if _mx_ref is _self._mx_space._parent.A:\n'
+        '    return _self._parent.A',
+        'return _mx_ref']
+    assert handle_ref(handles['_h_A'], 'top') == [
+        '_mx_ref = _self._mx_space.top',
+        'if _mx_ref is _self._mx_space._parent:\n    return _self._parent',
+        'return _mx_ref']
+    # to a Cells: the method of the handle, compared by what it is bound to
+    assert handle_ref(handles['_h_P'], 'own') == [
+        '_mx_ref = _self._mx_root.own',
+        'if _mx_ref == _self._mx_root.val:\n    return _self.val',
+        'return _mx_ref']
+    assert handle_ref(handles['_h_C'], 'v') == [
+        '_mx_ref = _self._mx_space.v',
+        'if _mx_ref == _self._mx_space._parent.A.val:\n'
+        '    return _self._parent.A.val',
+        'return _mx_ref']
+    assert handle_ref(handles['_h_B'], 'up2') == [
+        '_mx_ref = _self._mx_space.up2',
+        'if _mx_ref == _self._mx_space._parent.val:\n'
+        '    return _self._parent.val',
+        'return _mx_ref']
+    # each checks the handle first, as every other member does
+    for name, ref in (('P', 'short'), ('P', 'own'), ('A', 'top'),
+                      ('B', 'up2'), ('C', 'a'), ('C', 'v')):
+        made = method(handles['_h_' + name], ref)
+        assert [ast.unparse(d) for d in made.decorator_list] == ['property']
+        assert ast.unparse(made.body[0]) == (
+            'if _self._mx_root._mx_gen != _self._mx_gen:\n'
+            '    raise _self._mx_stale()')
+
+    # none for a Reference that does not refer into the ItemSpace, nor
+    # for the References of the model
+    for name in ('_h_C', '_h_P', '_h_A'):
+        for ref in ('fixed', 'out', 'log'):
+            assert method(handles[name], ref) is None, (name, ref)
+
+
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_a_reference_into_the_itemspace_is_read_as_a_handle(tree):
+    """A Space as its handle, and a Cells as the method of a handle."""
+    model = tree.mx_model
+    model.P._mx_set_item_cap(2)
+    item = model.P[1]
+    root = item._mx_root
+
+    # the short name of a child Space, as lifelib's simplelife has ``pol``
+    short = item.short
+    assert type(short).__name__ == '_h_A'
+    assert short._mx_space is root.A and short._mx_up is item
+    assert (short.val(), short.B.val()) == (2, 1000)
+    # from a child Space to the one beside it: up to the handle of the
+    # ItemSpace, and down
+    beside = item.C.a
+    assert type(beside).__name__ == '_h_A'
+    assert beside._mx_space is root.A and beside._mx_up is item
+    # to the Space above, which is the ItemSpace: its handle
+    assert item.A.top is item
+    assert item.A.B._parent.top is item
+
+    # a Cells: the method of the handle of its Space
+    for cells, space, name, value in (
+            (item.C.v, root.A, 'val', 2), (item.A.B.up2, root.A, 'val', 2),
+            (item.own, root, 'val', 10)):
+        handle = cells.__self__
+        assert cells.__name__ == name
+        assert type(handle).__name__ == '_h_' + space._name
+        # the object of the Space that the handle is for
+        assert getattr(handle, '_mx_space', handle._mx_root) is space
+        assert cells() == value
+    assert item.own.__self__ is item
+    assert item.C.v.__self__._mx_space is root.A
+
+    # what does not refer into the ItemSpace is read as it is: the
+    # absolute Reference is to the child Space of ``P`` itself
+    assert item.C.fixed is model.P.A and item.C.fixed is not root.A
+    assert item.C.out is model.Flat
+    assert item.log is model.log and item.A.log is model.log
+
+    # in the objects the References are as they were: a formula reads
+    # the object, not a handle
+    assert root.short is root.A and root.C.a is root.A
+    assert root.A.top is root and root.C.v.__self__ is root.A
+    assert tree_values(model, 1) == expected_tree_values(1)
+
+
+@pytest.mark.parametrize('how', ['the cap', '_mx_clear_items()'])
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_what_was_read_through_a_reference_raises_once_discarded(tree, how):
+    """Where the object answered for other arguments, with no error."""
+    discarded = tree._mx_sys.ItemDiscardedError
+    model = tree.mx_model
+    model.P._mx_set_item_cap(1)
+
+    item = model.P[1]
+    short, beside, top = item.short, item.C.a, item.A.top
+    cells, own, up2 = item.C.v, item.own, item.A.B.up2
+    assert (short.val(), beside.at(1), top.val()) == (2, 101, 10)
+    assert (cells(), own(), up2()) == (2, 10, 2)
+    child = short._mx_space
+
+    if how == 'the cap':
+        assert model.P[2].short.val() == 3
+        assert child.val() == 3             # what the object answers now
+    else:
+        model.P._mx_clear_items()
+    del model.log[:]
+
+    calls = [lambda: short.val(), lambda: beside.at(1), lambda: top.val(),
+             cells, own, up2, lambda: short.i, lambda: beside.B,
+             lambda: item.short, lambda: item.own, lambda: item.C]
+    for call in calls:
+        with pytest.raises(discarded) as error:
+            call()
+        assert str(error.value) == STALE % 'P[1]'
+    assert model.log == []
+
+
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_a_cells_called_through_a_reference_marks_the_itemspace(tree):
+    """A request that would take its object raises, as through the name."""
+    in_use = tree._mx_sys.ItemInUseError
+    model = tree.mx_model
+    model.P._mx_set_item_cap(1)
+    item = model.P[1]
+
+    assert item.short.marked() is True and item.C.a.marked() is True
+    assert item._mx_root._mx_in_use is False
+    for space in (item.short, item.C.a):
+        with pytest.raises(in_use) as error:
+            space.next_val()
+        assert str(error.value) == (
+            'P[1] would be discarded to make room for P[2] while it is '
+            'being calculated: the cap is 1')
+    assert held_by_thread(model.P) == [1]
+    assert (item.short.i, item.short.val()) == (1, 2)
+
+
+@pytest.mark.parametrize('tree', ['on', 'on_noslots'], indirect=True)
+def test_a_reference_that_was_assigned_before_the_run(tree):
+    """The handle gives what the object has, as it is."""
+    model = tree.mx_model
+    model.P.C.a = model.Flat                # no longer into the ItemSpace
+    model.P._mx_set_item_cap(1)
+
+    for i in (1, 2):
+        item = model.P[i]
+        assert item.C.a is model.Flat and item._mx_root.C.a is model.Flat
+        # the others are as exported
+        assert type(item.short).__name__ == '_h_A'
+        assert item.C.v.__self__._mx_space is item._mx_root.A
+
+
+@pytest.mark.parametrize('tree', ['on', 'on_noslots'], indirect=True)
+def test_without_a_cap_a_reference_is_read_from_the_object(tree):
+    """No handle is involved, as for everything else without a cap."""
+    model = tree.mx_model
+    item = model.P[1]
+    assert type(item).__name__ == '_c_P'
+    assert item.short is item.A and item.C.a is item.A
+    assert item.A.top is item and item.C.v.__self__ is item.A
+    assert item.own() == 10 and item.own.__self__ is item
+
+
+def test_a_reference_to_what_was_deleted_gets_no_property(tmp_path):
+    """The export writes :obj:`None` for such a Reference, as before."""
+    m = mx.new_model('Gone')
+    p = m.new_space('P', formula='lambda i: None')
+    p.new_cells('val', formula='lambda: 10 * i')
+    p.new_cells('tmp', formula='lambda: 1')
+    child = p.new_space('A')
+    p.gone = p.tmp                      # to a Cells, and to a child Space,
+    p.lost = child                      # both of which are deleted
+    del p.tmp
+    del p.A
+    try:
+        Exporter(m, tmp_path / 'Gone_nomx', use_item_cap=True).export()
+    finally:
+        m.close()
+
+    source = (tmp_path / 'Gone_nomx' / '_mx_classes.py').read_text(
+        encoding='utf-8')
+    assert '_self.gone = None' in source and '_self.lost = None' in source
+    handle = {node.name: node for node in ast.parse(source).body
+              if isinstance(node, ast.ClassDef)}['_h_P']
+    assert method(handle, 'gone') is None and method(handle, 'lost') is None
+

@@ -1019,9 +1019,11 @@ class SpaceTranslator(ParentTranslator):
     # It has a method for each Cells of the Space, {methods}, which are
     # made from ``handle_method``, and a property for each child Space,
     # {children}, made from ``handle_child``: a child Space is read as a
-    # handle too. Anything else is read from the object: a Reference, a
-    # parameter, or a member of the Space class. The two names that would
-    # give away the object itself are the handle's own: ``_space`` is the
+    # handle too. So is what a Reference refers to in the same ItemSpace,
+    # by the properties of {refs}, made from ``handle_ref``. Anything else
+    # is read from the object: any other Reference, a parameter, or a
+    # member of the Space class. The two names that would give away the
+    # object itself are the handle's own: ``_space`` is the
     # handle, and ``_cells`` has its methods. A name that starts with two
     # underscores is one of Python's own and is not read from the object.
     # So a handle cannot be asked for an ItemSpace, and ``copy`` makes a
@@ -1067,7 +1069,7 @@ class SpaceTranslator(ParentTranslator):
                 raise {SELF}._mx_stale()
             return {{_mx_name: getattr({SELF}, _mx_name)
                     for _mx_name in _v_cells_names_{name}}}
-    {methods}{children}""")
+    {methods}{children}{refs}""")
 
     # Generated with the cap code, after the class of a Space below a
     # capped Space: the class of the handles of that Space. A child Space
@@ -1126,7 +1128,7 @@ class SpaceTranslator(ParentTranslator):
                 raise {SELF}._mx_stale()
             return {{_mx_name: getattr({SELF}, _mx_name)
                     for _mx_name in _v_cells_names_{name}}}
-    {methods}{children}""")
+    {methods}{children}{refs}""")
 
     # The method of a handle for one Cells. A call from outside the
     # ItemSpace comes through it, and marks the object as in use until it
@@ -1160,6 +1162,31 @@ class SpaceTranslator(ParentTranslator):
         if {SELF}._mx_root.{GEN_ATTR} != {SELF}.{GEN_ATTR}:
             raise {SELF}._mx_stale()
         return {module}.{HANDLE}({SELF}, {target}.{name})
+    """)
+
+    # The property of a handle for one Reference of its Space that refers
+    # to a Space or to a Cells of the same ItemSpace, such as a short name
+    # for a child Space. Read from the object, it would be the object of
+    # that Space, or a method of it, which the ItemSpace takes along when
+    # it is reused. The handle gives the handle of that Space instead, or
+    # the method of that handle for the Cells: {handle} is the path that
+    # ``ref_value`` writes, from this handle, where {object} is that path
+    # from the object, {target}.
+    #
+    # A Reference can be assigned before any run. So the property looks
+    # at what the object has: {same} is ``is`` for a Space and ``==`` for
+    # a Cells, whose method is made anew each time it is read. Anything
+    # else that the Reference was given is returned as it is.
+    handle_ref = textwrap.dedent("""\
+
+    @property
+    def {name}({SELF}):
+        if {SELF}._mx_root.{GEN_ATTR} != {SELF}.{GEN_ATTR}:
+            raise {SELF}._mx_stale()
+        _mx_ref = {target}.{name}
+        if _mx_ref {same} {object}:
+            return {handle}
+        return _mx_ref
     """)
 
     def __init__(self, parent: BaseParent, io_manager: DataManager,
@@ -1361,7 +1388,9 @@ class SpaceTranslator(ParentTranslator):
                     key_args=key_args % (SELF_NAME + '._mx_key'),
                     methods=self.handle_methods(trans, '_mx_root'),
                     children=self.handle_children(
-                        space, SELF_NAME + '._mx_root'))
+                        space, SELF_NAME + '._mx_root'),
+                    refs=self.handle_refs(
+                        space, space, SELF_NAME + '._mx_root'))
         else:
             itemspace_dict = ''
             itemspace_methods = ''
@@ -1384,7 +1413,9 @@ class SpaceTranslator(ParentTranslator):
                     HANDLE=HANDLE_CLS_PREFIX + space.name,
                     name=space.name,
                     methods=self.handle_methods(trans, target),
-                    children=self.handle_children(space, target))
+                    children=self.handle_children(space, target),
+                    refs=self.handle_refs(
+                        space, self.capped_root(space), target))
 
         # _mx_copy_params on the enclosing ItemSpace roots assigns their
         # parameters here as well. See inherited_param_names.
@@ -1457,6 +1488,44 @@ class SpaceTranslator(ParentTranslator):
                 HANDLE=HANDLE_CLS_PREFIX + name,
                 target=target)
             for name in self.space_names(space)), ' ' * 4)
+
+    def handle_refs(self, space: BaseSpace, root: BaseSpace, target):
+        """The properties of a class of handles for the References that
+        refer into the same ItemSpace.
+
+        ``space`` is the Space that the class is for, ``root`` the capped
+        Space whose ItemSpaces it is a part of, which is ``space`` itself
+        for the handle of an ItemSpace, and ``target`` the expression of
+        the object of ``space``. A Reference gets a property when
+        :meth:`ref_copies` makes it refer into each new ItemSpace: it is
+        not absolute, and it refers to ``root``, to a Space below it, or
+        to a Cells of one of them. Indented for the class, and empty for
+        a Space without such a Reference.
+        """
+        result = []
+        for name in self.ref_names(space):
+            value = space.refs[name]
+            if not (isinstance(value, (Cells, BaseSpace))
+                    and value._is_valid()):
+                continue
+            proxy = space._get_object(name, as_proxy=True)
+            if proxy.refmode not in ('auto', 'relative'):
+                continue        # ref_copies() leaves it as it is
+            if value._idtuple[:len(root._idtuple)] != root._idtuple:
+                continue        # it refers to something outside the ItemSpace
+
+            # The path that ref_value() writes, without its _self: up to
+            # a Space above, then down
+            path = self.ref_value(space, value)[len(SELF_NAME):]
+            result.append(self.handle_ref.format(
+                SELF=SELF_NAME, GEN_ATTR=GEN_ATTR,
+                name=name,
+                target=target,
+                same='==' if isinstance(value, Cells) else 'is',
+                object=target + path,
+                handle=SELF_NAME + path))
+
+        return textwrap.indent(''.join(result), ' ' * 4)
 
     def capped_root(self, space: BaseSpace):
         """The capped Space whose ItemSpaces ``space`` is a part of.
