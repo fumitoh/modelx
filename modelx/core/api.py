@@ -1662,6 +1662,11 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
       a class of its own. It cannot be asked for an ItemSpace, so
       ``Projection[1][5]`` raises :obj:`TypeError`, and it takes no
       assignment.
+    * A child Space that is read from a handle is a handle as well, at
+      any depth: ``Projection[i].Assumptions`` raises
+      ``ItemDiscardedError`` once ``Projection[i]`` is discarded, where
+      the object of the child Space would answer for other arguments.
+      Its ``_parent`` is the handle it was read from.
     * A discarded ItemSpace that is asked for again would be calculated
       again from the start, without notice. So the order of the
       requests is checked: a thread asks for the ItemSpaces of a Space
@@ -1682,7 +1687,9 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
       calculated, its ItemSpace is in use and cannot be discarded. A
       request that would discard it raises ``ItemInUseError``. A
       formula of one ItemSpace that reads other ItemSpaces of the same
-      Space therefore needs a cap that holds them all.
+      Space therefore needs a cap that holds them all. A Cells of a
+      child Space that is called through its handle marks the ItemSpace
+      in the same way.
     * ``del space[args]`` does nothing, for any arguments. A script that
       deletes each ItemSpace after use runs unchanged, and the Space
       still holds up to its cap. ``del`` does not make an ItemSpace
@@ -1771,18 +1778,16 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
     * A parameterized Space that has another parameterized Space below
       it, at any depth, cannot be exported with the option yet. The
       export raises :obj:`NotImplementedError`, and names the Space.
-    * A child Space that is read from a handle, such as
-      ``Projection[i].Assumptions``, is the object itself, and not a
-      handle yet. Once its ItemSpace is discarded it answers for other
-      arguments, with no error, so a script does not keep it. And a
-      Cells that is called on it does not mark its ItemSpace as in use.
     * A locked Space, and every Space below it, is exported without the
       code of the cap. It has its ItemSpaces as before, which the
       threads share, and takes no cap. A locked Space below a Space
       that has the code is cleared with its ItemSpace, as any other
       child Space is.
     * A formula that returns its own Space, ``_space``, gives its caller
-      the object of the ItemSpace, not a handle.
+      the object of the ItemSpace, not a handle. So does a Reference to
+      a Space or to a Cells of the same ItemSpace that is read from a
+      handle. Nothing checks such an object once its ItemSpace is
+      discarded.
     * The generated code is larger with the option, mostly by the class
       of the handles, which has a method for each Cells of its Space.
       The module of lifelib's ``BasicTerm_SC`` has 1,891 lines with the
