@@ -1783,7 +1783,6 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
       is the cap times the number of threads times the size of an
       ItemSpace, and arguments that a thread does not hold take longer
       as the cap grows.
-    * A model exported with the option runs on Python 3.8 and later.
     * Compiling a model exported with the option requires a
       `modelx-cython`_ later than v0.1.0.
 

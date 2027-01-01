@@ -179,8 +179,8 @@ Enhancements
   * A locked Space is exported without the code of the cap, and takes
     no cap.
   * The cap and the ordering check are set before any calculation.
-  * A model exported with the option runs on Python 3.8 and later, and
-    compiling it requires a modelx-cython later than v0.1.0.
+  * Compiling a model exported with the option requires a modelx-cython
+    later than v0.1.0.
 
   See *A cap on ItemSpaces* in :func:`~modelx.export_model` for the
   members, the rules and a sample for threads.
@@ -188,6 +188,13 @@ Enhancements
 
 Backward Incompatible Changes
 ==============================
+
+* modelx requires Python 3.10 or later, where it allowed Python 3.7
+  and later. It is tested on Python 3.10 to 3.14, on Linux, macOS and
+  Windows: the tests on Python 3.7 and 3.8 ended with v0.32.0, and
+  those on Python 3.9 after v0.33.0, when lifelib 0.17.3 began to
+  require Python 3.10. Python 3.9 reached its end of life in October
+  2025. ``pip`` on an older Python keeps to modelx v0.33.0.
 
 * A Cells of an ItemSpace or of a DynamicSpace is now a
   :class:`~modelx.core.cells.DynamicCells`, and the proxy of a
