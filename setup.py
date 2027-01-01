@@ -124,15 +124,6 @@ setup(
     # For example, if your package is for Python 3+ only, write:
     python_requires='>=3.10',
 
-    # List additional groups of dependencies here (e.g. development
-    # dependencies). You can install these using the following syntax,
-    # for example:
-    # $ pip install -e .[dev,tests]
-    # extras_require={
-    #     'dev': ['check-manifest'],
-    #     'tests': ['coverage'],
-    # },
-
     # If there are data files included in your packages that need to be
     # installed, specify them here.  If using Python 2.6 or less, then these
     # have to be included in MANIFEST.in as well.
