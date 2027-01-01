@@ -1017,13 +1017,15 @@ class SpaceTranslator(ParentTranslator):
     # ItemDiscardedError whatever it is asked for.
     #
     # It has a method for each Cells of the Space, {methods}, which are
-    # made from ``handle_method``. Anything else is read from the object:
-    # a Reference, a parameter, or a member of the Space class. The two
-    # names that would give away the object itself are the handle's own:
-    # ``_space`` is the handle, and ``_cells`` has its methods. A name that
-    # starts with two underscores is one of Python's own and is not read
-    # from the object. So a handle cannot be asked for an ItemSpace, and
-    # ``copy`` makes a second handle from the fields of the first.
+    # made from ``handle_method``, and a property for each child Space,
+    # {children}, made from ``handle_child``: a child Space is read as a
+    # handle too. Anything else is read from the object: a Reference, a
+    # parameter, or a member of the Space class. The two names that would
+    # give away the object itself are the handle's own: ``_space`` is the
+    # handle, and ``_cells`` has its methods. A name that starts with two
+    # underscores is one of Python's own and is not read from the object.
+    # So a handle cannot be asked for an ItemSpace, and ``copy`` makes a
+    # second handle from the fields of the first.
     #
     # The slots are declared whatever ``use_slots`` is. A handle then
     # refuses an assignment, which would otherwise stay on the handle and
@@ -1065,13 +1067,74 @@ class SpaceTranslator(ParentTranslator):
                 raise {SELF}._mx_stale()
             return {{_mx_name: getattr({SELF}, _mx_name)
                     for _mx_name in _v_cells_names_{name}}}
-    {methods}""")
+    {methods}{children}""")
+
+    # Generated with the cap code, after the class of a Space below a
+    # capped Space: the class of the handles of that Space. A child Space
+    # is part of its ItemSpace, and its object is reused with it. So what
+    # a handle gives for a child Space is a handle as well, which a handle
+    # of this class is: for the child Space of one ItemSpace, as long as
+    # the object of that ItemSpace has the generation it had.
+    #
+    # It is made from the handle it is read from, ``up``, and takes the
+    # object of the ItemSpace and the generation from it. ``_mx_space`` is
+    # the object of its own Space, whose Cells its methods call, and a call
+    # marks the ItemSpace as in use, not the child Space: it is the
+    # ItemSpace that a request may reuse. The rest is as in the handle of
+    # an ItemSpace, and ``_parent`` is its own as well: it is the handle
+    # above, where the object would give the object of the Space above.
+    handle_class_below = textwrap.dedent("""\
+
+
+    # What the handle of an ItemSpace gives for {name}, which is below
+    # the ItemSpace: it raises ItemDiscardedError once that is discarded.
+    class {HANDLE}:
+
+        __slots__ = ('_mx_up', '_mx_space', '_mx_root', '{GEN_ATTR}')
+
+        def __init__({SELF}, up, space):
+            {SELF}._mx_up = up
+            {SELF}._mx_space = space
+            {SELF}._mx_root = up._mx_root
+            {SELF}.{GEN_ATTR} = up.{GEN_ATTR}
+
+        def _mx_stale({SELF}):
+            return {SELF}._mx_up._mx_stale()
+
+        def __getattr__({SELF}, name):
+            if name.startswith('__'):
+                raise AttributeError(name)      # one of Python's own names
+            if {SELF}._mx_root.{GEN_ATTR} != {SELF}.{GEN_ATTR}:
+                raise {SELF}._mx_stale()
+            return getattr({SELF}._mx_space, name)
+
+        @property
+        def _space({SELF}):
+            if {SELF}._mx_root.{GEN_ATTR} != {SELF}.{GEN_ATTR}:
+                raise {SELF}._mx_stale()
+            return {SELF}
+
+        @property
+        def _parent({SELF}):
+            if {SELF}._mx_root.{GEN_ATTR} != {SELF}.{GEN_ATTR}:
+                raise {SELF}._mx_stale()
+            return {SELF}._mx_up
+
+        @property
+        def _cells({SELF}):
+            if {SELF}._mx_root.{GEN_ATTR} != {SELF}.{GEN_ATTR}:
+                raise {SELF}._mx_stale()
+            return {{_mx_name: getattr({SELF}, _mx_name)
+                    for _mx_name in _v_cells_names_{name}}}
+    {methods}{children}""")
 
     # The method of a handle for one Cells. A call from outside the
     # ItemSpace comes through it, and marks the object as in use until it
     # returns. The Cells of the object call each other on the object
     # itself, as without a cap. A call that comes through the handle while
-    # the object is in use leaves the mark as it found it.
+    # the object is in use leaves the mark as it found it. {target} is the
+    # object whose Cells is called: that of the ItemSpace, or that of the
+    # Space below it that the handle is for.
     handle_method = textwrap.dedent("""\
 
     def {name}({params}):
@@ -1081,9 +1144,22 @@ class SpaceTranslator(ParentTranslator):
         _mx_in_use = _mx_root._mx_in_use
         _mx_root._mx_in_use = True
         try:
-            return _mx_root.{name}({args})
+            return {target}.{name}({args})
         finally:
             _mx_root._mx_in_use = _mx_in_use
+    """)
+
+    # The property of a handle for one child Space of its Space: a new
+    # handle of the class of that child Space, made from this one.
+    # {target} is the object that has the child Space, as above, and
+    # {module} the module of the classes of the child Spaces.
+    handle_child = textwrap.dedent("""\
+
+    @property
+    def {name}({SELF}):
+        if {SELF}._mx_root.{GEN_ATTR} != {SELF}.{GEN_ATTR}:
+            raise {SELF}._mx_stale()
+        return {module}.{HANDLE}({SELF}, {target}.{name})
     """)
 
     def __init__(self, parent: BaseParent, io_manager: DataManager,
@@ -1276,21 +1352,16 @@ class SpaceTranslator(ParentTranslator):
                     key_args=key_args % '_mx_key',
                     names=repr(tuple(attrs.params)))
 
-                # A method of the handle for each Cells, cached or not
-                handle_methods = [
-                    self.handle_method.format(
-                        SELF=SELF_NAME, GEN_ATTR=GEN_ATTR,
-                        name=func.name,
-                        params=', '.join(
-                            filter(None, [SELF_NAME, func.param_str])),
-                        args=func.arg_str)
-                    for func in trans.func_attrs.values()]
+                # A method of the handle for each Cells, cached or not,
+                # and a property for each child Space
                 handle_class = self.handle_class.format(
                     SELF=SELF_NAME, GEN_ATTR=GEN_ATTR,
                     HANDLE=handle,
                     name=space.name,
                     key_args=key_args % (SELF_NAME + '._mx_key'),
-                    methods=textwrap.indent(''.join(handle_methods), ' ' * 4))
+                    methods=self.handle_methods(trans, '_mx_root'),
+                    children=self.handle_children(
+                        space, SELF_NAME + '._mx_root'))
         else:
             itemspace_dict = ''
             itemspace_methods = ''
@@ -1306,6 +1377,14 @@ class SpaceTranslator(ParentTranslator):
                     cache_assigns=textwrap.indent(
                         "\n".join(cache_assigns) or 'pass', ' ' * 4)
                 ).rstrip() + "\n"
+                # and what a handle gives for it is a handle of this class
+                target = SELF_NAME + '._mx_space'
+                handle_class = self.handle_class_below.format(
+                    SELF=SELF_NAME, GEN_ATTR=GEN_ATTR,
+                    HANDLE=HANDLE_CLS_PREFIX + space.name,
+                    name=space.name,
+                    methods=self.handle_methods(trans, target),
+                    children=self.handle_children(space, target))
 
         # _mx_copy_params on the enclosing ItemSpace roots assigns their
         # parameters here as well. See inherited_param_names.
@@ -1343,6 +1422,41 @@ class SpaceTranslator(ParentTranslator):
             result.insert(0, "# Space assignments")
 
         return "\n".join(result)
+
+    def handle_methods(self, trans, target):
+        """The methods of a class of handles, one for each Cells.
+
+        ``trans`` has the Cells of the Space, cached or not, and
+        ``target`` is the expression of the object whose Cells a method
+        calls. Indented for the class.
+        """
+        return textwrap.indent(''.join(
+            self.handle_method.format(
+                SELF=SELF_NAME, GEN_ATTR=GEN_ATTR,
+                name=func.name,
+                params=', '.join(filter(None, [SELF_NAME, func.param_str])),
+                args=func.arg_str,
+                target=target)
+            for func in trans.func_attrs.values()), ' ' * 4)
+
+    def handle_children(self, space: BaseSpace, target):
+        """The properties of a class of handles, one for each child Space.
+
+        ``space`` is the Space that the class is for, and ``target`` the
+        expression of its object. The class of the handles of a child
+        Space is beside the class of that Space, in the module that
+        :meth:`space_assigns` takes the class from. Indented for the
+        class, and empty for a Space without child Spaces.
+        """
+        module = SPACE_PKG_PREFIX + space.name + '.' + SPACE_MODULE
+        return textwrap.indent(''.join(
+            self.handle_child.format(
+                SELF=SELF_NAME, GEN_ATTR=GEN_ATTR,
+                name=name,
+                module=module,
+                HANDLE=HANDLE_CLS_PREFIX + name,
+                target=target)
+            for name in self.space_names(space)), ' ' * 4)
 
     def capped_root(self, space: BaseSpace):
         """The capped Space whose ItemSpaces ``space`` is a part of.
