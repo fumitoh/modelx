@@ -100,9 +100,101 @@ Enhancements
   exported package, so no generated class changes, and a model compiled
   by modelx-cython has it as well. See :func:`~modelx.export_model`.
 
+* :meth:`Model.export <modelx.core.model.Model.export>` and
+  :func:`~modelx.export_model` have a new option, ``use_item_cap``.
+  It exports the model with the code of a cap on the ItemSpaces of its
+  parameterized Spaces, so that a run over many model points takes a
+  bounded amount of memory. An exported model keeps every ItemSpace
+  that it creates, and a script that asks for ``Projection[i]`` for one
+  ``i`` after another had to delete each of them after use. With the
+  option, the script sets a cap in the exported model, by
+  ``Projection._mx_set_item_cap(n)``:
+
+  * Each thread then holds at most ``n`` ItemSpaces of the Space. For
+    the next arguments the object of the oldest one is emptied and used
+    again, so no object is created and released for each model point.
+  * ``Projection[i]`` returns a handle, which raises
+    ``ItemDiscardedError`` once its ItemSpace is discarded, where the
+    object would answer for other arguments.
+  * A discarded ItemSpace that is asked for again raises
+    ``ItemDiscardedError`` too, where it would be calculated again
+    without notice: a thread asks for the ItemSpaces of a Space in one
+    direction. ``space._mx_set_item_order(order)`` sets which
+    parameters are checked, or turns the check off.
+  * ``del space[args]`` does nothing under a cap, so a script that
+    deletes each ItemSpace after use runs unchanged.
+  * The cap is a setting of the run. A Space without one works as it
+    does in a model exported without the option, and the option is off
+    by default, which leaves the generated code as it was.
+
+  The exported ``BasicTerm_SC`` of lifelib 0.17.5, over 2,000 model
+  points on CPython 3.13.18, with ``Projection[i].pv_net_cf()`` for
+  each, and the same model compiled by modelx-cython:
+
+  .. list-table::
+     :header-rows: 1
+
+     * -
+       - Exported, per point
+       - Exported, memory held
+       - Compiled, per point
+       - Compiled, memory held
+     * - Without the option, each point deleted after use
+       - 940 µs
+       -
+       - 94 µs
+       -
+     * - Without the option, no point deleted
+       -
+       - 373 MB
+       -
+       - 75.8 MB
+     * - A cap of 1
+       - 864 µs
+       - 0.1 MB
+       - 84 µs
+       - 0.1 MB
+     * - A cap of 10
+       - 876 µs
+       - 1.9 MB
+       - 84 µs
+       - 0.5 MB
+     * - A cap of 1,000
+       - 926 µs
+       - 187 MB
+       - 96 µs
+       - 38.1 MB
+
+  The smallest cap that the formulas need is the one to choose. A
+  request for arguments that the thread does not hold takes longer as
+  the cap grows: in the compiled model 0.7 µs at a cap of 1, 1.5 µs at
+  1,000 and 6.1 µs at 10,000. A Cells that a script calls through a
+  handle takes about 30 ns more there than on the object.
+
+  What to keep in mind:
+
+  * A parameterized Space that has a Space below it, a child Space or
+    another parameterized Space, cannot be exported with the option
+    yet: the export raises :obj:`NotImplementedError`.
+  * A locked Space is exported without the code of the cap, and takes
+    no cap.
+  * The cap and the ordering check are set before any calculation.
+  * Compiling a model exported with the option requires a modelx-cython
+    later than v0.1.0.
+
+  See *A cap on ItemSpaces* in :func:`~modelx.export_model` for the
+  members, the rules and a sample for threads.
+
 
 Backward Incompatible Changes
 ==============================
+
+* modelx requires Python 3.10 or later, where it allowed Python 3.7
+  and later. It is tested on Python 3.10 to 3.14, on Linux, macOS and
+  Windows: the tests on Python 3.7 and 3.8 ended with v0.32.0, and
+  those on Python 3.9 after v0.33.0, when lifelib 0.17.3 began to
+  require Python 3.10. Python 3.9 reached its end of life in October
+  2025. ``pip`` on an older Python keeps to modelx v0.33.0.
 
 * A Cells of an ItemSpace or of a DynamicSpace is now a
   :class:`~modelx.core.cells.DynamicCells`, and the proxy of a

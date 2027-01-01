@@ -1430,7 +1430,8 @@ def handle_formula_error(handle=None):
     return _system.executor.is_formula_error_handled
 
 
-def export_model(model, path, use_slots=True, locked_spaces=None):
+def export_model(model, path, use_slots=True, locked_spaces=None,
+                 use_item_cap=False):
     """Export a given model as a self-contained Python package.
 
     This function exports the provided ``model`` as a Python package.
@@ -1528,6 +1529,11 @@ def export_model(model, path, use_slots=True, locked_spaces=None):
     object beside the Cells, the References and the Spaces of the model,
     none of which can have a name that starts with an underscore.
 
+    A Space that has a cap, which the option ``use_item_cap`` makes
+    possible, discards its oldest ItemSpaces by itself, and both
+    ``del space[args]`` and ``space._mx_clear_items()`` work differently
+    there: see *A cap on ItemSpaces* below.
+
     **Free threading**
 
     The exported model can be used from several threads at once on a
@@ -1572,7 +1578,8 @@ def export_model(model, path, use_slots=True, locked_spaces=None):
       under the lock only while called from a locked Cells.
     * ``del space[args]`` on an ItemSpace is not safe while other threads
       call that Space, as before, and neither is
-      ``space._mx_clear_items()``.
+      ``space._mx_clear_items()``. On a Space that has a cap both are
+      safe, because each thread then has its own ItemSpaces.
     * A locked Space below a parameterized Space that is not locked is
       copied into each of its ItemSpaces, and each copy calculates its
       Cells once. The export warns about such lists.
@@ -1589,6 +1596,196 @@ def export_model(model, path, use_slots=True, locked_spaces=None):
     * Compiling a model exported with ``locked_spaces`` requires
       `modelx-cython`_ v0.1.0 or later.
 
+    **A cap on ItemSpaces**
+
+    A run over many model points asks a parameterized Space for one
+    ItemSpace after another, such as ``Projection[i]`` for each model
+    point ``i``, and the exported model keeps every one of them. Pass
+    ``use_item_cap=True`` to export the model with the code of a *cap*,
+    a limit on the number of ItemSpaces that a Space holds. At its cap
+    a Space creates no object for the next ItemSpace: it empties the
+    object of its oldest one and gives that object the new arguments.
+    The memory of the run then stays within the cap, and no object is
+    created and released for each model point.
+
+    The cap is a setting of the run, not of the export, and a Space has
+    none until a script sets one::
+
+        from BasicTerm_SC_nomx import mx_model as m
+
+        m.Projection._mx_set_item_cap(1)    # before any calculation
+        total = 0
+        for i in range(10000):
+            total += m.Projection[i].pv_net_cf()
+
+    A Space without a cap works as it does in a model exported without
+    the option. The members that a script uses are on every Space of
+    every exported model, so a script written for a cap runs on any
+    export up to where it sets one:
+
+    * ``space._mx_set_item_cap(cap)`` sets the cap of a parameterized
+      Space, a positive integer, and :obj:`None` removes it. Any other
+      value raises :obj:`ValueError`. ``space._mx_item_cap`` reads the
+      cap.
+    * ``space._mx_set_item_order(order)`` sets the ordering check that
+      is described below, and ``space._mx_item_order`` reads it.
+    * ``space._mx_clear_items()`` deletes the ItemSpaces of the Space.
+
+    On a Space that has no cap to set, ``_mx_item_cap`` is :obj:`None`,
+    ``_mx_item_order`` is :obj:`False`, and the two methods that set
+    them raise :obj:`RuntimeError`. That is so for a Space without
+    parameters, for a locked Space, and for every Space of a model
+    exported without the option.
+
+    Under a cap:
+
+    * Each thread has its own ItemSpaces of the Space, up to the cap,
+      and ``space[args]`` finds only those of the thread that calls it.
+      Two threads that ask for the same arguments each create and
+      calculate an ItemSpace, so a script gives each set of arguments
+      to one thread.
+    * When a thread holds as many ItemSpaces as the cap, arguments that
+      it does not hold take the object of the ItemSpace that the thread
+      created first. The values in that object are cleared, and its
+      ItemSpace is *discarded*. It is the oldest that goes, not the one
+      that was used least recently.
+    * ``space[args]`` returns a *handle* of the ItemSpace, not the
+      object itself, which the next arguments may be given. A handle
+      has the Cells of the Space as its methods, and reads the
+      parameters and the References from the ItemSpace, so
+      ``Projection[i].pv_net_cf()`` works as before. Once its ItemSpace
+      is discarded, a handle raises ``ItemDiscardedError`` where the
+      object would answer for other arguments. A handle is an object of
+      a class of its own. It cannot be asked for an ItemSpace, so
+      ``Projection[1][5]`` raises :obj:`TypeError`, and it takes no
+      assignment.
+    * A discarded ItemSpace that is asked for again would be calculated
+      again from the start, without notice. So the order of the
+      requests is checked: a thread asks for the ItemSpaces of a Space
+      in one direction, upwards or downwards, whichever way its first
+      step goes. Arguments that the thread does not hold, and that do
+      not lie beyond those of the ItemSpace it created last, raise
+      ``ItemDiscardedError``. The check cannot tell an ItemSpace that
+      was discarded from one that was skipped: after ``Projection[1]``,
+      ``Projection[2]`` and ``Projection[10]``, ``Projection[5]``
+      raises as well.
+    * So each ItemSpace has to give everything in one visit. A total
+      that goes over the model points again for each period, such as
+      ``sum(Projection[i].net_cf(t) for i in points)`` for each ``t``,
+      asks for every ItemSpace once for each period. Sum a Cells that
+      returns all the values of a model point, or set a cap that holds
+      all the model points of such a total.
+    * While a Cells that is called through a handle is being
+      calculated, its ItemSpace is in use and cannot be discarded. A
+      request that would discard it raises ``ItemInUseError``. A
+      formula of one ItemSpace that reads other ItemSpaces of the same
+      Space therefore needs a cap that holds them all.
+    * ``del space[args]`` does nothing, for any arguments. A script that
+      deletes each ItemSpace after use runs unchanged, and the Space
+      still holds up to its cap. ``del`` does not make an ItemSpace
+      calculate again there: ``space._mx_clear_items()`` does.
+    * ``space._mx_clear_items()`` discards every ItemSpace that the
+      calling thread holds, and the ordering check starts afresh. It
+      raises ``ItemInUseError`` when one of them is in use. The objects
+      are released when the garbage collector of Python runs, so a
+      script that calls it again and again under a large cap calls
+      :func:`gc.collect` after it.
+
+    With several parameters, the ordering check compares the arguments
+    as the counters of nested loops, the first parameter being the
+    outermost loop, and each parameter runs in the direction of its own
+    first step. ``space._mx_set_item_order(order)`` takes:
+
+    * :obj:`True`, the default: every parameter is checked, in the
+      order in which the Space has them. ``_mx_item_order`` then reads
+      the tuple of their names.
+    * A tuple of parameter names, the outermost loop first, such as
+      ``("scen", "point_id")`` for ``Projection[point_id, scen]`` in a
+      run that has the scenarios as its outer loop. A parameter that is
+      left out is not checked: ItemSpaces that differ only in it can be
+      asked for in any order, and one that was discarded is calculated
+      again.
+    * :obj:`False`: no check.
+
+    The arguments of a checked parameter have to be comparable with
+    each other: where they are not, the request raises :obj:`TypeError`.
+    It is their values that are ordered, not the order in which a table
+    lists them.
+
+    The two errors are classes of the ``_mx_sys`` module of the exported
+    package, and each package has its own::
+
+        from BasicTerm_SC_nomx._mx_sys import (
+            ItemDiscardedError, ItemInUseError)
+
+    ``ItemDiscardedError`` is a :obj:`LookupError`, and
+    ``ItemInUseError`` a :obj:`RuntimeError`.
+
+    With threads, the cap is set before they start, and each model
+    point is calculated by one thread. Here a pool of four threads
+    calculates blocks of 64 model points, and the script adds the
+    values in the order of the model points, so the total is the one
+    of a loop on one thread::
+
+        from concurrent.futures import ThreadPoolExecutor
+        from BasicTerm_SC_nomx import mx_model as m
+
+        proj = m.Projection
+        proj._mx_set_item_cap(1)        # one ItemSpace for each thread
+        n_points = 10000
+
+        def values(start):              # runs on a thread of the pool
+            stop = min(start + 64, n_points)
+            return [proj[i].pv_net_cf() for i in range(start, stop)]
+
+        total = 0
+        with ThreadPoolExecutor(4) as pool:
+            for block in pool.map(values, range(0, n_points, 64)):
+                for value in block:
+                    total += value
+
+    The model of this script is exported with
+    ``use_item_cap=True, locked_spaces=["Data"]``: every thread reads
+    ``Data``, and each has its own ItemSpaces of ``Projection``. Each
+    thread of the pool takes its blocks in rising order, so the
+    ordering check passes.
+
+    Three rules are stated here only. The exported model does not
+    check them:
+
+    * Set the cap and the ordering check before any calculation, that
+      is, before any Cells is calculated and any ItemSpace is created.
+      A later change discards nothing, so a Space can then hold more
+      ItemSpaces than its cap.
+    * Assign a Reference of a Space only before any calculation. The
+      object of an ItemSpace keeps the References that it was created
+      with when it is given other arguments.
+    * Do not assign a Reference of the model in the exported model.
+      Change it in the modelx model, and export again.
+
+    Limitations to keep in mind:
+
+    * A parameterized Space that has a Space below it, a child Space or
+      another parameterized Space, cannot be exported with the option
+      yet. The export raises :obj:`NotImplementedError`, and names the
+      Space.
+    * A locked Space, and every Space below it, is exported without the
+      code of the cap. It has its ItemSpaces as before, which the
+      threads share, and takes no cap.
+    * A formula that returns its own Space, ``_space``, gives its caller
+      the object of the ItemSpace, not a handle.
+    * The generated code is larger with the option, mostly by the class
+      of the handles, which has a method for each Cells of its Space.
+      The module of lifelib's ``BasicTerm_SC`` has 1,891 lines with the
+      option and 1,268 without it.
+    * Choose the smallest cap that the formulas need: 1 for a run that
+      finishes each model point before it asks for the next. The memory
+      is the cap times the number of threads times the size of an
+      ItemSpace, and arguments that a thread does not hold take longer
+      as the cap grows.
+    * Compiling a model exported with the option requires a
+      `modelx-cython`_ later than v0.1.0.
+
     .. _modelx-cython: https://github.com/fumitoh/modelx-cython
 
     Args:
@@ -1601,6 +1798,9 @@ def export_model(model, path, use_slots=True, locked_spaces=None):
             (``"Parent.Child"`` for a nested Space) or Space objects. Each
             listed Space is locked together with the Spaces below it.
             Defaults to :obj:`None`, which locks no Space.
+        use_item_cap(:obj:`bool`, optional): Whether the code of the cap
+            described above is generated, for every parameterized Space
+            that is not locked. Defaults to :obj:`False`.
 
     .. seealso:: :meth:`~modelx.core.model.Model.export`
     .. versionadded:: 0.22.0
@@ -1608,11 +1808,13 @@ def export_model(model, path, use_slots=True, locked_spaces=None):
         The ``use_slots`` and ``locked_spaces`` parameters are added, and
         the generated Space classes declare ``__slots__`` by default.
     .. versionchanged:: 0.34.0
-        The Spaces of the exported model have ``_mx_clear_items()``.
+        The Spaces of the exported model have ``_mx_clear_items()``, and
+        the ``use_item_cap`` parameter is added.
     """
     from ..export.exporter import Exporter
     Exporter(model, path, use_slots=use_slots,
-             locked_spaces=locked_spaces).export()
+             locked_spaces=locked_spaces,
+             use_item_cap=use_item_cap).export()
 
 
 def _new_cells_keep_source(space, formula):

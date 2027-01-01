@@ -237,8 +237,8 @@ class Exporter:
         self.path = pathlib.Path(path)
         self.use_slots = use_slots
         self.locked_spaces = resolve_locked_spaces(model, locked_spaces)
-        # Whether the cap code is generated. Model.export and export_model
-        # do not have the parameter yet: the cap is not complete.
+        # Whether the cap code is generated: the option of the same name
+        # of Model.export and export_model.
         self.use_item_cap = bool(use_item_cap)
         if self.use_item_cap:
             check_item_cap_spaces(model, self.locked_spaces)

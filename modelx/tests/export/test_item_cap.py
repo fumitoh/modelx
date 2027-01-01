@@ -16,11 +16,11 @@ A script written for a model with a cap therefore runs on any export, up to
 the point where it sets one. ``_mx_clear_items()`` is of use on its own: an
 exported model had only ``del space[args]``, which deletes one ItemSpace.
 
-The code of the cap itself is generated only when the ``Exporter`` is given
-``use_item_cap=True``. The switch is internal for now: ``Model.export`` and
-``export_model`` do not have it. A model whose parameterized Space has a
-Space below it is refused with the switch on. So far the switch gives the
-class of a parameterized Space:
+The code of the cap itself is generated only with ``use_item_cap=True``,
+an option of ``Model.export`` and ``export_model`` that they pass on to the
+``Exporter``. Most tests here give it to the ``Exporter`` themselves. A
+model whose parameterized Space has a Space below it is refused with the
+option on. The option gives the class of a parameterized Space:
 
 * ``_mx_clear()``, which empties the values of the Cells of one object,
   and a generation that ``_mx_clear()`` raises;
@@ -56,10 +56,12 @@ import copy
 import importlib
 import inspect
 import itertools
+import json
 import pathlib
 import pickle
 import random
 import re
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -67,8 +69,9 @@ import pytest
 
 import modelx as mx
 from modelx.export.exporter import Exporter
-from test_locked_spaces import import_export
-from test_slots import generated_modules
+from test_locked_spaces import (
+    import_export, normalise, GOLDEN_FILE as DEFAULT_GOLDEN_FILE)
+from test_slots import generated_modules, BYTE_IDENTICAL_MODELS
 
 
 LOCKED = ['P', 'Flat', 'Outer']
@@ -175,7 +178,7 @@ def test_every_space_has_the_members(exported):
         assert 'no ordering check to set' in str(order_error.value), label
         for error in (cap_error, order_error):
             for reason in ('it has no parameters', 'it is locked',
-                           'exported without the cap code'):
+                           'exported without use_item_cap=True'):
                 assert reason in str(error.value), label
 
         # nothing was set by the attempts
@@ -594,17 +597,226 @@ def slots(class_node):
     return None
 
 
-def test_switch_is_internal():
-    """Off by default, and not in ``Model.export`` or ``export_model`` yet.
+# The two public functions that take the option, as calls of one form.
+PUBLIC = {
+    'Model.export': lambda model, path, **kwargs: model.export(path, **kwargs),
+    'export_model': mx.export_model,
+}
 
-    The cap is not complete, so only the ``Exporter`` takes the switch. The
-    pull request that makes the option public removes the second half.
-    """
-    param = inspect.signature(Exporter.__init__).parameters['use_item_cap']
-    assert param.default is False
+
+def test_the_option_is_public_and_off_by_default():
+    """``Model.export`` and ``export_model`` have it, after their others."""
+    for api in (Exporter.__init__, mx.export_model,
+                mx.core.model.Model.export):
+        param = inspect.signature(api).parameters['use_item_cap']
+        assert param.default is False
+        assert param.kind is param.POSITIONAL_OR_KEYWORD
 
     for api in (mx.export_model, mx.core.model.Model.export):
-        assert 'use_item_cap' not in inspect.signature(api).parameters
+        names = list(inspect.signature(api).parameters)
+        assert names[-3:] == ['use_slots', 'locked_spaces', 'use_item_cap']
+        # documented among the arguments, and as added in this version
+        doc = inspect.getdoc(api)
+        args = doc[doc.index('Args:'):]
+        assert re.search(r'^ +use_item_cap\(:obj:`bool`, optional\): ',
+                         args, re.M)
+        assert re.search(
+            r'versionchanged:: 0\.34\.0\n(.*\n)*?.*``use_item_cap``', args)
+
+    # and export_model has the section that says what the option gives
+    assert '**A cap on ItemSpaces**' in inspect.getdoc(mx.export_model)
+
+
+def package_files(root):
+    """The generated modules of a package and its ``_mx_sys.py``, by path."""
+    return {path.relative_to(root).as_posix(): path.read_bytes()
+            for path in generated_modules(root) + [root / '_mx_sys.py']}
+
+
+@pytest.mark.parametrize('variant', list(SWITCHED))
+@pytest.mark.parametrize('api', list(PUBLIC))
+def test_the_public_option_is_that_of_the_exporter(
+        switch_sample, tmp_path, api, variant):
+    """Both functions pass the option on, beside their other options."""
+    on = SWITCHED[variant]
+    off = {key: value for key, value in on.items() if key != 'use_item_cap'}
+
+    Exporter(switch_sample, tmp_path / 'exporter_on', **on).export()
+    Exporter(switch_sample, tmp_path / 'exporter_off', **off).export()
+    PUBLIC[api](switch_sample, tmp_path / 'on', **on)
+    PUBLIC[api](switch_sample, tmp_path / 'off', use_item_cap=False, **off)
+    PUBLIC[api](switch_sample, tmp_path / 'absent', **off)
+
+    with_option = package_files(tmp_path / 'exporter_on')
+    without = package_files(tmp_path / 'exporter_off')
+    assert with_option != without
+    assert package_files(tmp_path / 'on') == with_option
+    assert package_files(tmp_path / 'off') == without
+    assert package_files(tmp_path / 'absent') == without
+
+
+def import_module_from(root, name):
+    """Import the package ``name`` that is in ``root``, afresh."""
+    sys.path.insert(0, str(root))
+    try:
+        for mod in list(sys.modules):
+            if mod == name or mod.startswith(name + '.'):
+                del sys.modules[mod]
+        return importlib.import_module(name)
+    finally:
+        sys.path.pop(0)
+
+
+@pytest.mark.parametrize('api', list(PUBLIC))
+def test_the_public_option_in_a_run(switch_sample, tmp_path, api):
+    """A model exported by a public function takes a cap, and bounds a run."""
+    PUBLIC[api](switch_sample, tmp_path / 'ItemCapPublic', use_item_cap=True)
+    PUBLIC[api](switch_sample, tmp_path / 'ItemCapPlain')
+    package, plain = [
+        import_module_from(tmp_path, name)
+        for name in ('ItemCapPublic', 'ItemCapPlain')]
+
+    space = package.mx_model.P
+    space._mx_set_item_cap(1)
+    assert space._mx_item_cap == 1
+
+    total, kept = 0, []
+    for i in range(50):
+        handle = space[i]
+        total += handle.val() + handle.at(2)
+        kept.append(handle)
+    assert total == sum(
+        plain.mx_model.P[i].val() + plain.mx_model.P[i].at(2)
+        for i in range(50))
+
+    # one object served the fifty keys, and only the last handle answers
+    assert len({id(handle._mx_root) for handle in kept}) == 1
+    assert type(kept[0]).__name__ == '_h_P'
+    assert kept[-1].val() == 490
+    with pytest.raises(package._mx_sys.ItemDiscardedError):
+        kept[0].val()
+    with pytest.raises(package._mx_sys.ItemDiscardedError):
+        space[10]
+
+    # the model exported without the option has no cap to set
+    with pytest.raises(RuntimeError, match='without use_item_cap=True'):
+        plain.mx_model.P._mx_set_item_cap(1)
+    assert type(plain.mx_model.P[0]).__name__ == '_c_P'
+
+
+@pytest.mark.parametrize('api', list(PUBLIC))
+def test_the_public_option_refuses_a_tree(tmp_path, api):
+    """As the ``Exporter`` does, before anything is written."""
+    m = tree_model('Tree', plain=True)
+    try:
+        with pytest.raises(NotImplementedError, match='child Spaces yet'):
+            PUBLIC[api](m, tmp_path / 'refused', use_item_cap=True)
+        assert not (tmp_path / 'refused').exists()
+
+        PUBLIC[api](m, tmp_path / 'Tree_public_off')
+        assert (tmp_path / 'Tree_public_off' / '_mx_sys.py').exists()
+    finally:
+        m.close()
+
+
+# ---------------------------------------------------------------------------
+# The output with the option on, held by a golden file of its own
+
+sample_dir = pathlib.Path(__file__).parent / 'samples'
+GOLDEN_FILE = sample_dir / 'golden_exports_item_cap.json'
+
+
+def option_outputs(name, root):
+    """What the sample model ``name`` gives with the option on.
+
+    A dict like that of the golden files: the text of each generated
+    module by ``<model>/<slots or noslots>/<path>``, or the message of the
+    refusal by ``<model>/refused`` where the model cannot be exported with
+    the option.
+    """
+    outputs = {}
+    m = mx.read_model(sample_dir / name)
+    try:
+        for use_slots in (True, False):
+            tag = 'slots' if use_slots else 'noslots'
+            out = root / name / tag
+            try:
+                m.export(out, use_slots=use_slots, use_item_cap=True)
+            except NotImplementedError as error:
+                assert not out.exists()
+                outputs[name + '/refused'] = str(error)
+                continue
+            for path in generated_modules(out):
+                key = '/'.join([name, tag, path.relative_to(out).as_posix()])
+                outputs[key] = normalise(path.read_text(encoding='utf-8'))
+    finally:
+        m.close()
+    return outputs
+
+
+def regenerate_golden():
+    """Rewrite the golden file of the option from the current exporter.
+
+    Only meant to be run with an exporter whose output with the option is
+    known to be right; the test below then holds every later change to
+    it. The file has the modules that the option changes, and the message
+    for each sample model that it refuses. A module that it leaves as it
+    is stays in the golden file of the default output.
+    """
+    default = json.loads(DEFAULT_GOLDEN_FILE.read_text(encoding='utf-8'))
+    golden = {}
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in BYTE_IDENTICAL_MODELS:
+            for key, text in option_outputs(name, pathlib.Path(tmp)).items():
+                if default.get(key) != text:
+                    golden[key] = text
+    GOLDEN_FILE.write_text(json.dumps(golden, indent=1, sort_keys=True) + '\n',
+                           encoding='utf-8', newline='\n')
+
+
+@pytest.mark.parametrize('name', BYTE_IDENTICAL_MODELS)
+def test_option_output_matches_golden(name, tmp_path):
+    """With the option on, each sample model gives the recorded output."""
+    default = json.loads(DEFAULT_GOLDEN_FILE.read_text(encoding='utf-8'))
+    golden = json.loads(GOLDEN_FILE.read_text(encoding='utf-8'))
+    recorded = {key for key in golden if key.startswith(name + '/')}
+
+    outputs = option_outputs(name, tmp_path)
+    assert outputs
+    for key, text in outputs.items():
+        if key in golden:
+            assert text == golden[key], key
+        else:
+            # the option leaves this module as the default output has it
+            assert text == default[key], key
+            assert '_mx_cap' not in text
+    # nothing is recorded that the model no longer gives
+    assert recorded <= set(outputs)
+
+    # the file has only what the option changes
+    for key in recorded:
+        assert golden[key] != default.get(key), key
+        if not key.endswith('/refused'):
+            assert '_mx_cap' in golden[key], key
+
+
+def test_golden_of_the_option_covers_each_kind_of_sample():
+    """Models that the option changes, leaves alone and refuses."""
+    golden = json.loads(GOLDEN_FILE.read_text(encoding='utf-8'))
+    changed = {key.split('/')[0] for key in golden
+               if not key.endswith('/refused')}
+    refused = {key.split('/')[0] for key in golden
+               if key.endswith('/refused')}
+    assert changed == {'FixedMortgage', 'Options', 'Params'}
+    assert refused == {'NestedParams', 'RelativeRefs', 'RelativeRefs2'}
+    assert not changed & refused
+    assert set(BYTE_IDENTICAL_MODELS) - changed - refused
+    for name in changed:
+        for tag in ('slots', 'noslots'):
+            assert '%s/%s/_mx_classes.py' % (name, tag) in golden
+    for name in refused:
+        assert golden[name + '/refused'].startswith('use_item_cap: ')
 
 
 def test_switch_off_generates_nothing(switch_sample, tmp_path):

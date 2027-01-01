@@ -325,7 +325,7 @@ class BaseSpace(BaseParent):
         """Set the cap, which this Space does not have"""
         raise RuntimeError(
             "this Space has no cap to set: it has no parameters, it is "
-            "locked, or the model was exported without the cap code")
+            "locked, or the model was exported without use_item_cap=True")
 
     @property
     def _mx_item_order(self):
@@ -336,7 +336,8 @@ class BaseSpace(BaseParent):
         """Set the ordering check, which this Space does not have"""
         raise RuntimeError(
             "this Space has no ordering check to set: it has no parameters, "
-            "it is locked, or the model was exported without the cap code")
+            "it is locked, or the model was exported without "
+            "use_item_cap=True")
 
     def _mx_clear_items(self):
         """Delete every ItemSpace of this Space
