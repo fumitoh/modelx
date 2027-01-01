@@ -4,16 +4,17 @@ Design record of a session with the maintainer, 2026-11-29 to 2026-12-31. Self-c
 
 **Status:** the design is decided, and it is being implemented by the plan of section 12,
 which says which PRs are done. Phase D of that plan is implemented and on `main`: the cap
-in the exported model, for a parameterized Space that has no Space below it, behind a
-switch of the `Exporter` that is not public yet. Phase E, the compiled model, is
-implemented and on `main` of modelx-cython: mx2cy compiles such an export, the compiled
-model gives the right values under a cap, and the path of a request for an ItemSpace and
-the handle have C types. Phases F to H, the public option and the trees, are not
-implemented. Every figure was measured in the session. Those of sections 1 to 11 are
-mostly from prototypes made by patching exported and mx2cy-generated code, and those in
-the records of section 12 are from the code of each PR. The prototype scripts lived in the
-session's scratchpad and are not in the repository, so section 6 reproduces the code that
-matters.
+in the exported model, for a parameterized Space that has no Space below it. Phase E, the
+compiled model, is implemented and on `main` of modelx-cython: mx2cy compiles such an
+export, the compiled model gives the right values under a cap, and the path of a request
+for an ItemSpace and the handle have C types. Of phase F, the option is public: with F1,
+`use_item_cap` is an option of `Model.export` and `export_model`, and documented. The rest
+of phase F, which is the release of modelx-cython and the notes of the repository, and
+phases G and H, the trees, are not implemented. Every figure was measured in the session.
+Those of sections 1 to 11 are mostly from prototypes made by patching exported and
+mx2cy-generated code, and those in the records of section 12 are from the code of each PR.
+The prototype scripts lived in the session's scratchpad and are not in the repository, so
+section 6 reproduces the code that matters.
 
 **Scope:** the model exported by `Model.export` and its version compiled by modelx-cython.
 Live modelx models are not supported.
@@ -190,6 +191,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 47 | The objects that `_mx_clear_items()` discards | They are dropped, not kept in a free list for reuse. Replaces that part of D4 as first built. The action is for the driving script and is rare: the cap alone bounds the memory of a run that asks for one model point after another, so such a run has no need of it. What it costs: a script that calls the action again and again under a large cap can hold much more than the cap until the garbage collector runs (section 5.8). |
 | 48 | A discarded ItemSpace, where some parameter is not ordered | It may be asked for again while the ordered parameters keep their values, and is calculated again. The thread does not remember the keys it has created for those values, as section 5.3 first had it. Leaving a parameter out of the order means that it is not checked, as `False` means for every parameter. What it costs: a run that goes back and forth between more of them than the cap holds calculates them again each time, with no error (section 5.3). |
 | 49 | What the ordering check compares a key with | The newest key in the dict of the thread, `next(reversed(held))`, in place of the fields `high` and `seen` of section 6. The cap discards the oldest, so the newest ItemSpace is always held, and nothing was created since everything was discarded exactly where the dict is empty. The record of a thread keeps the dict and the direction. The direction is still found by the check (decision 8). `reversed` of a dict needs Python 3.8 (section 5.3). |
+| 50 | The oldest Python version | 3.10, for modelx itself: `python_requires` goes from 3.7 to 3.10. Decided at the review of F1. Decision 49 made a model exported with the cap code need Python 3.8 where modelx allowed 3.7, and F1 had either to say so in the documentation or to raise the requirement. The CI tests 3.10 to 3.14, so 3.10 is the oldest version that is tested. The documentation no longer gives a version for the option. The code that allows for older versions stays as it is (section 12.8). |
 
 ## 5. Semantics
 
@@ -350,6 +352,8 @@ in the dict of the thread, whose last key is that of the newest ItemSpace. The l
 and that of section 6 have them as the fields `high` and `seen`. The last key is read with
 `next(reversed(held))`, and `reversed()` takes a dict from Python 3.8 on. So a model exported
 with the cap code needs Python 3.8, where a default export runs on 3.7 (D5 in section 12.6).
+Since F1 modelx itself requires Python 3.10 (decision 50), so this is no limit of the
+option any more.
 
 ### 5.4 The handle
 
@@ -866,8 +870,8 @@ Decision 30. The cap raises two errors of its own.
 Two forms of the same run: the total of `pv_net_cf()` over the model points of lifelib's
 `BasicTerm_SC`, with the points calculated on a pool of threads under a cap. Both use the
 names of decisions 13 and 24. `_mx_set_item_cap()` is in the exported model since D3 and in
-the compiled one since E1. The option of `Model.export` comes with F1: until then only the
-`Exporter` takes it (section 12.1). Section 10.21 has what was run on the prototype.
+the compiled one since E1. The option of `Model.export` came with F1: until then only the
+`Exporter` took it (section 12.1). Section 10.21 has what was run on the prototype.
 
 **As a function of the driving script.**
 
@@ -3289,6 +3293,10 @@ reaches `main` as one PR (decision 44, section 12.1).
   *golden*. `test_default_output_matches_golden` in
   `modelx/tests/export/test_locked_spaces.py` checks it. A *golden* PR regenerates
   `modelx/tests/export/samples/golden_exports.json` with `regenerate_golden()`.
+- **The output with the option on is held in the same way** since F1, by
+  `test_option_output_matches_golden` in `modelx/tests/export/test_item_cap.py` and
+  `samples/golden_exports_item_cap.json`. A PR that changes the generated cap code
+  regenerates that file with `regenerate_golden()` of that module.
 - **The order between the two repositories.** The CI of modelx-cython installs modelx from
   `main` on GitHub. So where modelx changes a text that modelx-cython reads, the
   modelx-cython PR that accepts both the old and the new text merges first. A modelx-cython
@@ -3296,8 +3304,9 @@ reaches `main` as one PR (decision 44, section 12.1).
   without it, as `export_has_locked_spaces()` does in `test_annuallife.py`. The one
   exception is the `_self` rename (decision 42): B2 merges in modelx first and B1 follows
   in modelx-cython at once, and the CI of modelx-cython `main` fails in between.
-- **The switch is internal until F1.** `Exporter(model, path, use_item_cap=True)` reaches
-  the cap code from D2 on. `Model.export` and `export_model` get the parameter in F1.
+- **The switch was internal until F1.** `Exporter(model, path, use_item_cap=True)` reaches
+  the cap code from D2 on. `Model.export` and `export_model` got the parameter in F1
+  (fumitoh/modelx#336).
 - **A locked Space is generated as today** (decision 39), with the switch on or off, and so
   is every Space below it.
 - **Trees are refused until their phase.** With the switch on, a model whose parameterized
@@ -3326,8 +3335,8 @@ reaches `main` as one PR (decision 44, section 12.1).
     are, since fumitoh/modelx#330.
   - When `main` moves, it is merged into the branch. The branch is not rebased, so the
     commits of the PRs that were merged into it stay as they were reviewed.
-  - The switch is internal until F1, as above, so a phase that reaches `main` this way is
-    no more public than one that reaches it PR by PR.
+  - The switch was internal until F1, as above, so a phase that reached `main` this way
+    was no more public than one that reached it PR by PR.
   - How the last PR is merged, as one commit or with a commit for each task, is chosen
     when it is opened. Phase D went in with a merge commit, which keeps the commits of
     its tasks as they are on the branch, and so did phase E.
@@ -3357,7 +3366,7 @@ reaches `main` as one PR (decision 44, section 12.1).
 | E2 | modelx-cython | Typed request path | E1 | |
 | E3 | modelx-cython | Typed handle | E1 | 9 |
 | E4 | modelx-cython | A CI job on free-threaded Python. Covered since E1, with no PR of its own | E1 | 3 |
-| F1 | modelx | The option becomes public, with its documentation | E3 | 13, 14, 27, 28, 31, 34, 35, 40 |
+| F1 | modelx | The option becomes public, with its documentation | E3 | 13, 14, 27, 28, 31, 34, 35, 40, 50 |
 | F2 | modelx-cython | Documentation and release | F1 | |
 | F3 | modelx | The notes of the repository | F1 | |
 | G1 | modelx | Reuse of an ItemSpace with child Spaces | D6 | 12 |
@@ -3373,8 +3382,9 @@ B1 keeps its id although it now merges after B2 (decision 42).
 Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
 (fumitoh/modelx#311), B2 (fumitoh/modelx#313), B1 (fumitoh/modelx-cython#72), B3
 (fumitoh/modelx#314), B4 (fumitoh/modelx-cython#74), C1 (fumitoh/modelx-cython#75) and
-phase D (fumitoh/modelx#330) and phase E (fumitoh/modelx-cython#82). Phases B, C, D and E
-are complete. A3 and phases F to H remain.
+phase D (fumitoh/modelx#330), phase E (fumitoh/modelx-cython#82) and F1
+(fumitoh/modelx#336). Phases B, C, D and E are complete. A3, F2, F3 and phases G and H
+remain.
 
 Phase D went into `main` as one pull request, from the branch `feature/item-cap-d`
 (decision 44). Its tasks had been merged into the branch one by one: D1
@@ -4344,39 +4354,102 @@ the code of fumitoh/modelx-cython#82. None of it is in the tests of either repos
 
 ### 12.8 Phase F: the release of the option
 
-**F1 (modelx): The option becomes public** (decisions 13, 14, 27, 28, 31, 34, 35, 40)
-- `use_item_cap` in `Model.export` and `export_model`.
-- The `export_model` docstring: what the option generates; the members that a script uses
-  and where the errors are; the rules of sections 5.3 to 5.8, 5.11 and 5.12; that a locked
-  Space has no cap (decision 39); and the three rules that only the documentation states:
-  a Reference of a Space is assigned only before any run, a Reference of the model is not
-  changed, and the cap and the setting of the ordering check are changed only before any
-  calculation.
-- The messages of `_mx_set_item_cap()` and `_mx_set_item_order()` in `_mx_sys.py` say
-  "exported without the cap code", which no documentation explains before this PR. They
-  name the option from here on (agreed at the review of D1).
-- Golden files for the output with the option on, beside those of the default output.
-- A sample for threads in the documentation, after section 5.14.
-- What a large cap costs: the time of a new key grows with the cap (decision 45). In the
-  compiled `BasicTerm_SC` it is 0.8 µs at a cap of 1, 1.6 µs at 1,000 and 6.7 µs at
-  10,000, where a point takes 85 µs (E2).
-- What the handle costs: in the compiled `BasicTerm_SC` a Cells called through it from a
-  script takes about 30 ns more than on the object, and a parameter read through it takes
-  16 ns (E3).
-- `del Space[args]` under a cap (decision 46): it does nothing, so a script that deletes
-  each ItemSpace after use runs unchanged and keeps up to the cap of ItemSpaces; and it
-  does not make an ItemSpace calculate again, which `_mx_clear_items()` does.
-- `_mx_clear_items()` under a cap (decision 47): the memory is released when the garbage
-  collector runs, so a script that calls it repeatedly calls `gc.collect()` after it.
-- The Python version (decision 49): a model exported with the option runs on Python 3.8
-  and later, where modelx and a default export allow 3.7. To decide here: say so in the
-  documentation, or raise `python_requires` of modelx.
-- The release notes.
-- Decision 40: it merges once E3 is in, and E3 is on `main` of modelx-cython since
-  fumitoh/modelx-cython#82. A model whose only parameterized Space has no child Space is
-  then served in both forms: `BasicTerm_SC`, and the `_SEC` models of lifelib's `uslib`
-  (section 12.7). The two refusals for trees are documented, and each leaves the
-  documentation in the PR that lifts it, G1 and H1.
+**F1 (modelx): The option becomes public** (decisions 13, 14, 27, 28, 31, 34, 35, 40,
+50). Done: fumitoh/modelx#336, into `main` with a merge commit. The cap code was generated
+only by an `Exporter` that was given `use_item_cap`. It is now an option of the two public
+functions, and documented.
+- 13 lines added and 8 changed in four files of `modelx`, the docstrings apart:
+  - `Model.export` and `export_model` take `use_item_cap`, off by default, and pass it on
+    to the `Exporter`.
+  - The messages of `_mx_set_item_cap()` and `_mx_set_item_order()` in `_mx_sys.py` name
+    the option, as agreed at the review of D1: "this Space has no cap to set: it has no
+    parameters, it is locked, or the model was exported without use_item_cap=True".
+  - No generated code changes. Against the `main` before it, the only file of an export
+    that differs is `_mx_sys.py`, by those two messages.
+- The documentation:
+  - The docstring of `export_model` has a section, *A cap on ItemSpaces*, of about 160
+    lines. It has what the list of the plan had:
+
+    | The plan | In the section |
+    | --- | --- |
+    | What the option generates | What a cap is, that it is a setting of the run, and a loop over model points under a cap of 1 |
+    | The members that a script uses | The two methods that set, the two properties that read, `_mx_clear_items()`, and what they give on a Space that has no cap |
+    | Sections 5.3 to 5.8 | Each thread has its own ItemSpaces; the oldest is reused; the handle; the ordering check, with several parameters too; how a total has to be written; the ItemSpace in use; choosing the cap |
+    | Sections 5.11 and 5.12 | `del` does nothing under a cap; `_mx_clear_items()`, with `gc.collect()` after it; the cap is set before any calculation |
+    | Where the errors are | The import from `_mx_sys` of the package, and their base classes |
+    | The three rules that only the documentation states | As decisions 28, 31, 34 and 35 have them |
+    | A sample for threads | The first form of section 5.14, a function of the driving script, without `buffersize`, so that it runs before Python 3.14 |
+    | The limits | The two refusals for trees, a locked Space, `_space`, what the option adds to the generated code, and a modelx-cython later than v0.1.0 |
+
+  - The sections *Deleting ItemSpaces* and *Free threading* of that docstring point to
+    the new one where a cap changes what they say.
+  - `Model.export` documents the parameter.
+  - The release notes of v0.34.0 have an entry for the option, with the figures below.
+- Settled here:
+  - **modelx requires Python 3.10** (decision 50). `python_requires` of `setup.py` is
+    `>=3.10`, and the classifiers for 3.7, 3.8 and 3.9 are gone. The installation page
+    says so, and the release notes have it under *Backward Incompatible Changes*. The
+    documentation of the option gives no version. Left as they are: the code that allows
+    for older versions, in the serializers and the exporter, the remarks about Python 3.6
+    and 3.7 in docstrings and in the tutorial, and `.travis.yml`, `tox.ini` and
+    `requirements-doc.txt`, which name old versions and which the CI does not use.
+  - **All of the documentation is in the docstring of `export_model`**, as planned. It
+    was listed for review, and the PR merged as it was.
+  - **The time of a new key by cap, and what the handle costs, are in the release notes**
+    and not in the docstring, which only says that arguments that a thread does not hold
+    take longer as the cap grows.
+  - **The output with the option on has a golden file of its own**,
+    `samples/golden_exports_item_cap.json`, of 90 KB, for the twelve sample models of the
+    default golden file. It has the modules that the option changes, which are the
+    `_mx_classes.py` of three models with and without `__slots__`, and the message for
+    the three models that it refuses. The six others give the default output with the
+    option on, which the test checks against the default golden file.
+- Measured, all in one day on one machine: lifelib's `BasicTerm_SC` (lifelib 0.17.5) over
+  2,000 model points on CPython 3.13.18, `Projection[i].pv_net_cf()` for each. The
+  exported model was exported through the option, and the compiled one is that of
+  fumitoh/modelx-cython#82. These are the figures of the release notes.
+
+  | | Exported, per point | Exported, memory held | Compiled, per point | Compiled, memory held |
+  | --- | ---: | ---: | ---: | ---: |
+  | Without the option, each point deleted after use | 940 µs | | 94 µs | |
+  | Without the option, no point deleted | | 373 MB | | 75.8 MB |
+  | A cap of 1 | 864 µs | 0.1 MB | 84 µs | 0.1 MB |
+  | A cap of 10 | 876 µs | 1.9 MB | 84 µs | 0.5 MB |
+  | A cap of 1,000 | 926 µs | 187 MB | 96 µs | 38.1 MB |
+
+  - The machine was slower than that of phase D. The description of fumitoh/modelx#330
+    has 739 µs per point for the exported model by default and 628 µs under a cap of 1,
+    and D6's record has 621 µs under a cap of 1. The ratio of a cap of 1 to the default
+    is 0.92 here and 0.85 there.
+  - A request for arguments that the thread does not hold, in the compiled model:
+    0.66 µs at a cap of 1, 0.68 µs at 10, 0.72 µs at 100, 1.45 µs at 1,000 and 6.1 µs at
+    10,000.
+  - The generated module of `BasicTerm_SC` has 1,891 lines with the option and 1,268
+    without. Of the 623 more, 463 are the handle class of `Projection`.
+- Tests: `modelx/tests/export/test_item_cap.py` has 425, 25 more.
+  - The two functions have the option, off by default and after their other options, and
+    both document it.
+  - Each gives the output of the `Exporter`, byte for byte, with the option and each of
+    the other options, and without it.
+  - A run through each function: fifty keys under a cap of 1 are served by one object,
+    and give the values of a model exported without the option.
+  - Each refuses a tree, before anything is written.
+  - The golden test of the option, and a test of what its file covers.
+  - The test that said the switch was internal is gone.
+- Checked on the code that was merged:
+  - the whole suite on Python 3.13.18: 2,470 passed and 7 skipped, with `test_assets`
+    left out;
+  - all 16 checks of the CI;
+  - `modelx/tests/export` on free-threaded Python 3.14.6 without the GIL, before the last
+    commit, which changes the package metadata and documentation: 631 passed;
+  - the whole suite of modelx-cython `main` against it, before the last two commits,
+    which change no code: 273 passed and 7 skipped;
+  - both samples of the docstring run as written on the exported `BasicTerm_SC`, and the
+    one for threads gives the total of a loop on one thread bit for bit, with the GIL and
+    without it;
+  - Sphinx builds the two docstrings with no warning, in a small project made for the
+    check;
+  - broken in 25 ways in a copy, the change fails the tests of the option each time.
 
 **F2 (modelx-cython): Documentation and release**
 - The README; a lower bound on modelx in `pyproject.toml`; the release.
@@ -4385,6 +4458,12 @@ the code of fumitoh/modelx-cython#82. None of it is in the tests of either repos
 - From E3: the two pages describe the handle class as well.
 - From E2: the bound is a modelx that has phase D. `_mx_sys.pxd` declares a class and a
   function that `_mx_sys.py` has only since then.
+- From F1: the release notes and the architecture page of modelx-cython say that modelx
+  does not offer the option yet. The docstring of `export_model` says that compiling a
+  model exported with the option requires a modelx-cython later than v0.1.0, which is
+  this release.
+- From F1: modelx requires Python 3.10 (decision 50). `pyproject.toml` of modelx-cython
+  still allows 3.8, and its CI tests 3.10 to 3.14.
 
 **F3 (modelx): The notes of the repository**
 - `devnotes/002-DependentPackages.md`, section 2.2: the new members of `_mx_sys.py`, the new
