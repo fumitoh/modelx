@@ -1649,6 +1649,9 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
       created first. The values in that object are cleared, and its
       ItemSpace is *discarded*. It is the oldest that goes, not the one
       that was used least recently.
+    * The child Spaces of an ItemSpace are part of it, at any depth.
+      When its object is given other arguments, its child Spaces are
+      cleared and get those arguments with it.
     * ``space[args]`` returns a *handle* of the ItemSpace, not the
       object itself, which the next arguments may be given. A handle
       has the Cells of the Space as its methods, and reads the
@@ -1659,6 +1662,11 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
       a class of its own. It cannot be asked for an ItemSpace, so
       ``Projection[1][5]`` raises :obj:`TypeError`, and it takes no
       assignment.
+    * A child Space that is read from a handle is a handle as well, at
+      any depth: ``Projection[i].Assumptions`` raises
+      ``ItemDiscardedError`` once ``Projection[i]`` is discarded, where
+      the object of the child Space would answer for other arguments.
+      Its ``_parent`` is the handle it was read from.
     * A discarded ItemSpace that is asked for again would be calculated
       again from the start, without notice. So the order of the
       requests is checked: a thread asks for the ItemSpaces of a Space
@@ -1679,7 +1687,9 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
       calculated, its ItemSpace is in use and cannot be discarded. A
       request that would discard it raises ``ItemInUseError``. A
       formula of one ItemSpace that reads other ItemSpaces of the same
-      Space therefore needs a cap that holds them all.
+      Space therefore needs a cap that holds them all. A Cells of a
+      child Space that is called through its handle marks the ItemSpace
+      in the same way.
     * ``del space[args]`` does nothing, for any arguments. A script that
       deletes each ItemSpace after use runs unchanged, and the Space
       still holds up to its cap. ``del`` does not make an ItemSpace
@@ -1765,15 +1775,19 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
 
     Limitations to keep in mind:
 
-    * A parameterized Space that has a Space below it, a child Space or
-      another parameterized Space, cannot be exported with the option
-      yet. The export raises :obj:`NotImplementedError`, and names the
-      Space.
+    * A parameterized Space that has another parameterized Space below
+      it, at any depth, cannot be exported with the option yet. The
+      export raises :obj:`NotImplementedError`, and names the Space.
     * A locked Space, and every Space below it, is exported without the
       code of the cap. It has its ItemSpaces as before, which the
-      threads share, and takes no cap.
+      threads share, and takes no cap. A locked Space below a Space
+      that has the code is cleared with its ItemSpace, as any other
+      child Space is.
     * A formula that returns its own Space, ``_space``, gives its caller
-      the object of the ItemSpace, not a handle.
+      the object of the ItemSpace, not a handle. So does a Reference to
+      a Space or to a Cells of the same ItemSpace that is read from a
+      handle. Nothing checks such an object once its ItemSpace is
+      discarded.
     * The generated code is larger with the option, mostly by the class
       of the handles, which has a method for each Cells of its Space.
       The module of lifelib's ``BasicTerm_SC`` has 1,891 lines with the
@@ -1784,7 +1798,9 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
       ItemSpace, and arguments that a thread does not hold take longer
       as the cap grows.
     * Compiling a model exported with the option requires a
-      `modelx-cython`_ later than v0.1.0.
+      `modelx-cython`_ later than v0.1.0. It does not compile a model
+      in which a Space that has the code of the cap has child Spaces
+      yet.
 
     .. _modelx-cython: https://github.com/fumitoh/modelx-cython
 

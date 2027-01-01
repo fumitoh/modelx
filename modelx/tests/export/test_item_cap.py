@@ -19,8 +19,9 @@ exported model had only ``del space[args]``, which deletes one ItemSpace.
 The code of the cap itself is generated only with ``use_item_cap=True``,
 an option of ``Model.export`` and ``export_model`` that they pass on to the
 ``Exporter``. Most tests here give it to the ``Exporter`` themselves. A
-model whose parameterized Space has a Space below it is refused with the
-option on. The option gives the class of a parameterized Space:
+model in which a parameterized Space has another parameterized Space below
+it is refused with the option on. The option gives the class of a
+parameterized Space:
 
 * ``_mx_clear()``, which empties the values of the Cells of one object,
   and a generation that ``_mx_clear()`` raises;
@@ -47,6 +48,14 @@ option on. The option gives the class of a parameterized Space:
   another key. A Cells that is called through it marks the object as in
   use until it returns, and a request that would discard an object in use
   raises ``ItemInUseError``.
+
+The child Spaces of an ItemSpace are part of it, at any depth. The class
+of each Space below a parameterized Space gets a ``_mx_clear()`` as well,
+and the reuse of an ItemSpace clears every Space of its tree and gives
+each the new arguments. Each such class has a class of handles beside it
+as well: what a handle gives for a child Space is a handle, which raises
+once the ItemSpace is discarded, and a Cells that is called through it
+marks the ItemSpace as in use.
 
 The design is in ``devnotes/007-ItemSpaceCapDesign.md``.
 """
@@ -707,9 +716,10 @@ def test_the_public_option_in_a_run(switch_sample, tmp_path, api):
 @pytest.mark.parametrize('api', list(PUBLIC))
 def test_the_public_option_refuses_a_tree(tmp_path, api):
     """As the ``Exporter`` does, before anything is written."""
-    m = tree_model('Tree', plain=True)
+    m = tree_model('Tree', nested=True)
     try:
-        with pytest.raises(NotImplementedError, match='child Spaces yet'):
+        with pytest.raises(
+                NotImplementedError, match='nested ItemSpaces yet'):
             PUBLIC[api](m, tmp_path / 'refused', use_item_cap=True)
         assert not (tmp_path / 'refused').exists()
 
@@ -790,15 +800,16 @@ def test_option_output_matches_golden(name, tmp_path):
         else:
             # the option leaves this module as the default output has it
             assert text == default[key], key
-            assert '_mx_cap' not in text
+            assert '_mx_cap' not in text and '_mx_clear' not in text
     # nothing is recorded that the model no longer gives
     assert recorded <= set(outputs)
 
-    # the file has only what the option changes
+    # the file has only what the option changes: the module of a capped
+    # Space, and those of the Spaces below one, which get _mx_clear()
     for key in recorded:
         assert golden[key] != default.get(key), key
         if not key.endswith('/refused'):
-            assert '_mx_cap' in golden[key], key
+            assert '_mx_cap' in golden[key] or '_mx_clear' in golden[key], key
 
 
 def test_golden_of_the_option_covers_each_kind_of_sample():
@@ -808,13 +819,16 @@ def test_golden_of_the_option_covers_each_kind_of_sample():
                if not key.endswith('/refused')}
     refused = {key.split('/')[0] for key in golden
                if key.endswith('/refused')}
-    assert changed == {'FixedMortgage', 'Options', 'Params'}
-    assert refused == {'NestedParams', 'RelativeRefs', 'RelativeRefs2'}
+    assert changed == {'FixedMortgage', 'Options', 'Params', 'RelativeRefs'}
+    assert refused == {'NestedParams', 'RelativeRefs2'}
     assert not changed & refused
     assert set(BYTE_IDENTICAL_MODELS) - changed - refused
     for name in changed:
         for tag in ('slots', 'noslots'):
             assert '%s/%s/_mx_classes.py' % (name, tag) in golden
+    # the one whose capped Space has child Spaces: their module is in it
+    for tag in ('slots', 'noslots'):
+        assert 'RelativeRefs/%s/_m_Parent/_mx_classes.py' % tag in golden
     for name in refused:
         assert golden[name + '/refused'].startswith('use_item_cap: ')
 
@@ -1054,9 +1068,6 @@ def tree_model(name, nested=False, deep=False, plain=False):
 
 
 @pytest.mark.parametrize('kwargs, message', [
-    ({'plain': True},
-     r"the parameterized Space 'Tree\.P' has the child Space 'Tree\.P\.Child'"
-     r".* child Spaces yet"),
     ({'nested': True},
      r"'Tree\.P\.Inner' is a parameterized Space below the parameterized "
      r"Space 'Tree\.P'.* nested ItemSpaces yet"),
@@ -1065,10 +1076,10 @@ def tree_model(name, nested=False, deep=False, plain=False):
      r"parameterized Space 'Tree\.P'.* nested ItemSpaces yet"),
     ({'plain': True, 'nested': True},
      r"'Tree\.P\.Inner' is a parameterized Space below.* nested ItemSpaces"),
-], ids=['a child Space', 'a nested Space', 'a nested Space further down',
-        'both'])
+], ids=['a nested Space', 'a nested Space further down',
+        'a nested Space beside a child Space'])
 @pytest.mark.parametrize('use_slots', [True, False])
-def test_a_space_below_a_parameterized_space_is_refused(
+def test_a_parameterized_space_below_another_is_refused(
         tmp_path, kwargs, message, use_slots):
     """With the switch on, and before anything is written."""
     m = tree_model('Tree', **kwargs)
@@ -1084,6 +1095,23 @@ def test_a_space_below_a_parameterized_space_is_refused(
         assert package.mx_model.P[4].val() == 4
     finally:
         m.close()
+
+
+@pytest.mark.parametrize('use_slots', [True, False])
+def test_a_child_space_is_not_refused(tmp_path, use_slots):
+    """A child Space without parameters is part of its ItemSpace."""
+    m = tree_model('Tree', plain=True)
+    try:
+        package = import_export(m, tmp_path, 'Tree_child',
+                                use_slots=use_slots, use_item_cap=True)
+    finally:
+        m.close()
+
+    space = package.mx_model.P
+    space._mx_set_item_cap(1)
+    for i in range(1, 6):
+        assert (space[i].val(), space[i].Child.val()) == (i, i + 1)
+    assert held_by_thread(space) == [5]
 
 
 def test_a_locked_space_is_not_refused(tmp_path):
@@ -3741,3 +3769,862 @@ def test_the_messages_of_a_handle(cap_sample, tmp_path):
     assert str(error) == (
         "Q[1, 'x'] would be discarded by _mx_clear_items() while it is "
         'being calculated')
+
+
+# ---------------------------------------------------------------------------
+# An ItemSpace with child Spaces: the reuse of a tree
+
+TREE_VARIANTS = {
+    'on': {'use_item_cap': True},
+    'on_noslots': {'use_item_cap': True, 'use_slots': False},
+    'on_locked_child': {'use_item_cap': True, 'locked_spaces': ['P.C']},
+}
+
+# The Spaces below ``P`` of ``tree_sample`` by the path that leads to each
+# from an ItemSpace of ``P``, a parent before its children.
+TREE_PATHS = ['A', 'C', 'E', 'A.B']
+
+# The classes of the Spaces below a capped Space, and those of the Spaces
+# that are in no ItemSpace.
+BELOW_CAPPED = {'_c_A', '_c_B', '_c_C', '_c_E', '_c_K'}
+IN_NO_ITEMSPACE = {'_c_Flat', '_c_Under'}
+
+
+@pytest.fixture(scope='module')
+def tree_sample():
+    """A model whose parameterized Spaces have child Spaces.
+
+    ``P[i]`` has the child Spaces ``A``, ``C`` and ``E``, and ``A`` has
+    ``B``. None of them is parameterized. Every Cells below ``P`` reads
+    ``i``, of which each Space of the tree has its own copy, and three of
+    the cached ones record their runs in ``log``. ``C`` reaches ``A``
+    through a Reference, ``E`` has no Cells, and ``A.boom`` raises for an
+    ``i`` of 3. ``A.marked`` reads the mark of its ItemSpace, and
+    ``A.next_val`` asks ``P`` for the next ``i``: neither has a cache.
+    ``Q[a, b]`` has two parameters and the child Space ``K``,
+    ``R[n]`` has no child Space, and ``Flat.Under`` is below a Space
+    without parameters.
+    """
+    m = mx.new_model('ItemCapTree')
+    m.log = []
+
+    p = m.new_space('P', formula='lambda i: None')
+    p.new_cells('val', formula='lambda: 10 * i')
+    p.new_cells('at', formula='lambda t: i + t')
+    p.new_cells('total', formula=(
+        'lambda: val() + A.val() + A.at(2) + A.B.val() + C.at(3)'))
+    p.new_cells('risky', formula='lambda: A.boom() + 1')
+
+    a = p.new_space('A')
+    a.new_cells('val', formula='lambda: log.append(("A.val", i)) or i + 1')
+    a.new_cells('at', formula=(
+        'lambda t: log.append(("A.at", i, t)) or 100 * i + t'))
+    a.new_cells('raw', formula='lambda t: i * t')
+    a.raw.is_cached = False
+    a.new_cells('up', formula='lambda: _space._parent.val() + 1')
+    a.new_cells('boom', formula='lambda: 6 / (i - 3)')
+    # the ItemSpace is above ``A``, and ``P`` above the ItemSpace
+    a.new_cells('marked', formula='lambda: _space._parent._mx_in_use')
+    a.new_cells('next_val', formula=(
+        'lambda: _space._parent._parent[i + 1].val()'))
+    a.marked.is_cached = a.next_val.is_cached = False
+
+    b = a.new_space('B')
+    b.new_cells('val', formula='lambda: log.append(("B.val", i)) or 1000 * i')
+    b.new_cells('up', formula='lambda t: _space._parent.at(t) + 0.5')
+
+    c = p.new_space('C')
+    c.a = a                             # a Reference to the Space beside it
+    c.v = a.val                         # and one to a Cells of that Space
+    c.new_cells('at', formula='lambda t: a.val() * t')
+
+    p.new_space('E')                    # it has no Cells
+
+    q = m.new_space('Q', formula='lambda a, b=2: None')
+    q.new_cells('val', formula='lambda: a * b')
+    k = q.new_space('K')
+    k.new_cells('val', formula='lambda: a * b + 1')
+    k.new_cells('at', formula='lambda t: a + b + t')
+
+    r = m.new_space('R', formula='lambda n: None')
+    r.new_cells('val', formula='lambda: 2 * n')
+
+    f = m.new_space('Flat')             # in no ItemSpace, like the one below
+    f.new_cells('one', formula='lambda: 1')
+    f.new_space('Under').new_cells('two', formula='lambda: 2')
+
+    yield m
+    m.close()
+
+
+def export_tree(tree_sample, root, name, variant):
+    """Export ``tree_sample`` as the package ``name`` and import it."""
+    kwargs = TREE_VARIANTS[variant]
+    if 'locked_spaces' in kwargs:
+        # a locked Space below a Space that is not locked is warned about
+        with pytest.warns(UserWarning, match='below the parameterized'):
+            return import_export(tree_sample, root, name, **kwargs)
+    return import_export(tree_sample, root, name, **kwargs)
+
+
+@pytest.fixture
+def tree(tree_sample, tmp_path, request):
+    """A package of ``tree_sample`` exported with the switch on."""
+    variant = request.param
+    return export_tree(
+        tree_sample, tmp_path, 'ItemCapTree_' + variant, variant)
+
+
+def tree_values(model, i):
+    """What the tree of ``P[i]`` gives, each of its Spaces asked in turn."""
+    p = model.P[i]
+    return (
+        p.val(), p.at(2), p.total(),
+        p.A.val(), p.A.at(1), p.A.at(2), p.A.raw(3), p.A.up(),
+        p.A.B.val(), p.A.B.up(4),
+        p.C.at(3), p.C.a.val(),
+        p.i, p.A.i, p.A.B.i, p.C.i, p.E.i)
+
+
+def expected_tree_values(i):
+    return (
+        10 * i, i + 2,
+        10 * i + (i + 1) + (100 * i + 2) + 1000 * i + 3 * (i + 1),
+        i + 1, 100 * i + 1, 100 * i + 2, 3 * i, 10 * i + 1,
+        1000 * i, 100 * i + 4 + 0.5,
+        3 * (i + 1), i + 1,
+        i, i, i, i, i)
+
+
+def tree_objects(root):
+    """The object of each Space of the tree of an ItemSpace of ``P``."""
+    return [root] + [
+        _mx_get(root, path) for path in TREE_PATHS]
+
+
+def _mx_get(root, path):
+    obj = root
+    for name in path.split('.'):
+        obj = getattr(obj, name)
+    return obj
+
+
+def cache_assigns(class_node):
+    """The statements of ``__init__`` that assign the caches of a class."""
+    return [
+        ast.unparse(node) for node in method(class_node, '__init__').body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.targets[0], ast.Attribute)
+        and node.targets[0].attr.startswith(('_v_', '_has_'))]
+
+
+def reuse_branch(class_node):
+    """The statements of ``__call__`` that reuse the object of an ItemSpace.
+
+    Those of the branch that is taken when the thread holds as many
+    ItemSpaces as the cap, from the clearing of the object on.
+    """
+    for node in ast.walk(method(class_node, '__call__')):
+        if (isinstance(node, ast.If) and ast.unparse(node.test)
+                == 'len(_mx_items.held) >= _mx_cap'):
+            stmts = [ast.unparse(stmt) for stmt in node.body]
+            return stmts[stmts.index('_mx_root._mx_clear()'):]
+    raise AssertionError('no reuse in __call__ of %s' % class_node.name)
+
+
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_every_space_below_a_capped_space_gets_clear(tree, request):
+    """``_mx_clear()`` from the caches of the class, and nothing else."""
+    classes = space_classes(tree)
+    assert BELOW_CAPPED | IN_NO_ITEMSPACE < set(classes)
+
+    for name in sorted(BELOW_CAPPED):
+        clear = method(classes[name], '_mx_clear')
+        assert clear is not None, name
+        assert [arg.arg for arg in clear.args.args] == ['_self']
+        # the statements that __init__ assigns the caches with, in its
+        # order, so that the two cannot drift apart. No generation: the
+        # object is reused with its ItemSpace
+        assert [ast.unparse(node) for node in clear.body] == (
+            cache_assigns(classes[name]) or ['pass']), name
+        # none of the rest of the cap code, and none of its attributes
+        for member in MEMBERS + ['__call__', '__delitem__', '_mx_new_item']:
+            assert method(classes[name], member) is None, (name, member)
+        assigned = {
+            node.targets[0].attr
+            for node in method(classes[name], '__init__').body
+            if isinstance(node, ast.Assign)
+            and isinstance(node.targets[0], ast.Attribute)}
+        for attr in ('_mx_gen', '_mx_cap', '_mx_in_use', '_mx_tls',
+                     '_mx_order'):
+            assert attr not in assigned, (name, attr)
+            assert attr not in (slots(classes[name]) or ()), (name, attr)
+
+    assert ast.unparse(method(classes['_c_E'], '_mx_clear').body) == 'pass'
+    assert cache_assigns(classes['_c_A']) == [
+        '_self._v_val = None', '_self._has_val = False',
+        '_self._v_at = {}',                 # ``raw`` has no cache
+        '_self._v_up = None', '_self._has_up = False',
+        '_self._v_boom = None', '_self._has_boom = False']
+
+    # a Space that is in no ItemSpace is generated as without the switch
+    for name in sorted(IN_NO_ITEMSPACE) + ['_c_ItemCapTree']:
+        assert method(classes[name], '_mx_clear') is None, name
+
+    # the class of a capped Space has the one that raises the generation
+    for name in ('_c_P', '_c_Q', '_c_R'):
+        body = [ast.unparse(node)
+                for node in method(classes[name], '_mx_clear').body]
+        assert body == ['_self._mx_gen += 1'] + cache_assigns(classes[name])
+
+    locked = request.node.callspec.params['tree'] == 'on_locked_child'
+    source = ast.unparse(classes['_c_C'])
+    assert ('_mx_lock' in source) == locked
+
+
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_the_reuse_has_both_steps_for_each_space_of_the_tree(tree):
+    """Direct calls, written from the static tree of the Space."""
+    classes = space_classes(tree)
+
+    expected = ['_mx_root._mx_clear()', '_mx_root._mx_itemspaces.clear()',
+                '_self._mx_assign_params(_mx_root, i)']
+    for path in TREE_PATHS:
+        expected += ['_mx_root.%s._mx_clear()' % path,
+                     '_self._mx_assign_params(_mx_root.%s, i)' % path]
+    assert reuse_branch(classes['_c_P']) == expected
+
+    # every argument of a Space with several parameters
+    assert reuse_branch(classes['_c_Q']) == [
+        '_mx_root._mx_clear()', '_mx_root._mx_itemspaces.clear()',
+        '_self._mx_assign_params(_mx_root, a, b)',
+        '_mx_root.K._mx_clear()',
+        '_self._mx_assign_params(_mx_root.K, a, b)']
+
+    # a Space without a child Space is reused as before
+    assert reuse_branch(classes['_c_R']) == [
+        '_mx_root._mx_clear()', '_mx_root._mx_itemspaces.clear()',
+        '_self._mx_assign_params(_mx_root, n)']
+
+
+@pytest.mark.parametrize('cap', [None] + CAPS)
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_a_tree_gives_its_values_under_any_cap(tree, cap):
+    """Every Cells of every Space of the tree, for each set of arguments."""
+    model = tree.mx_model
+    model.P._mx_set_item_cap(cap)
+    model.Q._mx_set_item_cap(cap)
+
+    keys = [i for i in range(1, 15) if i != 3]      # ``A.boom`` raises for 3
+    for i in keys:
+        assert tree_values(model, i) == expected_tree_values(i)
+        assert model.P[i].A.boom() == 6 / (i - 3)
+    for a in range(1, 5):
+        for b in range(2, 5):
+            item = model.Q[a, b]
+            assert (item.val(), item.K.val(), item.K.at(7)) == (
+                a * b, a * b + 1, a + b + 7)
+            assert (item.K.a, item.K.b) == (a, b)
+
+    # the trees that are left: as many as the cap, or all of them
+    held = len(keys) if cap is None else min(cap, len(keys))
+    roots = {id(object_of(model.P[i])) for i in keys[-held:]}
+    assert len(roots) == held
+    if cap is not None:
+        assert held_by_thread(model.P) == keys[-held:]
+        assert not model.P._mx_itemspaces
+
+
+def test_a_tree_gives_the_values_of_a_model_without_the_switch(
+        tree_sample, tmp_path):
+    """Under a cap of 1, against the export that has no cap code."""
+    plain = import_export(tree_sample, tmp_path, 'ItemCapTree_plain')
+    capped = export_tree(tree_sample, tmp_path, 'ItemCapTree_capped', 'on')
+    capped.mx_model.P._mx_set_item_cap(1)
+
+    for i in [1, 2, 4, 5, 6, 7]:
+        assert tree_values(capped.mx_model, i) == tree_values(
+            plain.mx_model, i)
+    assert len(plain.mx_model.P._mx_itemspaces) == 6
+    assert held_by_thread(capped.mx_model.P) == [7]
+    # the model without the switch has no way to clear a Space
+    for space in walk_tree(plain.mx_model):
+        assert not hasattr(space, '_mx_clear')
+
+
+def walk_tree(model):
+    """The Spaces of ``model`` and those of one ItemSpace of ``P``."""
+    yield from model._mx_walk(skip_self=True)
+    yield from model.P[1]._mx_walk()
+
+
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_reuse_keeps_the_objects_of_the_tree_and_clears_them(tree):
+    """The same objects for the next arguments, emptied and rebound."""
+    model = tree.mx_model
+    model.P._mx_set_item_cap(1)
+
+    first = model.P[1]
+    objects = tree_objects(first._mx_root)
+    assert [type(obj).__name__ for obj in objects] == [
+        '_c_P', '_c_A', '_c_C', '_c_E', '_c_B']
+    assert tree_values(model, 1) == expected_tree_values(1)
+    assert model.log == [('A.val', 1), ('A.at', 1, 2), ('B.val', 1),
+                         ('A.at', 1, 1), ('A.at', 1, 4)]
+    reference = objects[2].a
+
+    del model.log[:]
+    second = model.P[2]
+    assert second is not first
+    root, a, c, e, b = tree_objects(second._mx_root)
+    # the objects of the first, each with the new argument
+    assert all(new is old for new, old in zip([root, a, c, e, b], objects))
+    assert (root.i, a.i, c.i, e.i, b.i) == (2, 2, 2, 2, 2)
+    # emptied before anything is asked of them
+    assert (a._has_val, a._v_val, a._v_at) == (False, None, {})
+    assert (a._has_up, a._has_boom, b._has_val) == (False, False, False)
+    assert b._v_up == {} and c._v_at == {}
+    assert not model.log
+    # the Reference is the one it had, to the Space beside it
+    assert c.a is reference is a
+
+    assert tree_values(model, 2) == expected_tree_values(2)
+    # each was calculated again, for the new argument
+    assert model.log == [('A.val', 2), ('A.at', 2, 2), ('B.val', 2),
+                         ('A.at', 2, 1), ('A.at', 2, 4)]
+
+
+def without_step(package, root, step):
+    """A copy of ``package`` whose reuse leaves out one step for the tree.
+
+    ``step`` is ``'clear'`` or ``'assign'``: the calls of that step for
+    the Spaces below an ItemSpace are taken out of ``__call__``. The
+    object of the ItemSpace itself keeps both.
+    """
+    import shutil
+    source = pathlib.Path(package.__file__).parent
+    name = source.name + '_without_' + step
+    shutil.copytree(source, root / name)
+    path = root / name / '_mx_classes.py'
+    pattern = {
+        'clear': r'^ +_mx_root\.[\w.]+\._mx_clear\(\)\n',
+        'assign': r'^ +_self\._mx_assign_params\(_mx_root\.[\w.]+, .*\)\n',
+    }[step]
+    text, count = re.subn(
+        pattern, '', path.read_text(encoding='utf-8'), flags=re.M)
+    assert count == len(TREE_PATHS) + 1         # those of ``P`` and ``Q``
+    path.write_text(text, encoding='utf-8')
+    return import_module_from(root, name)
+
+
+@pytest.mark.parametrize('step, wrong', [
+    # the values of the ItemSpace that had the object before are still there
+    ('clear', {'A.val': 2, 'A.at': 101, 'B.val': 1000, 'C.at': 6,
+               'total': 1130}),
+    # the Spaces below still have the argument of that ItemSpace
+    ('assign', {'A.val': 2, 'A.at': 101, 'B.val': 1000, 'C.at': 6,
+                'total': 1130, 'A.raw': 3, 'A.i': 1, 'B.i': 1}),
+])
+def test_each_step_of_the_reuse_is_needed(tree_sample, tmp_path, step, wrong):
+    """Without either one a tree gives wrong values, and no error.
+
+    So the tests above would not pass if the generated reuse lost a step:
+    here the step is taken out of the generated text by hand.
+    """
+    package = export_tree(tree_sample, tmp_path, 'ItemCapTree_steps', 'on')
+    broken = without_step(package, tmp_path, step)
+
+    def values(model, i):
+        p = model.P[i]
+        return {'P.val': p.val(), 'A.val': p.A.val(), 'A.at': p.A.at(1),
+                'A.raw': p.A.raw(3), 'B.val': p.A.B.val(),
+                'C.at': p.C.at(3), 'total': p.total(),
+                'A.i': p.A.i, 'B.i': p.A.B.i}
+
+    for model in (package.mx_model, broken.mx_model):
+        model.P._mx_set_item_cap(1)
+    assert values(broken.mx_model, 1) == values(package.mx_model, 1)
+    right = values(package.mx_model, 2)
+    got = values(broken.mx_model, 2)                # no error
+    assert right == {'P.val': 20, 'A.val': 3, 'A.at': 201, 'A.raw': 6,
+                     'B.val': 2000, 'C.at': 9, 'total': 2234,
+                     'A.i': 2, 'B.i': 2}
+    assert {name: got[name] for name in got if got[name] != right[name]} == (
+        wrong)
+
+
+@pytest.mark.parametrize('cap', [1, 3])
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_a_formula_of_a_child_space_that_raises(tree, cap):
+    """The error leaves the tree as it was, and the next one right."""
+    model = tree.mx_model
+    model.P._mx_set_item_cap(cap)
+
+    assert model.P[2].A.boom() == -6.0
+    for _ in range(2):                      # it is not kept, and raises again
+        with pytest.raises(ZeroDivisionError):
+            model.P[3].A.boom()
+        root = object_of(model.P[3])
+        assert (root.A._has_boom, root.A._v_boom) == (False, None)
+    # through a Cells of the ItemSpace, which the handle marks as in use
+    # while it runs: the mark is taken off
+    with pytest.raises(ZeroDivisionError):
+        model.P[3].risky()
+    assert not root._mx_in_use and not root._has_risky
+
+    # the rest of the tree gives its values, and so does the next one
+    assert tree_values(model, 3) == expected_tree_values(3)
+    assert model.P[4].A.boom() == 6.0
+    assert model.P[4].risky() == 7.0
+    assert tree_values(model, 4) == expected_tree_values(4)
+    assert held_by_thread(model.P) == [2, 3, 4][-cap:]
+
+
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_clear_items_drops_the_trees(tree):
+    """The objects are dropped with their child Spaces, not reused."""
+    discarded = tree._mx_sys.ItemDiscardedError
+    model = tree.mx_model
+    model.P._mx_set_item_cap(2)
+
+    handles = [model.P[1], model.P[2]]
+    assert [tree_values(model, i) for i in (1, 2)] == [
+        expected_tree_values(i) for i in (1, 2)]
+    old = [obj for handle in handles
+           for obj in tree_objects(handle._mx_root)]
+    kept = handles[0]._mx_root.A            # a child Space that a script kept
+
+    model.P._mx_clear_items()
+    assert held_by_thread(model.P) == []
+    for handle in handles:
+        with pytest.raises(discarded):
+            handle.val()
+    # what the script kept is of a dropped object, and has its values
+    assert (kept.i, kept._v_val) == (1, 2)
+
+    # the order starts afresh, and the next trees are new objects
+    assert tree_values(model, 1) == expected_tree_values(1)
+    assert tree_values(model, 2) == expected_tree_values(2)
+    new = [obj for i in (1, 2)
+           for obj in tree_objects(model.P[i]._mx_root)]
+    assert not {id(obj) for obj in new} & {id(obj) for obj in old}
+
+
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_without_a_cap_a_tree_is_as_today(tree):
+    """Each ItemSpace has its own tree, and ``del`` drops it."""
+    model = tree.mx_model
+    assert model.P._mx_item_cap is None
+
+    items = {i: model.P[i] for i in (1, 2, 4)}
+    assert all(type(item).__name__ == '_c_P' for item in items.values())
+    assert type(items[1].A).__name__ == '_c_A'      # and no handle below
+    for i in items:
+        assert tree_values(model, i) == expected_tree_values(i)
+    objects = [obj for item in items.values() for obj in tree_objects(item)]
+    assert len({id(obj) for obj in objects}) == 3 * (1 + len(TREE_PATHS))
+    assert sorted(model.P._mx_itemspaces) == [1, 2, 4]
+
+    # ``del`` and a new request: a new tree, which is calculated again
+    del model.log[:]
+    del model.P[2]
+    assert model.P[2] is not items[2]
+    assert model.P[2].A is not items[2].A
+    assert tree_values(model, 2) == expected_tree_values(2)
+    assert ('A.val', 2) in model.log
+    # nothing has cleared the tree that the script kept
+    assert (items[2].A._has_val, items[2].A._v_val) == (True, 3)
+
+    model.P._mx_clear_items()
+    assert not model.P._mx_itemspaces
+
+
+def test_a_locked_child_space_is_cleared_with_its_itemspace(
+        tree_sample, tmp_path):
+    """It is generated as a locked Space is, with ``_mx_clear()`` added."""
+    package = export_tree(
+        tree_sample, tmp_path, 'ItemCapTree_lockedC', 'on_locked_child')
+    plain = import_export(
+        tree_sample, tmp_path, 'ItemCapTree_lockedC_off',
+        locked_spaces=['P.C'])
+
+    def text(pkg):
+        path = pathlib.Path(pkg.__file__).parent / '_m_P' / '_mx_classes.py'
+        return path.read_text(encoding='utf-8')
+
+    # the module of the child Spaces is that of the export without the
+    # switch, with the method added to each class and a class of handles
+    # after each, and nothing else
+    module = ast.parse(text(package))
+    added = []
+    for node in list(module.body):
+        if isinstance(node, ast.ClassDef) and node.name.startswith('_h_'):
+            added.append(node.name)
+            module.body.remove(node)
+        elif isinstance(node, ast.ClassDef):
+            clear = method(node, '_mx_clear')
+            added.append((node.name, ast.unparse(clear.body)))
+            node.body.remove(clear)
+    assert added == [
+        ('_c_A', '\n'.join(cache_assigns(space_classes(package)['_c_A']))),
+        '_h_A', ('_c_C', '_self._v_at = {}'), '_h_C',
+        ('_c_E', 'pass'), '_h_E']
+    assert ast.unparse(module) == ast.unparse(ast.parse(text(plain)))
+    lock = '_self._mx_lock = _self._model._mx_lock'
+    assert text(plain).count(lock) == 1
+
+    model = package.mx_model
+    model.P._mx_set_item_cap(1)
+    locked = model.P[1]._mx_root.C
+    assert locked._mx_lock is model._mx_lock
+    for i in (1, 2, 4, 5):
+        assert model.P[i]._mx_root.C is locked
+        assert (locked.i, model.P[i].C.at(3)) == (i, 3 * (i + 1))
+        assert locked._v_at == {3: 3 * (i + 1)}
+
+
+N_TREE_POINTS = 48
+
+
+@pytest.mark.parametrize('n_threads', [1, 4])
+@pytest.mark.parametrize('cap', [1, 2])
+@pytest.mark.parametrize('tree', ['on', 'on_noslots'], indirect=True)
+def test_each_thread_has_its_own_trees(tree, cap, n_threads):
+    """No thread reaches a Space of another thread's ItemSpaces."""
+    model = tree.mx_model
+    model.P._mx_set_item_cap(cap)           # before the threads start
+    start = threading.Barrier(n_threads)
+    keys = [i for i in range(4, 4 + N_TREE_POINTS)]
+
+    def chunk(k):
+        start.wait(timeout=60)
+        seen = set()
+        for i in keys[k::n_threads]:
+            assert tree_values(model, i) == expected_tree_values(i)
+            seen.update(id(obj) for obj in tree_objects(model.P[i]._mx_root))
+        assert len(held_by_thread(model.P)) == cap
+        return seen
+
+    with ThreadPoolExecutor(n_threads) as pool:
+        futures = [pool.submit(chunk, k) for k in range(n_threads)]
+        seen = [future.result(timeout=120) for future in futures]
+
+    # as many trees as the cap for each thread, and none in common
+    for objects in seen:
+        assert len(objects) == cap * (1 + len(TREE_PATHS))
+    assert len(set().union(*seen)) == sum(len(objects) for objects in seen)
+    assert not model.P._mx_itemspaces
+
+
+# -- the handle over child Spaces
+
+def handle_at(handle, path):
+    """The handle that ``handle`` gives for the Space at ``path`` below it."""
+    for name in path.split('.'):
+        handle = getattr(handle, name)
+    return handle
+
+
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_every_space_below_a_capped_space_gets_a_class_of_handles(
+        tree, tree_sample):
+    """One beside its class, as a capped Space has one, and no other.
+
+    It has a method for each Cells of the Space, cached or not, and a
+    property for each child Space. The handle of an ItemSpace has the
+    properties for its own child Spaces.
+    """
+    classes = space_classes(tree)
+    handles = handle_classes(tree)
+    assert set(handles) == {'_h_P', '_h_Q', '_h_R'} | {
+        '_h_' + name[len('_c_'):] for name in BELOW_CAPPED}
+
+    spaces = {'A': tree_sample.P.A, 'B': tree_sample.P.A.B,
+              'C': tree_sample.P.C, 'E': tree_sample.P.E,
+              'K': tree_sample.Q.K}
+    fixed = ['__init__', '_mx_stale', '__getattr__',
+             '_space', '_parent', '_cells']
+    for name, space in spaces.items():
+        node = handles['_h_' + name]
+        assert not node.bases
+        # its slots whether or not the Space classes have theirs
+        assert slots(node) == ['_mx_up', '_mx_space', '_mx_root', '_mx_gen']
+        defined = [n.name for n in node.body if isinstance(n, ast.FunctionDef)]
+        assert defined == fixed + list(space.cells) + list(space.spaces), name
+        for cells in space.cells:
+            forward = method(node, cells)
+            # the parameters of the Cells, with their defaults
+            assert ast.unparse(forward.args) == ast.unparse(
+                method(classes['_c_' + name], cells).args), (name, cells)
+            # it calls that Cells of the object of its own Space, and the
+            # mark it sets is that of the ItemSpace
+            called = [ast.unparse(n.func) for n in ast.walk(forward)
+                      if isinstance(n, ast.Call)
+                      and ast.unparse(n.func).startswith('_self._mx_space.')]
+            assert called == ['_self._mx_space.' + cells], (name, cells)
+            assert '_mx_root._mx_in_use = True' in ast.unparse(forward)
+        for child in space.spaces:
+            made = method(node, child)
+            assert [ast.unparse(d) for d in made.decorator_list] == [
+                'property']
+            assert ast.unparse(made.body[-1]) == (
+                'return _m_%s._mx_classes._h_%s(_self, _self._mx_space.%s)'
+                % (name, child, child))
+
+    # the handle of an ItemSpace: a property for each of its child Spaces,
+    # and the rest as before
+    for name, children in (('P', ['A', 'C', 'E']), ('Q', ['K']), ('R', [])):
+        node = handles['_h_' + name]
+        assert slots(node) == ['_mx_root', '_mx_gen', '_mx_key']
+        made = [n.name for n in node.body
+                if isinstance(n, ast.FunctionDef) and n.decorator_list
+                and n.name not in ('_space', '_cells')]
+        assert made == children
+        for child in children:
+            assert ast.unparse(method(node, child).body[-1]) == (
+                'return _m_%s._mx_classes._h_%s(_self, _self._mx_root.%s)'
+                % (name, child, child))
+
+    # the class of a Space names no class of handles: its Cells call each
+    # other on the objects
+    for name in sorted(BELOW_CAPPED):
+        assert '_h_' not in ast.unparse(classes[name]), name
+
+
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_a_handle_gives_a_handle_for_a_child_space(tree):
+    """At any depth, each made from the handle above it."""
+    model = tree.mx_model
+    model.P._mx_set_item_cap(2)
+    item = model.P[1]
+    root = item._mx_root
+
+    for path, obj in zip(TREE_PATHS, tree_objects(root)[1:]):
+        handle = handle_at(item, path)
+        assert type(handle).__name__ == '_h_' + path.split('.')[-1]
+        assert type(handle).__module__ == type(obj).__module__
+        assert not hasattr(handle, '__dict__')
+        # the object of its own Space, and the ItemSpace it is a part of
+        assert handle._mx_space is obj
+        assert handle._mx_root is root and handle._mx_gen == item._mx_gen
+        # what it reads from the object of its Space
+        assert (handle.i, handle._name, handle._model) == (
+            1, obj._name, model)
+        # the names of its own
+        assert handle._space is handle
+        assert sorted(handle._cells) == sorted(obj._cells)
+
+    a, b = item.A, item.A.B
+    assert a._parent is item and a._mx_up is item
+    assert b._parent._mx_space is root.A and b._parent._parent is item
+    # each read is another handle, of the same Space
+    assert item.A is not a and item.A._mx_space is a._mx_space
+
+    assert (a.val(), a.at(1), a.raw(3), a.up(), b.val(), b.up(4)) == (
+        2, 101, 3, 11, 1000, 104.5)
+    assert (a._cells['val'](), b._cells['up'](4)) == (2, 104.5)
+    assert item.C.at(3) == 6 and item.E._cells == {}
+    # a Reference is read from the object as it is: what it refers to in
+    # the ItemSpace is the object, not a handle
+    assert item.C.a is root.A
+    assert item.C.v.__self__ is root.A and item.C.v() == 2
+
+    # a Space with several parameters
+    model.Q._mx_set_item_cap(1)
+    k = model.Q[3, 4].K
+    assert type(k).__name__ == '_h_K'
+    assert (k.a, k.b, k.val(), k.at(1)) == (3, 4, 13, 8)
+
+
+@pytest.mark.parametrize('how', ['the cap', '_mx_clear_items()'])
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_a_kept_child_handle_raises_once_its_itemspace_is_discarded(
+        tree, how):
+    """Where the object of the child Space answers for other arguments.
+
+    The kept reference of section 5.9 of the design: whatever it is asked,
+    a Cells, a parameter, a Reference or a Space below it.
+    """
+    discarded = tree._mx_sys.ItemDiscardedError
+    model = tree.mx_model
+    model.P._mx_set_item_cap(1)
+
+    item = model.P[1]
+    a, b, c, e = item.A, item.A.B, item.C, item.E
+    bound, cells = a.val, a._cells
+    assert (a.val(), b.val(), c.at(3)) == (2, 1000, 6)
+    child = a._mx_space
+
+    if how == 'the cap':
+        assert model.P[2].A.val() == 3
+        # the object has the values of the arguments that followed
+        assert (child.i, child.val(), child.B.val()) == (2, 3, 2000)
+    else:
+        model.P._mx_clear_items()
+    del model.log[:]
+
+    calls = [lambda: a.val(), lambda: a.at(1), lambda: a.raw(3),
+             lambda: a.up(), lambda: a.boom(), lambda: a.marked(),
+             lambda: a.next_val(), lambda: b.val(), lambda: b.up(4),
+             lambda: c.at(3), bound, cells['val'], lambda: cells['at'](1),
+             lambda: a.B, lambda: a._space, lambda: a._cells,
+             lambda: a._parent, lambda: b._parent, lambda: c.a,
+             lambda: e.i, lambda: hasattr(a, 'i'),
+             lambda: getattr(b, 'i', None),
+             lambda: item.A, lambda: item.C, lambda: item.E]
+    names = ['i', '_name', '_model', '_mx_clear', '_f_val', '_v_val',
+             'nosuch']
+    for call in calls + [lambda name=name: getattr(a, name)
+                         for name in names]:
+        with pytest.raises(discarded) as error:
+            call()
+        # the message of the ItemSpace, which is what was discarded
+        assert str(error.value) == STALE % 'P[1]'
+        assert type(error.value) is discarded
+    assert model.log == []                  # nothing was calculated
+
+
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_a_call_through_a_child_handle_marks_the_itemspace_in_use(tree):
+    """While the Cells runs, and only then."""
+    model = tree.mx_model
+    model.P._mx_set_item_cap(2)
+    item = model.P[1]
+    root = item._mx_root
+
+    assert root._mx_in_use is False
+    assert item.A.marked() is True          # read while it is calculated
+    assert root._mx_in_use is False         # and taken off afterwards
+    # on the object of the child Space itself nothing is marked
+    assert root.A.marked() is False
+    assert root._mx_in_use is False
+
+    # an error takes the mark off as well
+    other = model.P[3]
+    with pytest.raises(ZeroDivisionError):
+        other.A.boom()
+    assert other._mx_root._mx_in_use is False
+    with pytest.raises(TypeError):
+        item.A.at()                         # refused before it is marked
+    assert root._mx_in_use is False
+    # each ItemSpace has its own mark
+    assert (item.A.marked(), other.A.marked()) == (True, True)
+    assert (root._mx_in_use, other._mx_root._mx_in_use) == (False, False)
+
+
+@pytest.mark.parametrize('cap', [1, 2])
+@pytest.mark.parametrize('tree', list(TREE_VARIANTS), indirect=True)
+def test_a_cells_of_a_child_space_that_asks_for_the_next_key(tree, cap):
+    """Under a cap of 1 the request would take the object of its own
+    ItemSpace, which is in use: it raises, and nothing has changed."""
+    in_use = tree._mx_sys.ItemInUseError
+    model = tree.mx_model
+    model.P._mx_set_item_cap(cap)
+    item = model.P[1]
+
+    if cap == 1:
+        with pytest.raises(in_use) as error:
+            item.A.next_val()
+        assert str(error.value) == (
+            'P[1] would be discarded to make room for P[2] while it is '
+            'being calculated: the cap is 1')
+        assert held_by_thread(model.P) == [1]
+    else:
+        assert item.A.next_val() == 20      # a cap that holds both
+        assert held_by_thread(model.P) == [1, 2]
+    assert item._mx_root._mx_in_use is False
+    assert (item.A.i, item.A.val(), item.val()) == (1, 2, 10)
+
+
+@pytest.mark.parametrize('tree', ['on', 'on_noslots'], indirect=True)
+def test_what_a_child_handle_does_not_take(tree):
+    """No ItemSpace, no assignment, and none of Python's own names."""
+    discarded = tree._mx_sys.ItemDiscardedError
+    model = tree.mx_model
+    model.P._mx_set_item_cap(1)
+    a = model.P[1].A
+
+    with pytest.raises(TypeError):
+        a[1]
+    with pytest.raises(TypeError):
+        a(1)
+    for name in ('x', 'i', 'val', 'B', '_parent'):
+        with pytest.raises(AttributeError):
+            setattr(a, name, 0)
+    assert (a.i, a.val()) == (1, 2)
+    with pytest.raises(AttributeError):
+        a.__getitem__
+    assert not hasattr(a, '__len__')
+
+    # a copy is a second handle of the same child Space
+    twin = copy.copy(a)
+    assert twin is not a and type(twin) is type(a)
+    assert twin._mx_space is a._mx_space and twin._mx_up is a._mx_up
+    assert (twin._mx_root, twin._mx_gen) == (a._mx_root, a._mx_gen)
+    assert twin.val() == 2
+    model.P[2]
+    with pytest.raises(discarded):
+        twin.val()
+
+
+@pytest.mark.parametrize('cap', [1, 2, 3, 5])
+@pytest.mark.parametrize('tree', ['on', 'on_noslots'], indirect=True)
+def test_random_steps_with_every_child_handle_kept(tree, cap):
+    """A child handle answers for its own arguments, or it raises."""
+    discarded = tree._mx_sys.ItemDiscardedError
+    model = tree.mx_model
+    model.P._mx_set_item_cap(cap)
+    model.P._mx_set_item_order(False)       # the keys come in any order
+    rng = random.Random(100 + cap)
+
+    kept = []                               # i, and the handles of A and B
+    answered = raised = 0
+    for _ in range(600):
+        if rng.random() < 0.04:
+            model.P._mx_clear_items()
+        i = rng.choice([1, 2, 4, 5, 6, 7, 8, 9])
+        item = model.P[i]
+        kept.append((i, item.A, item.A.B))
+        # those just made, and some that were kept from earlier steps
+        for j, a, b in kept[-1:] + rng.sample(kept, min(len(kept), 8)):
+            stale = a._mx_root._mx_gen != a._mx_gen
+            try:
+                values = (a.val(), a.i, b.val(), b.up(1))
+            except discarded:
+                assert stale
+                raised += 1
+                continue
+            assert not stale
+            assert values == (j + 1, j, 1000 * j, 100 * j + 1.5)
+            answered += 1
+    assert answered >= 600 and raised > 100
+
+
+@pytest.mark.parametrize('n_threads', [1, 4])
+@pytest.mark.parametrize('tree', ['on', 'on_noslots'], indirect=True)
+def test_threads_that_keep_their_child_handles(tree, n_threads):
+    """Each thread keeps those of its keys: the last two work."""
+    discarded = tree._mx_sys.ItemDiscardedError
+    model = tree.mx_model
+    model.P._mx_set_item_cap(2)             # before the threads start
+    start = threading.Barrier(n_threads)
+    keys = list(range(4, 4 + N_TREE_POINTS))
+
+    def chunk(k):
+        start.wait(timeout=60)
+        kept = []
+        for i in keys[k::n_threads]:
+            a = model.P[i].A
+            kept.append((i, a))
+            assert (a.val(), a.B.val()) == (i + 1, 1000 * i)
+        for i, a in kept[:-2]:
+            with pytest.raises(discarded):
+                a.val()
+        for i, a in kept[-2:]:
+            assert (a.i, a.val(), a.B.up(1)) == (i, i + 1, 100 * i + 1.5)
+        return len(kept)
+
+    with ThreadPoolExecutor(n_threads) as pool:
+        futures = [pool.submit(chunk, k) for k in range(n_threads)]
+        assert sum(future.result(timeout=120)
+                   for future in futures) == N_TREE_POINTS

@@ -12,7 +12,11 @@ documented in both repositories: with F1, `use_item_cap` is an option of `Model.
 and `export_model`, with F2, modelx-cython has a page for it and requires Python 3.10,
 and with F3, `devnotes/002-DependentPackages.md` lists what modelx-cython mirrors of the
 cap code. What is left of phase F is the two releases, with the lower bound on modelx that
-modelx-cython can declare only after the first. Phases G and H, the trees, are not
+modelx-cython can declare only after the first. They wait until every milestone is
+completed (decision 51). Of phase G, the child Spaces, G1 and G2 are implemented on the
+intermediate branch `feature/item-cap-g`: a capped Space can have child Spaces, which are
+reused with each of its ItemSpaces, and a child Space that is read from a handle is a
+handle too. The compiled model (G3) and phase H, the nested ItemSpaces, are not
 implemented. Every figure was measured in the session.
 Those of sections 1 to 11 are mostly from prototypes made by patching exported and
 mx2cy-generated code, and those in the records of section 12 are from the code of each PR.
@@ -37,7 +41,10 @@ a way to clear the values of an exported model. fumitoh/modelx#306 (a macro name
 `mx_model`, section 10.16) is an edge case found on the way. fumitoh/modelx#307 (changing
 the cap after a run) follows from decision 31 (sections 5.12 and 10.18). fumitoh/modelx#308
 (organizing the prefixes and the fixed names of both packages) is a task of its own
-(section 7).
+(section 7). fumitoh/modelx#347 (a Reference into the same ItemSpace, read from a handle as
+a handle) follows from decision 52 (section 5.4). fumitoh/modelx#349 (an exported model
+that fails at its first ItemSpace when a Reference refers to a deleted object) is an edge
+case found on the way (section 12.9).
 **Companion note:** `devnotes/008-ModelPointInputDesign.md`, on loading the model point table.
 
 Section 4 lists the decisions, all of which the maintainer made or agreed to. Section 11 lists
@@ -188,13 +195,15 @@ The maintainer chose or agreed to every one of these in the session.
 | 41 | The companion changes of section 8 | One byte per flag is in the plan: PR C1 of section 12. `del` that frees the ItemSpace at once and no cache for a Cells with a single caller are left out of it and stay proposals. Section 10.20 has the size of each. |
 | 42 | How modelx-cython follows the `_self` rename | In one line: `MX_SELF` becomes `"_self"`. modelx-cython does not accept both names. The modelx PR (B2) merges first and this one (B1) follows at once, so the CI of modelx-cython `main` fails in between. The tests of modelx-cython that are written with `self` change in the same PR, and modelx-cython then compiles only exports that have `_self` (sections 10.10 and 12.4). Reading the name from the package, so that both are accepted, is in section 9. |
 | 43 | The instance in the class of the model | `_self` too, as in the Space classes, although no formula is compiled into that class and no name can clash there. One name then covers every generated class, and PR B1 stays one line (decision 42). The class keeping `self` was tried and works, with one more line in modelx-cython (section 9). |
-| 44 | Where the pull requests of a phase go | Into an intermediate branch, which then goes into `main` as one pull request. Each task keeps its own small pull request against that branch and is reviewed on its own. Phase D is the first: D1 to D6 go into `feature/item-cap-d`. Phase E is the second: its tasks go into `feature/item-cap-e` of modelx-cython. A group stays within one repository and one phase. The CI runs for pull requests into `feature/**` by a permanent trigger in the workflow, so nothing is reverted at the end (section 12.1). |
+| 44 | Where the pull requests of a phase go | Into an intermediate branch, which then goes into `main` as one pull request. Each task keeps its own small pull request against that branch and is reviewed on its own. Phase D is the first: D1 to D6 go into `feature/item-cap-d`. Phase E is the second: its tasks go into `feature/item-cap-e` of modelx-cython. Phase G is the third: G1 and G2 go into `feature/item-cap-g` of modelx, decided when the pull request of G1 was opened. A group stays within one repository and one phase. The CI runs for pull requests into `feature/**` by a permanent trigger in the workflow, so nothing is reverted at the end (section 12.1). |
 | 45 | How a thread keeps the order of creation | By the order of the dict that maps its keys to its ItemSpaces. A dict keeps its keys in the order they were put in, a key is put in when its ItemSpace is created or reused, and the oldest is the first key, read with `next(iter(...))`. The ItemSpace has no field for the order and none for its key. The prototypes kept a list linked through the ItemSpaces instead, which does the same at every step and takes the same time at caps of 1 and 10. Known limit: with the dict a new key at the cap takes longer as the cap grows, about 0.4 µs at a cap of 1,000 and 2.6 µs at 10,000 in typed code, where the linked list takes 0.05 µs at any cap. `collections.OrderedDict` does not grow so, but it cannot be in a field typed `dict`, which every request for an ItemSpace that is held would pay for in a compiled model (section 10.22). |
 | 46 | `del Space[args]` on a capped Space | It does nothing, for any key, held or not, and raises no error. The ItemSpace stays held until the cap discards it in its turn, or `_mx_clear_items()` does. Without a cap `del` is as today. Replaces decision 18. Under a cap `del` has no use of its own, because the cap bounds the memory, and only the scripts that already call it have to keep working: a script that deletes each ItemSpace after use, as lifelib's run scripts do, runs unchanged. What it costs: with `del` after each point a thread keeps up to the cap of ItemSpaces where it kept one object, for the exported `BasicTerm_SC` 2.0 MB at a cap of 10 and 187 MB at 1,000, against 0.1 MB. And `del` no longer makes an ItemSpace calculate again under a cap: `_mx_clear_items()` does that (sections 5.11 and 10.11). |
 | 47 | The objects that `_mx_clear_items()` discards | They are dropped, not kept in a free list for reuse. Replaces that part of D4 as first built. The action is for the driving script and is rare: the cap alone bounds the memory of a run that asks for one model point after another, so such a run has no need of it. What it costs: a script that calls the action again and again under a large cap can hold much more than the cap until the garbage collector runs (section 5.8). |
 | 48 | A discarded ItemSpace, where some parameter is not ordered | It may be asked for again while the ordered parameters keep their values, and is calculated again. The thread does not remember the keys it has created for those values, as section 5.3 first had it. Leaving a parameter out of the order means that it is not checked, as `False` means for every parameter. What it costs: a run that goes back and forth between more of them than the cap holds calculates them again each time, with no error (section 5.3). |
 | 49 | What the ordering check compares a key with | The newest key in the dict of the thread, `next(reversed(held))`, in place of the fields `high` and `seen` of section 6. The cap discards the oldest, so the newest ItemSpace is always held, and nothing was created since everything was discarded exactly where the dict is empty. The record of a thread keeps the dict and the direction. The direction is still found by the check (decision 8). `reversed` of a dict needs Python 3.8 (section 5.3). |
 | 50 | The oldest Python version | 3.10, for modelx itself: `python_requires` goes from 3.7 to 3.10. Decided at the review of F1. Decision 49 made a model exported with the cap code need Python 3.8 where modelx allowed 3.7, and F1 had either to say so in the documentation or to raise the requirement. The CI tests 3.10 to 3.14, so 3.10 is the oldest version that is tested. The documentation no longer gives a version for the option. The code that allows for older versions stays as it is (section 12.8). |
+| 51 | When modelx v0.34.0 is released | After all the milestones have been completed, as the maintainer said when G1 started. They are read here as the phases of the plan that were left then, G and H. Whether A3, which is low priority, is one of them was not said. So the option reaches a release with the trees, and the limits that the docstring and the release notes state between two tasks of those phases are not released. The lower bound on modelx that modelx-cython declares waits until then as well (section 12.8, F2). |
+| 52 | A Reference that refers into the same ItemSpace, read from a handle | Left as a documented limit, decided when G2 was written. For a Reference that refers to a Space or to a Cells of the same ItemSpace, such as a short name for a child Space, a handle gives the object itself, where the same Space read by its name is a handle. Nothing checks that object once the ItemSpace is reused, and a Cells that is called through it does not mark the ItemSpace as in use. The docstring of `export_model` lists it. A way to cover it is recorded as fumitoh/modelx#347, and is not a task of the plan (sections 5.4 and 12.9, G2). |
 
 ## 5. Semantics
 
@@ -391,6 +400,13 @@ So `Space[args]` returns a handle that remembers which arguments it was issued f
   is read from the ItemSpace: a parameter, a Reference, and `_parent`, `_model` and
   `_name`. `_space` is the handle itself, and `_cells` has the handle's methods: read
   from the ItemSpace, the two would give the object away.
+- **A child Space is read as a handle** (settled in G2). `Projection[i].Assumptions` is a
+  handle of the child Space, at any depth, made from the handle it is read from. It has a
+  method for each Cells of the child Space, and reads anything else from the object of
+  that Space. It is stale when the ItemSpace is, and raises with the message of the
+  ItemSpace. A Cells that is called through it marks the ItemSpace as in use. Its
+  `_parent` is the handle it was read from. Each read makes another handle, so
+  `h.Assumptions is h.Assumptions` is false.
 - **What a handle does not take** (settled in D6):
   - It cannot be asked for an ItemSpace. `Projection[1][5]` raises `TypeError` under a
     cap, where without one it gives an ItemSpace with the values of `Projection[5]`.
@@ -398,7 +414,10 @@ So `Space[args]` returns a handle that remembers which arguments it was issued f
     the object the value would stay when the object is given to the next key.
   - It reads none of Python's own double-underscore names from the ItemSpace.
 - **Not covered.** A formula that returns its own Space, `_space`, gives its caller the
-  object itself. Nothing checks what a Cells returns.
+  object itself. Nothing checks what a Cells returns. A Reference that refers to a Space
+  or to a Cells of the same ItemSpace is read from a handle as the object too, where the
+  same Space read by its name is a handle (decision 52). fumitoh/modelx#347 has a way to
+  cover it (section 12.9, G2).
 - **No switch** (decision 29). A Space with a cap always returns the handle. The prototype
   had a setting that turned it off, `_mx_checked`, for the measurements of section 10.3 and
   to reach the object in tests. Turning it off saves 24 to 27 ns per Cells call from
@@ -411,7 +430,7 @@ So `Space[args]` returns a handle that remembers which arguments it was issued f
   | `use_item_cap=True` | `None` | The ItemSpace itself | Generated, not used |
   | `use_item_cap=True` | A number | The handle | Generated and used |
 - **Trees.** The handle has to cover child Spaces (section 5.9) and nested ItemSpaces
-  (section 5.10) too.
+  (section 5.10) too. It covers child Spaces since G2. Nested ItemSpaces are for H3.
 
 ### 5.5 Threads
 
@@ -600,7 +619,8 @@ Leaving out either one gave wrong values with no error (section 10.8).
   arguments. Steps 1 and 2 apply to it. Section 5.10 is about the ItemSpaces created from it.
 - **The handle has to cover the child Spaces.** A reference kept to a child Space returned
   0.03 for 0.02 after its ItemSpace was reused. `handle.Assumptions` therefore has to be a
-  handle as well, invalid once the ItemSpace has been reused.
+  handle as well, invalid once the ItemSpace has been reused. It is one since G2 (section
+  12.9). A Reference to a child Space is still read as the object (decision 52).
 - **Size and time.** The cap counts ItemSpaces, and each one has the size of its whole tree.
   Clearing takes time in proportion to the tree. Generated code should clear the child Spaces
   by direct calls, which the exporter can emit because it knows the static tree, and could skip
@@ -3257,7 +3277,8 @@ Open: nothing. Every question raised in the session is decided (section 4).
 Not tested:
 
 - The compiled form of the reuse of a tree; the handle for child Spaces and nested ItemSpaces;
-  marking enclosing ItemSpaces as in use; more than two levels of nesting.
+  marking enclosing ItemSpaces as in use; more than two levels of nesting. The handle for
+  child Spaces is built and tested since, in G2, in the exported model.
 - The capped `__call__` and the handle in the pure-Python export (only the compiled form was
   built for a single Space, and only the logic for trees). Built and tested since for a
   single Space, in D3 to D6, and compiled as the exporter writes them, in E1.
@@ -3313,8 +3334,8 @@ reaches `main` as one PR (decision 44, section 12.1).
 - **A locked Space is generated as today** (decision 39), with the switch on or off, and so
   is every Space below it.
 - **Trees are refused until their phase.** With the switch on, a model whose parameterized
-  Space has a child Space raises `NotImplementedError` at export until G1, and one with a
-  nested parameterized Space until H1.
+  Space has a child Space raised `NotImplementedError` at export until G1
+  (fumitoh/modelx#345), and one with a nested parameterized Space does until H1.
 - **Names.** The decided names are in decisions 13, 24, 25, 30 and 37. The names of
   internal fields, of the per-thread record and of the handle class are placeholders in
   section 6. Each is fixed in the PR that adds it, under the convention in force then
@@ -3325,7 +3346,8 @@ reaches `main` as one PR (decision 44, section 12.1).
 - **Intermediate branches** (decision 44). The PRs of a phase can go into a branch named
   `feature/...`, which then goes into `main` as one PR. Each task keeps its own PR against
   that branch, under the rules above. Phase D is the first, with `feature/item-cap-d`.
-  Phase E is the second, with `feature/item-cap-e` in modelx-cython.
+  Phase E is the second, with `feature/item-cap-e` in modelx-cython. Phase G is the third,
+  with `feature/item-cap-g` in modelx.
   - The CI of both repositories ran only for PRs into `main`. It now runs for PRs into
     `feature/**` as well. The trigger is permanent, so nothing is reverted at the end.
     - In modelx it came with fumitoh/modelx#317, and ran for the first PR into
@@ -3339,13 +3361,18 @@ reaches `main` as one PR (decision 44, section 12.1).
   - When `main` moves, it is merged into the branch. The branch is not rebased, so the
     commits of the PRs that were merged into it stay as they were reviewed.
   - The switch was internal until F1, as above, so a phase that reached `main` this way
-    was no more public than one that reached it PR by PR.
+    was no more public than one that reached it PR by PR. Since F1 the option is public,
+    and the branch keeps `main` from the state between two tasks: with G1 alone, a child
+    Space that is read from a handle is not checked.
   - How the last PR is merged, as one commit or with a commit for each task, is chosen
     when it is opened. Phase D went in with a merge commit, which keeps the commits of
     its tasks as they are on the branch, and so did phase E.
   - Phase E was decided when E1 started: each of its tasks goes into the branch first.
-    Still proposed, each to be decided when it starts: G1 to G2, and H1 to H3. A task that
-    stands alone, such as A3 or F1, goes to `main` directly.
+    Phase G was decided when the pull request of G1 was opened: G1 and G2 go into
+    `feature/item-cap-g`, which started from `main` at `c52b07d`. G3 is alone in
+    modelx-cython, whose CI installs modelx from `main`, so it can be tested only once
+    that branch is on `main`. Still proposed, to be decided when it starts: H1 to H3. A
+    task that stands alone, such as A3 or F1, goes to `main` directly.
 
 ### 12.2 Overview
 
@@ -3373,7 +3400,7 @@ reaches `main` as one PR (decision 44, section 12.1).
 | F2 | modelx-cython | Documentation and release | F1 | 50 |
 | F3 | modelx | The notes of the repository | F1 | |
 | G1 | modelx | Reuse of an ItemSpace with child Spaces | D6 | 12 |
-| G2 | modelx | The handle over child Spaces | G1 | 9, 12 |
+| G2 | modelx | The handle over child Spaces | G1 | 9, 12, 52, fumitoh/modelx#347 |
 | G3 | modelx-cython | Child Spaces in the compiled model | G2, E3 | 12 |
 | H1 | modelx | Nested ItemSpaces under an outer ItemSpace that is reused | G1 | 6, 12, 36 |
 | H2 | modelx | The cap of a nested Space | H1 | 32 |
@@ -3389,7 +3416,8 @@ phase D (fumitoh/modelx#330), phase E (fumitoh/modelx-cython#82), F1
 (fumitoh/modelx#336), F2 (fumitoh/modelx-cython#83, and fumitoh/modelx-cython#84 for
 the figures of its page), which leaves its part of the release open, and F3
 (fumitoh/modelx#343). Phases B, C, D and E are complete, and phase F is but for the two
-releases. A3 and phases G and H remain.
+releases. Of phase G, G1 and G2 are done on its branch (fumitoh/modelx#345 and
+fumitoh/modelx#348). A3, G3 and phase H remain.
 
 Phase D went into `main` as one pull request, from the branch `feature/item-cap-d`
 (decision 44). Its tasks had been merged into the branch one by one: D1
@@ -3402,6 +3430,10 @@ Phase E went the same way in modelx-cython, from the branch `feature/item-cap-e`
 tasks had been merged into the branch one by one: the CI trigger
 (fumitoh/modelx-cython#76), E1 (fumitoh/modelx-cython#77), E2 (fumitoh/modelx-cython#79)
 and E3 (fumitoh/modelx-cython#80). E4 turned out to be covered already.
+
+Phase G goes the same way in modelx, from the branch `feature/item-cap-g`. Both of its
+tasks are merged into it, G1 (fumitoh/modelx#345) and G2 (fumitoh/modelx#348). The branch
+has not gone into `main` yet.
 
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
@@ -4651,26 +4683,258 @@ this record.
 
 ### 12.9 Phase G: child Spaces
 
-**G1 (modelx): Reuse of an ItemSpace with child Spaces** (decision 12, section 5.9)
-- The first refusal of section 12.1 goes.
-- `_mx_clear()` for the class of every Space below a parameterized one. When an ItemSpace
-  is reused, every Space of its tree is cleared (step 1) and gets the new arguments (step
-  2), by direct calls that the exporter writes from the static tree. The
-  discard-everything action does the same for a tree. `del` does nothing under a cap
-  (decision 46).
-- Tests: the test model of section 10.8 without its nested Space; each step left out is
-  caught by a test, since leaving one out gave wrong values with no error; a Cells of a
-  child Space that reads the arguments; a formula of a child Space that raises.
-- To settle in the PR: a locked Space below a capped Space, which the exporter allows today
-  with a warning. Proposed: it is cleared like every other Space of the tree.
-- The refusal for child Spaces leaves the `export_model` docstring; a line in the release
-  notes.
+**G1 (modelx): Reuse of an ItemSpace with child Spaces** (decision 12, section 5.9). Done:
+fumitoh/modelx#345, rebase-merged into `feature/item-cap-g` as two commits, the code with
+its tests and the documentation. With the option on, a parameterized Space that has child
+Spaces was refused. It is exported now, and under a cap the child Spaces of an ItemSpace
+are reused with it.
+- Generated, 90 lines added to `exporter.py` and 13 removed, 34 of the new ones comments
+  or docstrings:
+  - **The two steps of section 5.9 for each Space below a capped Space**, as direct calls
+    in the branch of `__call__` that reuses an object. The exporter writes them from the
+    static tree, a parent before its children. For `P[i]` with the child Spaces `A` and
+    `C`, and `B` below `A`:
 
-**G2 (modelx): The handle over child Spaces** (decisions 9, 12)
-- `handle.Child` is a handle on the child Space of that ItemSpace, generated per child
-  Space class. It goes stale when the ItemSpace is reused, and a call through it marks the
-  ItemSpace as in use.
-- Tests: the kept reference of section 5.9 (0.03 for 0.02) raises.
+    ```python
+    _mx_root._mx_clear()
+    _mx_root._mx_itemspaces.clear()
+    _self._mx_assign_params(_mx_root, i)
+    # The Spaces below the ItemSpace: each is cleared, and gets
+    # the new arguments
+    _mx_root.A._mx_clear()                          # step 1
+    _self._mx_assign_params(_mx_root.A, i)          # step 2
+    _mx_root.C._mx_clear()
+    _self._mx_assign_params(_mx_root.C, i)
+    _mx_root.A.B._mx_clear()
+    _self._mx_assign_params(_mx_root.A.B, i)
+    ```
+
+  - **`_mx_clear()` for the class of every Space below a capped Space**, made from its
+    cache variables as that of the capped class is, and `pass` for a class without a
+    cache. It has no generation: the object is reused with its ItemSpace.
+  - `check_item_cap_spaces` no longer refuses a child Space. A parameterized Space below
+    another is still refused, at any depth (H1).
+  - Nothing else. The class of a capped Space without child Spaces is generated as
+    before, byte for byte. So is every class with the switch off, and the class of a Space
+    that is in no ItemSpace, or below a locked parameterized Space.
+- `_mx_sys.py` is as it was.
+- The documentation. The section of the docstring of `export_model` says that the child
+  Spaces of an ItemSpace are cleared and get the new arguments with it. Its limitations
+  lose the refusal of a child Space, and gain two that G2 and G3 take away. The release
+  notes follow.
+- Settled here. The first three were listed for review, and the PR merged as it was:
+  - **A locked Space below a capped Space is cleared like the others**, as the plan
+    proposed. Its class is generated as a locked class is, with `_mx_clear()` added. The
+    clearing takes no lock: under a cap the object belongs to the thread that holds its
+    ItemSpace.
+  - **The calls are written out in `__call__`**, two lines for each Space below. The other
+    form is a `_mx_clear()` that calls those of its child Spaces. Written out, both steps
+    are in one place, as in the prototype of section 6, and `_mx_clear()` stays the text
+    of one object, which is what modelx-cython rewrites.
+  - **No Space is skipped.** Section 5.9 says that the generated code could skip a child
+    Space in which nothing was calculated. Every Space of the tree is cleared at each
+    reuse.
+  - **`_mx_clear_items()` needs nothing for a tree.** It drops the objects (decision 47),
+    and their child Spaces go with them. The line of the plan that had the action do the
+    same for a tree was written before that decision.
+- **The pull requests of phase G go into `feature/item-cap-g`** (decision 44), decided
+  when this one was opened. Since F1 the option is public, so the branch also keeps `main`
+  from the state between G1 and G2.
+- What G1 leaves as it is, until G2. A child Space that is read from a handle, such as
+  `Projection[i].Assumptions`, is the object itself. A script that keeps it gets the
+  values of other arguments once its ItemSpace is reused, with no error, and a Cells that
+  is called on it does not mark its ItemSpace as in use. The docstring says so under its
+  limitations, and a test holds it.
+- Measured on the exported test model, Python 3.13.18, nanoseconds for one request with
+  nothing calculated:
+
+  | | A tree of 5 Spaces | A Space without child Spaces |
+  | --- | ---: | ---: |
+  | Under a cap of 1: the objects are reused | 1,230 | 770 |
+  | Without a cap, deleted after: the objects are created | 7,100 | 1,850 |
+
+  - A Space below costs about 115 ns at a reuse.
+  - With the five Cells of the tree calculated for each point, a point takes 2.1 µs under
+    a cap of 1, and 8.0 µs in the model exported without the option with each point
+    deleted.
+- Tests: `test_item_cap.py` has 472, 47 more. The model is `P[i]` with the child Spaces
+  `A`, `C` and `E`, and `B` below `A`; `Q[a, b]` with a child Space; and `R[n]` with none.
+  It is exported with and without `__slots__`, and with `P.C` locked.
+  - Under no cap and caps of 1, 3 and 50, every Cells of every Space of the tree gives its
+    value for each set of arguments. A cap of 1 gives the values of the model exported
+    without the switch.
+  - The next arguments get the same objects, emptied before anything is asked of them,
+    each with the new argument and with the Reference it had.
+  - **Each step is needed**, as in section 10.8. With the calls of either step taken out
+    of the generated text, a tree gives wrong values and no error: 5 of 9 without the
+    clearing, and 8 of 9 without the arguments.
+  - The generated text: `_mx_clear()` of each class below a capped Space, and the two
+    calls for each Space of the tree.
+  - A formula of a child Space that raises: nothing of it is kept, the ItemSpace is not
+    left in use, and the next arguments are right.
+  - `_mx_clear_items()` drops the trees. Without a cap a tree is as today. No thread
+    reaches a Space of another thread's ItemSpaces.
+  - The refusals that remain. The golden file of the option gains the sample
+    `RelativeRefs`, which was refused, with four modules, and nothing else in it changes.
+  - No lifelib model tests it. `simplelife` has the shape, `Projection[PolicyID, ScenID]`
+    with two child Spaces, but reads Excel ranges, which an exported model does not
+    support. `nestedlife` and `TradLife_A_EX1` have nested ItemSpaces.
+- Checked on the code that was merged:
+  - the whole suite on Python 3.13.18: 2,517 passed and 7 skipped, with `test_assets`
+    left out;
+  - all 17 checks of the CI;
+  - `modelx/tests/export` on free-threaded Python 3.14.6 without the GIL: 678 passed;
+  - modelx-cython `main` against it: its 66 tests that translate, and its samples with
+    the cap, with locked Spaces and with References to Spaces;
+  - broken in 18 ways in a copy, the new code fails the tests 17 times, with the golden
+    test left out too. The 18th showed a condition that did nothing, which is gone;
+  - the docstring builds in Sphinx with no warning.
+- The exported source, for a sample with four Spaces below `Projection[point_id]`: 21
+  lines more than the cap code of phase D writes with its refusal switched off, in three
+  modules, and none fewer. Under a cap of 1 that earlier export gave the values of the
+  first point for every later one, with no error.
+
+**G2 (modelx): The handle over child Spaces** (decisions 9, 12, 52). Done:
+fumitoh/modelx#348, rebase-merged into `feature/item-cap-g` as two commits, the code with
+its tests and the documentation. A child Space that was read from a handle was the object
+itself. What a handle gives for a child Space is a handle now, at any depth.
+- Generated, 134 lines added to `exporter.py` and 20 removed, 60 of the new ones comments,
+  blank lines or docstrings:
+  - **A class of handles for each Space below a capped Space**, `_h_<Space>`, beside its
+    class, as a capped Space has one. For `A` below `P[i]`, shown with one of its Cells
+    and with its child Space `B`:
+
+    ```python
+    class _h_A:
+
+        __slots__ = ('_mx_up', '_mx_space', '_mx_root', '_mx_gen')
+
+        def __init__(_self, up, space):
+            _self._mx_up = up
+            _self._mx_space = space
+            _self._mx_root = up._mx_root
+            _self._mx_gen = up._mx_gen
+
+        def _mx_stale(_self):
+            return _self._mx_up._mx_stale()
+
+        # __getattr__, _space, _parent and _cells, each with the same check
+
+        def val(_self):
+            _mx_root = _self._mx_root
+            if _mx_root._mx_gen != _self._mx_gen:
+                raise _self._mx_stale()
+            _mx_in_use = _mx_root._mx_in_use
+            _mx_root._mx_in_use = True
+            try:
+                return _self._mx_space.val()
+            finally:
+                _mx_root._mx_in_use = _mx_in_use
+
+        @property
+        def B(_self):
+            if _self._mx_root._mx_gen != _self._mx_gen:
+                raise _self._mx_stale()
+            return _m_A._mx_classes._h_B(_self, _self._mx_space.B)
+    ```
+
+  - **A handle of a child Space is made from the handle it is read from.** It keeps that
+    handle and the object of its own Space, and takes the object of the ItemSpace and the
+    generation from the handle above. So one comparison says whether it is stale, at any
+    depth, and the mark of an ItemSpace in use is one attribute away.
+  - A method for each Cells of the Space, which marks the ItemSpace as in use and calls
+    the Cells of the object of its Space. A property for each child Space. `__getattr__`
+    reads any other name from the object of its Space. `_space` is the handle itself, and
+    `_cells` has its methods.
+  - **The handle of an ItemSpace gets a property for each of its child Spaces**, like `B`
+    above: `return _m_P._mx_classes._h_A(_self, _self._mx_root.A)`.
+  - Nothing else. The class of a capped Space without child Spaces is generated as
+    before, byte for byte, with its handle. So is every class with the switch off. A
+    Space that is in no ItemSpace, or below a locked parameterized Space, gets no class
+    of handles. A locked Space below a capped Space gets one.
+- `_mx_sys.py` is as it was.
+- The documentation. The section of the docstring of `export_model` says that a child
+  Space that is read from a handle is a handle, at any depth, and that a Cells called
+  through it marks the ItemSpace as in use. The limitation that G1 had put there is gone.
+  The release notes follow.
+- Settled here. The four were listed for review, and the PR merged as it was:
+  - **`_parent` of a child handle is the handle it was read from.** Read from the object,
+    it would give the object of the Space above.
+  - **Each read makes another child handle**, so `h.A is h.A` is false. Keeping them would
+    cost a slot for each child Space in every handle.
+  - **A stale child handle raises with the message of the ItemSpace**, such as
+    `P[1] is discarded: ...`, since that is what was discarded. Its `_mx_stale()` asks
+    the handle above.
+  - **Two more fixed names in the generated code**, `_mx_up` and `_mx_space`.
+- **A Reference into the same ItemSpace is still read as the object** (decision 52). A
+  Reference that refers to a Space or to a Cells of the same ItemSpace, such as a short
+  name for a child Space, goes through `__getattr__`, which returns what the object has.
+  - On a small model under a cap of 1, a kept `Policy.asmp`, a Reference to the child
+    Space beside it, gave 0.02 for 0.01 once the next point was asked for, with no error.
+    A Cells that asks for the next point gave 0.022 for 0.021 when called through the
+    Reference, where it raises `ItemInUseError` when called through the name of the Space.
+  - Only a script that reads such a Reference from a handle is exposed. Formulas use the
+    objects, which are reused together: formulas that use such References gave the values
+    of the export without the option under caps of 1 and 3.
+  - lifelib's `simplelife` has seven such References, `Projection.pol` and
+    `Projection.asmp` among them, its short names for `Projection.Policy` and
+    `Projection.Assumptions`. `nestedlife` has twelve.
+  - The docstring lists it under its limitations, and a test holds it as it is.
+  - A way to cover it is recorded as fumitoh/modelx#347: a property of the class of
+    handles for each such Reference, which the exporter knows at export time. It is
+    written and tested on the branch `claude/item-cap-handle-refs-179881994729551`, two
+    commits that apply on top of G2, with no pull request: 76 lines added to `exporter.py`
+    and 7 removed, 9 generated lines for each such Reference, and 20 more tests. From a
+    script, reading a Reference to a child Space then takes 260 ns in place of 91 ns, and
+    a model point takes the same time. In a compiled model the handle would still give
+    the object: the typed handle of E3 writes a property of its own for every Reference,
+    after the exported ones, and that one takes over.
+- Found on the way, and not a matter of the cap: fumitoh/modelx#349. On `main`, with the
+  default export, a model in which a Reference of a parameterized Space refers to a Cells
+  or a Space that was deleted stops with `AttributeError` at its first ItemSpace.
+- Measured on the exported test model, Python 3.13.18, nanoseconds for a call from a
+  script:
+
+  | | Through handles | On the objects |
+  | --- | ---: | ---: |
+  | A Cells of a child Space, its handle kept | 110 | 27 |
+  | The same, the child handle read each time | 326 | 27 |
+  | A Cells two levels down, the handles read each time | 465 | 30 |
+  | A parameter of a child Space, its handle kept | 86 | 5 |
+
+  - Reading a child handle takes 174 ns. Inside a model point nothing changes: the
+    formulas call each other on the objects.
+  - A class of handles of a Space below has 40 lines, 11 more for each Cells and 6 for
+    each child Space. In the test model `_m_P/_mx_classes.py` goes from 221 lines to 397.
+- Tests: `test_item_cap.py` has 505, 33 more. The model of G1 gains two Cells without a
+  cache in `A`, one that reads whether its ItemSpace is in use and one that asks `P` for
+  the next key, and a Reference to a Cells.
+  - The generated text: every Space below a capped Space has its class of handles, with
+    its slots, a method for each Cells and a property for each child Space, and the
+    handle of each capped Space has a property for each of its child Spaces.
+  - What a child handle is: its type, the object of its Space, the values through it,
+    and its `_parent`, `_space` and `_cells`, two levels down too.
+  - **The kept reference of section 5.9 raises.** Once its ItemSpace is discarded, by the
+    cap or by `_mx_clear_items()`, a kept child handle raises whatever it is asked, where
+    the object answers 3 for 2.
+  - A call through a child handle marks the ItemSpace as in use, and an error takes the
+    mark off. A Cells of a child Space that asks for the next key raises `ItemInUseError`
+    under a cap of 1, and gives its value under a cap of 2.
+  - What a child handle does not take: a subscript, an assignment, and Python's own
+    names.
+  - Random steps with every child handle kept: each answers for its own arguments or
+    raises. Threads that keep their child handles.
+  - The golden file of the option changes only in the four modules of `RelativeRefs`.
+- Checked on the code that was merged:
+  - the whole suite on Python 3.13.18: 2,550 passed and 7 skipped, with `test_assets`
+    left out;
+  - all 17 checks of the CI;
+  - `modelx/tests/export` on free-threaded Python 3.14.6 without the GIL: 711 passed;
+  - modelx-cython `main` against it: its 66 tests that translate, and its samples with
+    the cap, with locked Spaces and with References to Spaces;
+  - broken in 22 ways in a copy, the new code fails the tests each time, with the golden
+    test left out too;
+  - the docstring builds in Sphinx with no warning.
 
 **G3 (modelx-cython): Child Spaces in the compiled model**
 - `_mx_clear` for the classes of the child Spaces, the typed tree reuse, and the handles of
@@ -4679,6 +4943,27 @@ this record.
 - From E3: mx2cy makes an extension class of `_h_<Space>` only where `<Space>` is a capped
   class. A handle class of G2 for a child Space passes through as a plain Python class
   until G3 takes it in. The handle of the parent has no property for a child Space.
+- From G1: modelx-cython on `main` stops the build on an export in which a capped Space
+  has child Spaces, with `Cannot assign None to long long` in the `_mx_clear()` of a child
+  class. It rewrites `_mx_clear()` only in a class that has the marker of a capped class,
+  which a class below one has not. The reuse reaches each Space below as
+  `_mx_root.<path>`, through the variable that the translation types. A locked class
+  below a capped Space has `_mx_clear()` as well.
+- From G2: the class of the handles of a capped Space has a property for each child Space,
+  and the class of each Space below has a class of handles of its own, with the slots
+  `_mx_up`, `_mx_space`, `_mx_root` and `_mx_gen`. None of it was compiled: the build
+  stops before, as above. Read from the code of modelx-cython on `main`:
+  - `forwarded_names` leaves a child Space out, so the typed handle writes no property of
+    its own over the one that modelx exports for a child Space.
+  - `__init__` of a handle of a Space below reads `_mx_root` and `_mx_gen` of the handle
+    it is given. In the typed handle `_mx_gen` is a C field that Python code cannot reach
+    (`HANDLE_FIELDS`). So a class of handles that passes through as a plain class cannot
+    be made from a typed handle: in a small compiled example with the fields declared
+    that way, reading the child Space raised `AttributeError`.
+  - If fumitoh/modelx#347 is taken up, the typed handle has to leave out the References
+    for which the exported class defines a property. Its own property for a Reference
+    comes later in the class and takes over: on a small model the compiled handle gave
+    the object.
 
 ### 12.10 Phase H: nested ItemSpaces
 
@@ -4749,6 +5034,12 @@ Each is a task of its own.
   paragraph on `__slots__` is out of date since modelx-cython v0.1.0, and the couplings of
   locked Spaces are not in it: the marker `_self._mx_lock`, the field `_mx_lock` of
   `_mx_sys.pxd`, and the bodies that modelx-cython regenerates. No issue is open for it.
+- A Reference into the same ItemSpace that is read from a handle as a handle:
+  fumitoh/modelx#347 (decision 52). Its code is on a branch, with its tests (section 12.9,
+  G2). The compiled model needs a change in modelx-cython as well.
+- An exported model that fails at its first ItemSpace when a Reference of a parameterized
+  Space refers to a deleted object, or is given a plain value before a run:
+  fumitoh/modelx#349.
 - `del` that frees the ItemSpace at once (section 8.1), taken out by decision 41. It is 20
   lines, but a reference that a script kept to a deleted ItemSpace could no longer
   calculate through `_space` or `_parent` (section 10.20). Without it the garbage collector

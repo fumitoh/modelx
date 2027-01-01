@@ -173,14 +173,18 @@ Enhancements
 
   What to keep in mind:
 
-  * A parameterized Space that has a Space below it, a child Space or
-    another parameterized Space, cannot be exported with the option
-    yet: the export raises :obj:`NotImplementedError`.
+  * The child Spaces of an ItemSpace are reused with it: they are
+    cleared and get the new arguments. A child Space that is read from
+    a handle is a handle as well.
+  * A parameterized Space that has another parameterized Space below
+    it cannot be exported with the option yet: the export raises
+    :obj:`NotImplementedError`.
   * A locked Space is exported without the code of the cap, and takes
     no cap.
   * The cap and the ordering check are set before any calculation.
   * Compiling a model exported with the option requires a modelx-cython
-    later than v0.1.0.
+    later than v0.1.0, which does not compile a Space that has the code
+    of the cap and child Spaces yet.
 
   See *A cap on ItemSpaces* in :func:`~modelx.export_model` for the
   members, the rules and a sample for threads.
