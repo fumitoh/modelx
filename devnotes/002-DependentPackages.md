@@ -9,7 +9,8 @@ format, and the serializer) can be checked against them.
 The catalog was produced by a full audit of both repositories on 2026-07-19,
 with every referenced modelx symbol verified to exist (or not) in the modelx
 working copy at the snapshot commit below. Line numbers cited here refer to the
-snapshot commits and will drift over time.
+snapshot commits and will drift over time. What was added later says when, and
+names the commits that its own locations refer to.
 
 ## Snapshot
 
@@ -148,6 +149,24 @@ rewrites the generated sources, and compiles them with Cython.
 - No version checks or fallback code paths exist anywhere in the package —
   it tracks exactly one exporter output shape.
 
+**Since the snapshot** (2027-01-01: modelx `45d4cd2`, which is v0.33.0 + 82
+commits, with 0.34.0 in development; modelx-cython `1b62c96`, which is v0.1.0 +
+43 commits):
+
+- The README and the installation page of modelx-cython ask for modelx v0.34.0+
+  and Python 3.10+, and `requires-python` is `>=3.10`. The dependency on modelx
+  is still **unpinned**. `"modelx>=0.34.0"` goes into `pyproject.toml` once
+  that version is released, and a comment there says so: until then modelx
+  `main` reports 0.33.0, and pip would refuse it
+  (devnotes/007-ItemSpaceCapDesign.md, section 12.8, F2).
+- The package still imports nothing of modelx outside its tests, and still has
+  no version check. It translates only a package that modelx v0.34.0 or later
+  exported. On an older one `mx2cy` stops with `KeyError: '_self'`.
+- It no longer tracks one output shape. It recognises three optional parts of
+  an export by markers in the generated text, and translates a package with or
+  without each: `__slots__`, the lock of a locked Space, and the cap code,
+  which the last part of section 2.2 is about.
+
 ### 2.1 Public API used (tests only; risk: low)
 
 | modelx symbol | Use | Notes |
@@ -157,6 +176,8 @@ rewrites the generated sources, and compiles them with Cython.
 | `modelx.get_models` | `tests/test_samples.py:60` | ⚠ the test does `del mx.get_models()[model]` intending to unload the model — but `get_models()` returns a **fresh dict** each call (`core/api.py`, `get_interface_dict` at `core/base.py:21-22`), so the deletion is a silent no-op. Bug on the modelx-cython side; do not "fix" it from the modelx side by making the dict live. |
 | `Space.__getitem__` (itemspaces), `Cells.__call__` | sample `assert_cy.py` files | result comparison against compiled models |
 | exported top-level names `mx_model` and `<ModelName>` | sample scripts (`benchmark.py`, `sample.py`) | the one **documented** export-layout promise (`export_model` docstring) |
+| `Model.export(..., use_item_cap=True)`, also with `locked_spaces` | `tests/test_item_cap.py:121`, `tests/test_samples.py:336`, `tests/samples/item_cap/build_model.py:97`; shown in `doc/source/itemcap.md` | added 2027-01-01. The option is public from 0.34.0. From E1 to F2 of devnotes/007 these tests called `modelx.export.exporter.Exporter`, which nothing of modelx-cython calls now |
+| `inspect.signature(Model.export)`, with `Model` imported from `modelx.core.model` | `tests/test_item_cap.py:50-53`, `tests/test_samples.py:84-91` | added 2027-01-01. Skips the tests of the cap where `Model.export` has no `use_item_cap`. A public class on an internal import path: **medium** |
 
 ### 2.2 Export/"nomx" format couplings (the core of the dependency)
 
@@ -217,6 +238,65 @@ mx2cy input must be exported with `use_slots=False`. Once it is fixed,
 for storage, so it survives as an inert class attribute naming fields that are
 unreachable via `getattr`.
 
+#### The cap on ItemSpaces (`use_item_cap`, modelx v0.34.0)
+
+Added on 2027-01-01. The locations are those of modelx `45d4cd2` and
+modelx-cython `1b62c96`. The design and its plan are in
+devnotes/007-ItemSpaceCapDesign.md.
+
+`Model.export(..., use_item_cap=True)` gives the class of each parameterized
+Space that is not locked the code of a cap, and a class for its handles
+beside it. `_mx_sys.py` has what that code needs in every export, with the
+option or without it. modelx-cython has no option for the cap: it translates
+the cap code where the exported package has it. What it mirrors of that code:
+
+| Exporter convention (modelx side) | modelx-cython side | Risk |
+|---|---|---|
+| The marker of a capped class: the assignment `_self._mx_cap = 0` in `__init__` of `_c_<Space>` (exporter.py:81-86, `CAP_ATTRS`). A locked class gets no cap code, so no class has this marker and the lock | `parser.py:371-373` (`capped_classes`), `builder.py:859` (`ClassInfo.is_capped`). Everything below hangs on it. A class is taken as locked or as capped, never as both | **high** |
+| The attributes of a capped object, and the types of their values: `_mx_gen` and `_mx_cap` integers, `_mx_in_use` a bool, `_mx_tls` `None` or a `threading.local`, `_mx_order` a tuple (exporter.py:70, :81-92: `GEN_ATTR`, `CAP_ATTRS`, `ORDER_ATTR`) | `typedefs.py:68-74` (`CAP_FIELDS`): C fields of the compiled class, `_mx_gen` and `_mx_cap` as `long long`, `_mx_in_use` as `bint`. Python code outside the class cannot reach `_mx_gen`, `_mx_tls` or `_mx_order`, and can read but not set `_mx_in_use` and `_mx_cap` | **high** |
+| `_mx_clear(_self)`: its name, and its body, which raises the generation and then repeats the cache assignments of `__init__` (exporter.py:71, :930-934) | `transformer.py:1037`, `:1349-1372` (`_clear_method`): found by its name. The cache assignments are replaced by what empties the compiled caches, with `_mx_clear_flags` of `_mx_sys.pxd`, and every other statement stays | **high** |
+| The capped `__call__` (exporter.py:808-883): its local variables `_mx_cap`, `_mx_items`, `_mx_root` and `_mx_handle`, and for a Space with one parameter `_mx_way`, `_mx_key` and `_mx_last` | `transformer.py:1061`, `:1202-1259` (`_declare_call_locals`): each is declared with a C type, by its name. The body is compiled as exported. It reaches `_mx_itemspaces` of the object, a C field, through `_mx_root` | **high** |
+| `_mx_clear_items(_self)` of a capped class: its name, and its local variables `_mx_items` and `_mx_handle` (exporter.py:977-992) | `transformer.py:1040-1045`: found by its name. The two are declared, and the body reaches `_mx_gen` of each object through `_mx_handle` | **high** |
+| The class of the handles: `_h_<Space>`, at the top level of the module of `_c_<Space>` (exporter.py:76, :1014-1056); its `__slots__`, `('_mx_root', '_mx_gen', '_mx_key')`; its `__init__`, whose second parameter is the object; `_mx_stale()`; a method for each Cells; `__getattr__` | `parser.py:332-341` (`handle_classes`), `builder.py:871-885` (`handle_name`), `typedefs.py:75-79` (`HANDLE_FIELDS`), `transformer.py:955-966`, `:1283-1347` (`_handle_class`): an extension class, with the three attributes declared in place of `__slots__`, `_mx_root` with the Space class for its type. It gets a property for `_parent`, `_model`, `_name` and each Reference and parameter, which reads `_mx_root` and `_mx_gen` and calls `_mx_stale()` | **high** |
+| In `_mx_sys.py`: the class `ThreadItems` with the attributes `held` and `way`, and the function `thread_items(store)` (_mx_sys.py:31-64) | `_mx_sys.pxd:97-114` declares `ThreadItems` an extension class with the two attributes, and `thread_items` a C function that returns one. modelx cannot rename them, add to them or take them out alone. `tests/test_item_cap.py:524` (`test_mx_sys_pxd`) compares the declarations with the exported file | **high** |
+| Where a thread keeps what it holds under a cap: `space._mx_tls.items.held` maps each key to a handle, whose `_mx_root` is the ItemSpace (_mx_sys.py:55-64; exporter.py:821-840) | `tracer.py:881-895` (`_itemspaces`): after a sample that sets a cap, the tracer reads the parameters of the Space from the ItemSpaces it finds there | **high** |
+| A tree is refused: `check_item_cap_spaces` (exporter.py:170) raises for a parameterized Space that has a Space below it | `builder.py:888-899` (`forwarded_names`) and the class of the handles have nothing for a child Space or a nested ItemSpace. Phases G and H of devnotes/007 change the two sides together | **high** |
+| The rest of the cap code is compiled as exported: `_mx_new_item`, `_mx_assign_params`, `_mx_copy_params`, `__delitem__`, `_mx_item_cap`, `_mx_set_item_cap`, `_mx_item_order` and `_mx_set_item_order` of a capped class; in `_mx_sys.py` the two errors, the members of the cap on `BaseSpace`, and the functions `item_order`, `item_discarded`, `item_unordered`, `check_item_order`, `item_stale` and `item_in_use` | Nothing mirrors them. Each has to compile under Cython with the declarations above, and to run on the C fields. `tests/test_item_cap.py:319` names those of the class, and the sample `item_cap` (`tests/test_samples.py:260`) runs the compiled model beside the exported one under caps | medium |
+| The documentation of the option: the section *A cap on ItemSpaces* of the docstring of `export_model`, and the figures in the release notes of v0.34.0 | `doc/source/itemcap.md` repeats the rules in short, and has the figures of the release notes | low |
+
+**What `_mx_sys.py` has to allow for.** It is compiled as it is into every
+compiled model, under `_mx_sys.pxd`. Three things in it are there for that:
+
+- No function of it reads `_mx_gen`, `_mx_tls` or `_mx_order` of a Space.
+  They are C fields of a class that `_mx_sys` has no type for, so the cap code
+  passes what such a function needs as arguments.
+- `held` and `way` of `ThreadItems` are declared `public` for
+  `check_item_order()`, which is given a `ThreadItems` without a type.
+- `BaseSpace._mx_clear_items()` allows for `_mx_itemspaces` being `None`: in a
+  compiled model every Space has the field.
+
+**What a change on the modelx side alone does.** Tried on 2027-01-01 with the
+model of `tests/test_item_cap.py`. One name was changed in a copy of the
+exported package, which still ran as plain Python each time, and `mx2cy` then
+translated and compiled the copy:
+
+| Changed in the export alone | What modelx-cython makes of it |
+|---|---|
+| `_mx_cap` renamed; `_mx_clear` renamed | The build stops. Cython refuses the cache assignments of the method, which are not rewritten: `Cannot assign None to double` |
+| `thread_items` renamed | The build stops: `Non-extern C function 'thread_items' declared but not defined` |
+| A capped object gets one more attribute; `_mx_gen` renamed | It builds, and the compiled package cannot be imported: `AttributeError: '..._c_P' object has no attribute ...` |
+| `ThreadItems.held` renamed; `ThreadItems` gets one more attribute; a handle gets one more attribute; `_mx_root` renamed; the prefix `_h_` changed | It builds, and runs without a cap. The first request under a cap raises `AttributeError` |
+| The local variable `_mx_root` renamed, and the attribute of that name not | It builds, and runs without a cap. Under a cap, the first request that reuses an object raises `AttributeError` |
+| `_mx_clear_items` renamed; the local variable `_mx_handle` renamed | It builds, and runs under a cap too, until `_mx_clear_items()` is called under a cap, which raises `AttributeError` |
+| The attribute `items` of the `threading.local` renamed | It builds, and runs where the sample sets no cap. Where the sample sets one, the parameters of the Space get no field, and the first request raises `AttributeError`, with a cap or without |
+| The local variables `_mx_items`, `_mx_way`, `_mx_key` or `_mx_last` renamed; `_mx_stale` renamed | It builds and runs. Only `_mx_last` shows, in the time of a request for arguments that the thread does not hold: 505 ns for 462 ns |
+
+So most of these breaks show neither in the build nor in a run without a cap.
+Two things catch them. On the modelx side, a change of the generated cap code
+changes `modelx/tests/export/samples/golden_exports_item_cap.json`, which is
+the moment to go through this list. On the modelx-cython side, the sample
+`item_cap` of its tests runs the compiled model under caps.
+
 ### 2.3 Serializer-format couplings (test fixtures)
 
 - Eleven sample model directories under `modelx_cython/tests/samples/`
@@ -252,6 +332,8 @@ When changing any of the following in modelx, check the listed dependents:
 | `Interface.__repr__` format; pickling behavior of Interface/`*Impl` objects outside serialization (`Interface.__reduce__`/`__getstate__`) | spymx-kernels (values are cloudpickled to the Spyder frontend; repr strings shown in MxDataViewer) |
 | `VERSION` tuple shape or `__version__` string scheme | spymx-kernels version gates (numeric 3-tuple / numeric first three dot-components) |
 | **Anything in `modelx/export/`** — file names, `_mx_*`/`_m_`/`_c_`/`_f_`/`_v_`/`_has_` prefixes, `_mx_sys.py` class/attribute layout, generated method names/signatures/bodies, module globals, new module kinds | modelx-cython (`consts.py`, `_mx_sys.pxd`, tracer/parser/transformer/builder/cli). The hand-maintained `_mx_sys.pxd` mirror is the most fragile artifact. |
+| **The cap code** that `use_item_cap` generates: the marker `_self._mx_cap = 0`; the names in `CAP_ATTRS`, `ORDER_ATTR`, `GEN_ATTR`, `CLEAR_METHOD` and `HANDLE_CLS_PREFIX`; the local variables of the capped `__call__` and of `_mx_clear_items`; the slots and the constructor of the class of the handles; `ThreadItems`, its attributes, `thread_items()` and the attribute `items` of the `threading.local`; lifting the refusal of a tree | modelx-cython, by the last part of section 2.2: `consts.py`, `typedefs.py` (`CAP_FIELDS`, `HANDLE_FIELDS`), `_mx_sys.pxd`, parser, builder, transformer and tracer. Try the compiled model **under a cap**: most of these breaks show neither in the build nor in a run without one. A diff in `golden_exports_item_cap.json` is the sign that this row applies |
+| The rules of a cap in the docstring of `export_model`, or the figures for the option in the release notes | `doc/source/itemcap.md` of modelx-cython, which repeats both |
 | Serializer read-compat window (`serializer_version` dispatch), `modelx.serialize.jsonvalues` | modelx-cython test fixtures (v6) and the lifelib-based test |
 
 **Improvement opportunities noted during the audit** (changes on the
@@ -264,3 +346,7 @@ dependents' side, recorded here so they are not lost):
   `pyproject.toml` should carry version bounds; `parser.py:140` TODO asks
   modelx.export to emit an authoritative child-space list, which would remove
   the most fragile parsing heuristic.
+- modelx-cython, added 2027-01-01: `mx2cy` could refuse a package that an
+  older modelx exported with a message of its own, where it stops with
+  `KeyError: '_self'` today. The version bound above keeps a user from that
+  only where the package was exported by the modelx that is installed.
