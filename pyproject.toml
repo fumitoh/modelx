@@ -1,0 +1,104 @@
+# The metadata of the package, its dependencies and the configuration of the
+# development tools. The specification of the standard tables is at
+# https://packaging.python.org/en/latest/specifications/pyproject-toml/
+
+[build-system]
+# 77.0.3 is the first release that supports license and license-files as
+# PEP 639 defines them.
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "modelx"
+dynamic = ["version"]   # See [tool.setuptools.dynamic]
+description = "Build and run complex models composed of formulas and data"
+readme = "README.rst"
+requires-python = ">=3.10"
+license = "LGPL-3.0-only"
+license-files = ["LICENSE.txt", "LICENSE.GPL.txt"]
+authors = [{name = "Fumito Hamamura", email = "fumito.ham@gmail.com"}]
+keywords = ["model development"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Intended Audience :: Science/Research",
+    "Topic :: Office/Business :: Financial",
+    "Topic :: Office/Business :: Financial :: Accounting",
+    "Topic :: Office/Business :: Financial :: Investment",
+    "Topic :: Office/Business :: Financial :: Spreadsheet",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
+dependencies = [
+    "networkx>=2.2",
+    "asttokens",
+    "libcst",
+]
+
+[project.urls]
+Homepage = "https://github.com/fumitoh/modelx"
+
+# Development dependencies, which are not part of the package metadata. They do
+# not repeat the dependencies of modelx, so install modelx together with a
+# group. The --group option needs pip 25.1 or later:
+#
+#     python -m pip install -e . --group test
+#
+[dependency-groups]
+dev = [
+    {include-group = "test"},
+    {include-group = "docs"},
+    "build",
+]
+test = [
+    {include-group = "test-freethreaded"},
+    "pytest-benchmark",
+    "QuantLib",
+]
+# The tests of the exported models, which run on free-threaded Python as well.
+# QuantLib has no wheel for it, and only test_lifelib.py::test_assets needs it.
+test-freethreaded = [
+    "lifelib @ git+https://github.com/fumitoh/lifelib.git",
+    "numpy>=1.16.5",
+    "openpyxl",
+    "pandas",
+    "psutil",
+    "pytest",
+    "scipy",
+]
+docs = [
+    "myst_parser",
+    "openpyxl",
+    "pandas",
+    "pydata_sphinx_theme",
+    "sphinx",
+    "urllib3>=2.5.0",
+]
+
+[tool.setuptools]
+# Take only the modules of the packages found below. With the default, true, a
+# build without isolation puts modelx/tests into the wheel as well, if
+# setuptools-scm is installed.
+include-package-data = false
+
+[tool.setuptools.packages.find]
+include = ["modelx", "modelx.*"]
+exclude = ["modelx.tests*"]
+namespaces = false
+
+[tool.setuptools.dynamic]
+# VERSION is a tuple of literals, which setuptools reads without importing
+# modelx. __version__ is computed from it, so reading that would import modelx
+# and need its dependencies at build time.
+version = {attr = "modelx.VERSION"}
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    "ignore::UserWarning",
+]

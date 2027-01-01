@@ -4393,9 +4393,8 @@ functions, and documented.
     `>=3.10`, and the classifiers for 3.7, 3.8 and 3.9 are gone. The installation page
     says so, and the release notes have it under *Backward Incompatible Changes*. The
     documentation of the option gives no version. Left as they are: the code that allows
-    for older versions, in the serializers and the exporter, the remarks about Python 3.6
-    and 3.7 in docstrings and in the tutorial, and `.travis.yml`, `tox.ini` and
-    `requirements-doc.txt`, which name old versions and which the CI does not use.
+    for older versions, in the serializers and the exporter, and the remarks about
+    Python 3.6 and 3.7 in docstrings and in the tutorial.
   - **All of the documentation is in the docstring of `export_model`**, as planned. It
     was listed for review, and the PR merged as it was.
   - **The time of a new key by cap, and what the handle costs, are in the release notes**

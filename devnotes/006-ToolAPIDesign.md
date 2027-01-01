@@ -1367,7 +1367,7 @@ Each PR stands alone and keeps `test_spyder_surface.py` byte-identical.
   - dynamic Cells and argument refs; Space formula; null formula;
   - the stale-name regression after a formula edit (the depgraph/d13 trap), and chains cached on the code object beside it;
   - chains, using the f03 function, on every leg of the 3.9–3.14 matrix;
-  - BasicTerm_S's 8 used-by pairs (lifelib is already in requirements-travis.txt);
+  - BasicTerm_S's 8 used-by pairs (lifelib is already in the `test` dependency group of `pyproject.toml`);
   - the used-by recipe with `same` for every Reference and Cells that is a precedent on BasicTerm_S: no exception, and `len(tracegraph)` unchanged. A bare `==` raised for all 42 there (fix-final/e02);
   - ReferenceNode `==` and hash;
   - inheritance used-by: Base → Mid → Sub, Sub2(Base) redefining `k`, Sub3(Base) with its own `foo`, MI(B1, B2). Assert the T10 used-by sets and the `same(p, r)` sets as in fix-used-by/u01. `used_by(Base.k)` has 8 entries and excludes Sub2; `used_by(B2.k)` is empty;

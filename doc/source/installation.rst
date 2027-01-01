@@ -25,7 +25,7 @@ Package dependency
 The packages listed below are either required by modelx,
 or can be used with modelx to develop models more efficiently.
 
-* NetworkX (>=2.0) (required)
+* NetworkX (>=2.2) (required)
 * asttokens (required)
 * LibCST (required)
 * pandas (nearly required, not installed from modelx dependency)
@@ -41,7 +41,7 @@ so you should install them separately if they are missing.
 networkx
 ^^^^^^^^
 `NetworkX <http://networkx.github.io/>`_ is a required package that modelx
-depends on. Version 2.0 or newer is required.
+depends on. Version 2.2 or newer is required.
 
 asttokens
 ^^^^^^^^^
@@ -132,7 +132,10 @@ at the top of the source directory::
 
 To install the latest development version instead of the released version,
 clone the `modelx repository`_  from github,
-and install them from the cloned repos in `editable mode`_.
+and install them from the cloned repos in `editable mode`_,
+with ``pip`` 21.3 or newer::
+
+    > pip install -e .
 
 .. _modelx repository: https://github.com/fumitoh/modelx
 .. _editable mode: https://pip.pypa.io/en/stable/reference/pip_install/#editable-installs
