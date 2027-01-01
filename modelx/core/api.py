@@ -1666,7 +1666,10 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
       any depth: ``Projection[i].Assumptions`` raises
       ``ItemDiscardedError`` once ``Projection[i]`` is discarded, where
       the object of the child Space would answer for other arguments.
-      Its ``_parent`` is the handle it was read from.
+      Its ``_parent`` is the handle it was read from. A Reference that
+      refers to a Space of the same ItemSpace, such as a short name for
+      a child Space, is read from a handle as the handle of that Space,
+      and one that refers to a Cells of it as the method of a handle.
     * A discarded ItemSpace that is asked for again would be calculated
       again from the start, without notice. So the order of the
       requests is checked: a thread asks for the ItemSpaces of a Space
@@ -1784,10 +1787,9 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
       that has the code is cleared with its ItemSpace, as any other
       child Space is.
     * A formula that returns its own Space, ``_space``, gives its caller
-      the object of the ItemSpace, not a handle. So does a Reference to
-      a Space or to a Cells of the same ItemSpace that is read from a
-      handle. Nothing checks such an object once its ItemSpace is
-      discarded.
+      the object of the ItemSpace, not a handle, and so does one that
+      returns a Space or a Cells of its ItemSpace. Nothing checks such
+      an object once the ItemSpace is discarded.
     * The generated code is larger with the option, mostly by the class
       of the handles, which has a method for each Cells of its Space.
       The module of lifelib's ``BasicTerm_SC`` has 1,891 lines with the
@@ -1800,7 +1802,8 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
     * Compiling a model exported with the option requires a
       `modelx-cython`_ later than v0.1.0. It does not compile a model
       in which a Space that has the code of the cap has child Spaces
-      yet.
+      yet. In a compiled model a Reference that refers into the same
+      ItemSpace is still read from a handle as the object.
 
     .. _modelx-cython: https://github.com/fumitoh/modelx-cython
 

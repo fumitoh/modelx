@@ -175,7 +175,8 @@ Enhancements
 
   * The child Spaces of an ItemSpace are reused with it: they are
     cleared and get the new arguments. A child Space that is read from
-    a handle is a handle as well.
+    a handle is a handle as well, and so is what a Reference refers to
+    in the same ItemSpace.
   * A parameterized Space that has another parameterized Space below
     it cannot be exported with the option yet: the export raises
     :obj:`NotImplementedError`.
