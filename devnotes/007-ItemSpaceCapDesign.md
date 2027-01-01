@@ -13,11 +13,11 @@ and `export_model`, with F2, modelx-cython has a page for it and requires Python
 and with F3, `devnotes/002-DependentPackages.md` lists what modelx-cython mirrors of the
 cap code. What is left of phase F is the two releases, with the lower bound on modelx that
 modelx-cython can declare only after the first. They wait until every milestone is
-completed (decision 51). Of phase G, the child Spaces, G1 and G2 are implemented on the
-intermediate branch `feature/item-cap-g`: a capped Space can have child Spaces, which are
-reused with each of its ItemSpaces, and a child Space that is read from a handle is a
-handle too. The compiled model (G3) and phase H, the nested ItemSpaces, are not
-implemented. Every figure was measured in the session.
+completed (decision 51). Of phase G, the child Spaces, G1 and G2 are implemented and on
+`main`: in the exported model a capped Space can have child Spaces, which are reused with
+each of its ItemSpaces, and a child Space that is read from a handle is a handle too. The
+compiled model (G3) and phase H, the nested ItemSpaces, are not implemented. Every figure
+was measured in the session.
 Those of sections 1 to 11 are mostly from prototypes made by patching exported and
 mx2cy-generated code, and those in the records of section 12 are from the code of each PR.
 The prototype scripts lived in the session's scratchpad and are not in the repository, so
@@ -3366,13 +3366,14 @@ reaches `main` as one PR (decision 44, section 12.1).
     Space that is read from a handle is not checked.
   - How the last PR is merged, as one commit or with a commit for each task, is chosen
     when it is opened. Phase D went in with a merge commit, which keeps the commits of
-    its tasks as they are on the branch, and so did phase E.
+    its tasks as they are on the branch, and so did phase E and the branch of phase G.
   - Phase E was decided when E1 started: each of its tasks goes into the branch first.
     Phase G was decided when the pull request of G1 was opened: G1 and G2 go into
     `feature/item-cap-g`, which started from `main` at `c52b07d`. G3 is alone in
     modelx-cython, whose CI installs modelx from `main`, so it can be tested only once
-    that branch is on `main`. Still proposed, to be decided when it starts: H1 to H3. A
-    task that stands alone, such as A3 or F1, goes to `main` directly.
+    that branch is on `main`. It is, since fumitoh/modelx#351. Still proposed, to be
+    decided when it starts: H1 to H3. A task that stands alone, such as A3 or F1, goes
+    to `main` directly.
 
 ### 12.2 Overview
 
@@ -3414,10 +3415,9 @@ Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
 (fumitoh/modelx#314), B4 (fumitoh/modelx-cython#74), C1 (fumitoh/modelx-cython#75) and
 phase D (fumitoh/modelx#330), phase E (fumitoh/modelx-cython#82), F1
 (fumitoh/modelx#336), F2 (fumitoh/modelx-cython#83, and fumitoh/modelx-cython#84 for
-the figures of its page), which leaves its part of the release open, and F3
-(fumitoh/modelx#343). Phases B, C, D and E are complete, and phase F is but for the two
-releases. Of phase G, G1 and G2 are done on its branch (fumitoh/modelx#345 and
-fumitoh/modelx#348). A3, G3 and phase H remain.
+the figures of its page), which leaves its part of the release open, F3
+(fumitoh/modelx#343), and G1 and G2 of phase G (fumitoh/modelx#351). Phases B, C, D and E
+are complete, and phase F is but for the two releases. A3, G3 and phase H remain.
 
 Phase D went into `main` as one pull request, from the branch `feature/item-cap-d`
 (decision 44). Its tasks had been merged into the branch one by one: D1
@@ -3431,9 +3431,9 @@ tasks had been merged into the branch one by one: the CI trigger
 (fumitoh/modelx-cython#76), E1 (fumitoh/modelx-cython#77), E2 (fumitoh/modelx-cython#79)
 and E3 (fumitoh/modelx-cython#80). E4 turned out to be covered already.
 
-Phase G goes the same way in modelx, from the branch `feature/item-cap-g`. Both of its
-tasks are merged into it, G1 (fumitoh/modelx#345) and G2 (fumitoh/modelx#348). The branch
-has not gone into `main` yet.
+G1 and G2 of phase G went the same way in modelx, from the branch `feature/item-cap-g`.
+They had been merged into the branch one by one: G1 (fumitoh/modelx#345) and G2
+(fumitoh/modelx#348). G3 is in modelx-cython, and was not part of the branch.
 
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
@@ -4682,6 +4682,21 @@ this record.
   - all 17 checks of the CI.
 
 ### 12.9 Phase G: child Spaces
+
+G1 and G2 are in modelx, and on `main`. Their PRs went into `feature/item-cap-g`, which
+then went into `main` as one PR, fumitoh/modelx#351 (decision 44), with a merge commit.
+G3 is in modelx-cython, after them. Checked on the head of the branch when it went in:
+- Outside `devnotes/` its code was that of G2, file for file, so the checks of G2 stand.
+- The 16 models of five libraries of lifelib 0.17.5, exported by `main` as it was and by
+  the branch. The ids of the data objects, which differ from one process to the next, are
+  set aside.
+  - A default export gives the same modules for all 16: 99 modules, 66,394 lines.
+  - With the option, 13 give the same modules. `simplelife`, which was refused for its
+    two child Spaces, is exported, as 7 modules of 7,446 lines. `TradLife_A_EX1` and
+    `nestedlife` are refused as before, for their nested ItemSpaces.
+- modelx-cython `main`, its whole suite against the branch: 273 passed and 7 skipped, as
+  against `main` of modelx before.
+- All 17 checks of the CI, on the PR.
 
 **G1 (modelx): Reuse of an ItemSpace with child Spaces** (decision 12, section 5.9). Done:
 fumitoh/modelx#345, rebase-merged into `feature/item-cap-g` as two commits, the code with
