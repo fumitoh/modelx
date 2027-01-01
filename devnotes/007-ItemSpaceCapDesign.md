@@ -3385,9 +3385,9 @@ Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
 (fumitoh/modelx#311), B2 (fumitoh/modelx#313), B1 (fumitoh/modelx-cython#72), B3
 (fumitoh/modelx#314), B4 (fumitoh/modelx-cython#74), C1 (fumitoh/modelx-cython#75) and
 phase D (fumitoh/modelx#330), phase E (fumitoh/modelx-cython#82), F1
-(fumitoh/modelx#336) and F2 (fumitoh/modelx-cython#83), which leaves its part of the
-release open. Phases B, C, D and E are complete. A3, F3, the two releases and phases G
-and H remain.
+(fumitoh/modelx#336) and F2 (fumitoh/modelx-cython#83, and fumitoh/modelx-cython#84 for
+the figures of its page), which leaves its part of the release open. Phases B, C, D and E
+are complete. A3, F3, the two releases and phases G and H remain.
 
 Phase D went into `main` as one pull request, from the branch `feature/item-cap-d`
 (decision 44). Its tasks had been merged into the branch one by one: D1
@@ -4457,6 +4457,7 @@ functions, and documented.
 **F2 (modelx-cython): Documentation and release** (decision 50). Done, but for the
 release: fumitoh/modelx-cython#83, into `main` with a merge commit. It has documents, the
 package metadata and tests, and changes no code of `modelx_cython`.
+fumitoh/modelx-cython#84 came after it, for the figures of the page.
 - What it has:
   - **A page for users**, *A cap on ItemSpaces* (`doc/source/itemcap.md`, 165 lines),
     after the page on free threading: exporting with `use_item_cap` and compiling; running
@@ -4495,22 +4496,36 @@ package metadata and tests, and changes no code of `modelx_cython`.
     page for users in modelx-cython, and the free-threaded export has one. The page repeats
     a part of the docstring of `export_model`: the loop, the sample for threads and the
     rules in short.
-  - **The page has figures of its own**, measured for it (below).
+  - **The page had figures of its own**, measured for it (below). That was taken back by
+    fumitoh/modelx-cython#84, as the next point says.
   - **modelx v0.34.0 is named before it is released**, 18 times in 7 files. If the release
     gets another number, these change with it.
   - **The order of the releases** is the one above.
-- **Open: the two repositories give different times for the compiled model.** The release
-  notes of modelx v0.34.0 have those of F1's record: 94 µs per point with each point
-  deleted, 84 µs under a cap of 1 and 96 µs under a cap of 1,000, 0.7 µs to 6.1 µs for
-  arguments that a thread does not hold, and about 30 ns for the handle. The page of
-  modelx-cython has those measured for it, which are about 15% lower. Both sets are of the
-  same code, and the memory and the sizes agree. One of the two documents can take the
-  figures of the other. F1's set has the exported and the compiled model measured on one
-  day, so it is the page that would change.
-- Measured for the page, all in one day on one machine: lifelib's `BasicTerm_SC` (lifelib
-  0.17.5) compiled by the code of `main`, over 2,000 model points after a first one on
-  CPython 3.13.18, `Projection[i].pv_net_cf()` for each. The time is the best of five
-  processes, and the memory is what is still allocated at the end.
+- **The page has the figures of the release notes of modelx**, since
+  fumitoh/modelx-cython#84, which was rebase-merged after this PR. The times that were
+  measured for the page came out about 15% lower than those of F1's record, which the
+  release notes of modelx v0.34.0 have. So the two repositories gave different times for
+  the same compiled model, on the same code. The memory and the sizes agreed. F1's set has
+  the exported and the compiled model measured on one day, so it is the page that changed:
+  - Its table has the rows and the values of the release notes: 94 µs per point with each
+    point deleted, 84 µs under caps of 1 and 10, and 96 µs under a cap of 1,000. Two of
+    its cells are empty, as they are there.
+  - The two sentences under it have 0.7 µs, 1.5 µs and 6.1 µs for arguments that a thread
+    does not hold, and about 30 ns for the handle.
+  - The time with the cap code and no cap, 92 µs, is that of fumitoh/modelx-cython#82, of
+    the same day. The release notes do not have it. It is a line under the table.
+  - The sample for threads gives its ratio to a loop on one thread, 2.6 on four cores,
+    where it gave the seconds of the faster day.
+  - A sentence names the release notes of modelx v0.34.0 as the place of the same
+    figures. If they change there, the page follows.
+  - A script compared the page with the release notes: the five rows of the table and the
+    four other figures are the same. The PR changes that page alone. It was merged before
+    its CI had finished, and the CI does not build the documentation.
+- Measured for the page, all in one day on one machine, and on the page until
+  fumitoh/modelx-cython#84: lifelib's `BasicTerm_SC` (lifelib 0.17.5) compiled by the code
+  of `main`, over 2,000 model points after a first one on CPython 3.13.18,
+  `Projection[i].pv_net_cf()` for each. The time is the best of five processes, and the
+  memory is what is still allocated at the end.
 
   | | Per point | Memory held |
   | --- | ---: | ---: |
