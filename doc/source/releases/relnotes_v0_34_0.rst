@@ -183,8 +183,7 @@ Enhancements
     no cap.
   * The cap and the ordering check are set before any calculation.
   * Compiling a model exported with the option requires a modelx-cython
-    later than v0.1.0, which does not compile a Space that has the code
-    of the cap and child Spaces yet.
+    later than v0.1.0.
 
   See *A cap on ItemSpaces* in :func:`~modelx.export_model` for the
   members, the rules and a sample for threads.
