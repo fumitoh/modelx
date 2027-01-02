@@ -5180,7 +5180,7 @@ handle is a handle.
     build nor as an error under a cap. The sample `item_cap` does catch it: with `_mx_up`
     renamed in its export, its script stops where it copies a child handle. mx2cy could
     refuse a class of handles whose `__slots__` are not the names that it declares. That
-    is not written (section 12.11).
+    is not written: fumitoh/modelx-cython#87 asks for it.
 
 ### 12.10 Phase H: nested ItemSpaces
 
@@ -5265,10 +5265,10 @@ Each is a task of its own.
   when every version of Cython that modelx-cython supports keeps the `.pxd` files that it
   loads under their full names. No issue is open for it in modelx-cython.
 - A check in mx2cy that the attributes of a class of handles are the ones that it
-  declares. Without it, a change of those names on the modelx side alone gives a compiled
-  model in which a child Space that is read from a handle is the object itself, with no
-  error (section 12.9, G3, and `devnotes/002-DependentPackages.md`). No issue is open for
-  it.
+  declares: fumitoh/modelx-cython#87. Without it, a change of those names on the modelx
+  side alone gives a compiled model in which a child Space that is read from a handle is
+  the object itself, with no error (section 12.9, G3, and
+  `devnotes/002-DependentPackages.md`).
 - An exported model that fails at its first ItemSpace when a Reference of a parameterized
   Space refers to a deleted object, or is given a plain value before a run:
   fumitoh/modelx#349.
