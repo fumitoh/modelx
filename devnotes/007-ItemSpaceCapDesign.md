@@ -208,7 +208,7 @@ The maintainer chose or agreed to every one of these in the session.
 | 50 | The oldest Python version | 3.10, for modelx itself: `python_requires` goes from 3.7 to 3.10. Decided at the review of F1. Decision 49 made a model exported with the cap code need Python 3.8 where modelx allowed 3.7, and F1 had either to say so in the documentation or to raise the requirement. The CI tests 3.10 to 3.14, so 3.10 is the oldest version that is tested. The documentation no longer gives a version for the option. The code that allows for older versions stays as it is (section 12.8). |
 | 51 | When modelx v0.34.0 is released | After all the milestones have been completed, as the maintainer said when G1 started. They are read here as the phases of the plan that were left then, G and H. Whether A3, which is low priority, is one of them was not said. So the option reaches a release with the trees, and the limits that the docstring and the release notes state between two tasks of those phases are not released. The lower bound on modelx that modelx-cython declares waits until then as well (section 12.8, F2). |
 | 52 | A Reference that refers into the same ItemSpace, read from a handle | Left as a documented limit, decided when G2 was written. For a Reference that refers to a Space or to a Cells of the same ItemSpace, such as a short name for a child Space, a handle gives the object itself, where the same Space read by its name is a handle. Nothing checks that object once the ItemSpace is reused, and a Cells that is called through it does not mark the ItemSpace as in use. The docstring of `export_model` lists it. A way to cover it is recorded as fumitoh/modelx#347, and is not a task of the plan (sections 5.4 and 12.9, G2). |
-| 53 | The nested ItemSpaces of an ItemSpace that is reused | When an ItemSpace is given other arguments, every parameterized Space in its tree discards its ItemSpaces, and the objects are dropped: as for any Space without a cap, and as decision 47 has it for `_mx_clear_items()`. Nested ItemSpaces are not reused unless their own Space has a cap, and a script that wants them reused gives the nested Space one (H2). Decided on 2027-01-02, after a first H1 had been written to decision 12. That work was discarded before it was pushed. It replaces the part of decision 12 that had the nested objects reused even without a cap. Step 4 of section 5.10 goes with that part: no nested object outlives a reuse of an ItemSpace above it, so none has the arguments of an earlier point. That was checked, also for three levels and for nested Spaces with caps of their own (section 10.23). In decision 36 it replaces the ground: `del` dropped the objects that the reuse above kept, and now both drop them. The rule of decision 36 stands, and the reuse that it leaves to a nested cap is within one ItemSpace above. What it costs on lifelib's `TradLife_A_EX1`: 1,921 nested objects over 12 points for 161, 1.6 ms of the 60.6 ms of a point in the exported model, and 30 MB that wait for the garbage collector after those points, more in a longer run (sections 5.10 and 10.23). Section 12.10 lists what it leaves open. |
+| 53 | The nested ItemSpaces of an ItemSpace that is reused | When an ItemSpace is given other arguments, every parameterized Space in its tree discards its ItemSpaces, and the objects are dropped: as for any Space without a cap, and as decision 47 has it for `_mx_clear_items()`. Nested ItemSpaces are not reused unless their own Space has a cap, and a script that wants them reused gives the nested Space one (H2). A nested Space that has a cap drops its objects as well when an ItemSpace above it is reused, and makes up to its cap of them anew for the next outer point: the maintainer confirmed that when it was asked, the same day. Decided on 2027-01-02, after a first H1 had been written to decision 12. That work was discarded before it was pushed. It replaces the part of decision 12 that had the nested objects reused even without a cap. Step 4 of section 5.10 goes with that part: no nested object outlives a reuse of an ItemSpace above it, so none has the arguments of an earlier point. That was checked, also for three levels and for nested Spaces with caps of their own (section 10.23). In decision 36 it replaces the ground: `del` dropped the objects that the reuse above kept, and now both drop them. The rule of decision 36 stands, and the reuse that it leaves to a nested cap is within one ItemSpace above. What it costs on lifelib's `TradLife_A_EX1`: 1,921 nested objects over 12 points for 161, 1.6 ms of the 60.6 ms of a point in the exported model, and 30 MB that wait for the garbage collector after those points, more in a longer run (sections 5.10 and 10.23). Section 12.10 lists what it leaves open. |
 
 ## 5. Semantics
 
@@ -706,6 +706,20 @@ entry in 21 runs, and none under 8 threads.
   ItemSpaces anew. So "no cap" means for a nested Space what it means for any Space: no
   limit, and no reuse. With a cap, the Space reuses its objects among the nested ItemSpaces
   of one outer point, and makes as many as the cap for each outer point.
+
+  The four combinations of an outer and an inner cap, as run on the prototype (section
+  10.23):
+
+  | Outer Space | Inner Space | Outer ItemSpaces | Inner ItemSpaces |
+  | --- | --- | --- | --- |
+  | Has a cap | Has no cap | Reused | Not reused. They are made anew for each outer point, and dropped at the next |
+  | Has a cap | Has a cap | Reused | Reused among the inner ItemSpaces of one outer point. When the outer ItemSpace moves to its next point they are dropped, and up to the cap of them are made anew |
+  | Has no cap | Has a cap | Not reused. Each is made once and kept, as today | Reused inside each outer ItemSpace, which holds up to the inner cap of them for a thread |
+  | Has no cap | Has no cap | Not reused | Not reused. As today, on the path without a cap |
+
+  The second row was asked of the maintainer, and confirmed: the objects of a nested Space
+  that has a cap are dropped too, and are not kept for the next outer point. Keeping them
+  would bring step 4 back for them.
 
   What it costs without a cap, on `TradLife_A_EX1`. For `risk_margin(0)` each of its first
   model points asks for 160 nested ItemSpaces: 16 values of `t0` times 10 projections.
@@ -1774,7 +1788,9 @@ With cap 1 the size of one ItemSpace hardly matters; these help nested Spaces an
   collector. It needs a place in every nested Space object for the objects that wait, and
   step 4, and it gives a nested Space without a cap a reuse that no other Space without a
   cap has. A first H1 was written that way, and discarded before it was pushed. A nested
-  cap gives the reuse where a script wants it.
+  cap gives the reuse where a script wants it. It was asked again for a nested Space that
+  has a cap, and decided the same way. There it would save the objects that the cap makes
+  for each outer point, 10 for `TradLife_A_EX1`, and it would need step 4 as well.
 - **Discarding the least recently used ItemSpace** in place of the oldest created (decision
   38). It is not needed. It would move an ItemSpace to the end of the order at every request
   for one that is held, where the oldest-created rule does nothing there. It was not
@@ -3400,6 +3416,24 @@ entry was compared with the export without the cap code.
   the outer ItemSpace; 81 with a cap of 2 on `N`; 41 with a cap of 1.
 - Under 8 threads, each taking every eighth of 120 points: four combinations of caps, no
   wrong entry of 1,440 and no error, on Python 3.13.18 and on free-threaded Python 3.14.6.
+
+**The four combinations of an outer and an inner cap.** The first model, 40 outer points,
+each asking for 3 ItemSpaces of `N`. The objects that were made, without the Space
+objects. No entry was wrong in any of the six runs.
+
+| Cap of `P` | Cap of `N` | Objects made for `P[i]` | Objects made for `N[t]` |
+| --- | --- | ---: | ---: |
+| 1 | None | 1 | 120 |
+| 1 | 1 | 1 | 40 |
+| 1 | 2 | 1 | 80 |
+| None | 1 | 40 | 40 |
+| None | 2 | 40 | 80 |
+| None | None | 40 | 120 |
+
+- Under an outer cap the objects for `N[t]` are made for each outer point: as many as the
+  point asks for, or as the cap of `N` allows.
+- Without an outer cap nothing above `N` is reused, and the cap of `N` works on its own
+  inside each outer ItemSpace.
 
 **An ItemSpace in use.** The first model, with an outer cap of 1 and two Cells of `N` that
 ask the Space `P` for the next point: `next_outer()`, and `mixed()`, which returns
@@ -5514,17 +5548,19 @@ open for the maintainer are at the end of this section.
   (`handle_name`). What a capped Space below a capped Space needs of them was not looked
   at.
 
-**Open, for the maintainer to decide.** Decision 53 is written into this note as it was
-given. These are the points where it leaves a choice, or where the note takes one reading
-of it.
+**For the maintainer to decide.** Decision 53 is written into this note as it was given.
+These are the points where it leaves a choice, or where the note takes one reading of it.
+The first is decided since, and the other four are open.
 
-1. **A nested Space that has a cap, when the ItemSpace above is reused.** The note has its
-   objects dropped too: "every parameterized Space in its tree". That is what makes step 4
-   unnecessary. A nested cap then reuses objects within one outer point only:
-   `TradLife_A_EX1` with a nested cap of 10 makes 10 nested objects for each point, 121
-   objects of the class over 12 points on the prototype, where it made 1,921 without a
-   nested cap, and would make 11 if a nested Space that has a cap kept its objects.
-   Keeping them there brings back step 4 and a place for the objects that wait.
+1. **A nested Space that has a cap, when the ItemSpace above is reused.** Decided: its
+   objects are dropped too, as "every parameterized Space in its tree" says. The
+   maintainer confirmed it when asked, on 2027-01-02 (decision 53, and the four
+   combinations of section 5.10). That is what makes step 4 unnecessary. A nested cap
+   reuses objects within one outer point only: `TradLife_A_EX1` with a nested cap of 10
+   makes 10 nested objects for each point, 121 objects of the class over 12 points on the
+   prototype, where it made 1,921 without a nested cap, and would make 11 if a nested
+   Space that has a cap kept its objects. Keeping them there would bring back step 4 and
+   a place for the objects that wait.
 2. **Until H3**, two things that H3 puts right. Both are proposed as limits that the
    docstring states, since H1 to H3 reach `main` together:
    - A parameterized child Space that is read from a handle is the Space object itself.
