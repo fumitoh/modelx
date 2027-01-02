@@ -1,6 +1,6 @@
 # Capped ItemSpaces: many model points in bounded memory
 
-Design record of a session with the maintainer, 2026-11-29 to 2027-01-01. Self-contained.
+Design record of a session with the maintainer, 2026-11-29 to 2027-01-02. Self-contained.
 
 **Status:** the design is decided, and it is being implemented by the plan of section 12,
 which says which PRs are done. Phase D of that plan is implemented and on `main`: the cap
@@ -13,11 +13,12 @@ and `export_model`, with F2, modelx-cython has a page for it and requires Python
 and with F3, `devnotes/002-DependentPackages.md` lists what modelx-cython mirrors of the
 cap code. What is left of phase F is the two releases, with the lower bound on modelx that
 modelx-cython can declare only after the first. They wait until every milestone is
-completed (decision 51). Of phase G, the child Spaces, G1 and G2 are implemented and on
-`main`: in the exported model a capped Space can have child Spaces, which are reused with
-each of its ItemSpaces, and a child Space that is read from a handle is a handle too. The
-compiled model (G3) and phase H, the nested ItemSpaces, are not implemented. Every figure
-was measured in the session.
+completed (decision 51). Phase G, the child Spaces, is implemented and on `main` of both
+repositories. In the exported model a capped Space can have child Spaces, which are reused
+with each of its ItemSpaces, and a child Space that is read from a handle is a handle too
+(G1 and G2). mx2cy compiles such an export, with the reuse of a tree and the handles of
+the child Spaces in C types (G3). Phase H, the nested ItemSpaces, is not implemented.
+Every figure was measured in the session.
 Those of sections 1 to 11 are mostly from prototypes made by patching exported and
 mx2cy-generated code, and those in the records of section 12 are from the code of each PR.
 The prototype scripts lived in the session's scratchpad and are not in the repository, so
@@ -3278,7 +3279,8 @@ Not tested:
 
 - The compiled form of the reuse of a tree; the handle for child Spaces and nested ItemSpaces;
   marking enclosing ItemSpaces as in use; more than two levels of nesting. The handle for
-  child Spaces is built and tested since, in G2, in the exported model.
+  child Spaces is built and tested since, in G2 in the exported model and in G3 in the
+  compiled one, where the reuse of a tree is compiled too.
 - The capped `__call__` and the handle in the pure-Python export (only the compiled form was
   built for a single Space, and only the logic for trees). Built and tested since for a
   single Space, in D3 to D6, and compiled as the exporter writes them, in E1.
@@ -3371,7 +3373,8 @@ reaches `main` as one PR (decision 44, section 12.1).
     Phase G was decided when the pull request of G1 was opened: G1 and G2 go into
     `feature/item-cap-g`, which started from `main` at `c52b07d`. G3 is alone in
     modelx-cython, whose CI installs modelx from `main`, so it can be tested only once
-    that branch is on `main`. It is, since fumitoh/modelx#351. Still proposed, to be
+    that branch is on `main`. It is, since fumitoh/modelx#351, and G3 went into `main`
+    of modelx-cython directly (fumitoh/modelx-cython#86). Still proposed, to be
     decided when it starts: H1 to H3. A task that stands alone, such as A3 or F1, goes
     to `main` directly.
 
@@ -3402,7 +3405,7 @@ reaches `main` as one PR (decision 44, section 12.1).
 | F3 | modelx | The notes of the repository | F1 | |
 | G1 | modelx | Reuse of an ItemSpace with child Spaces | D6 | 12 |
 | G2 | modelx | The handle over child Spaces | G1 | 9, 12, 52, fumitoh/modelx#347 |
-| G3 | modelx-cython | Child Spaces in the compiled model | G2, E3 | 12 |
+| G3 | modelx-cython | Child Spaces in the compiled model | G2, E3 | 9, 12, 52, cython/cython#8330 |
 | H1 | modelx | Nested ItemSpaces under an outer ItemSpace that is reused | G1 | 6, 12, 36 |
 | H2 | modelx | The cap of a nested Space | H1 | 32 |
 | H3 | modelx | The handle over nested ItemSpaces | H2, G2 | 6, 9 |
@@ -3416,8 +3419,9 @@ Done so far, in the order they were merged: A1 (fumitoh/modelx#310), A2
 phase D (fumitoh/modelx#330), phase E (fumitoh/modelx-cython#82), F1
 (fumitoh/modelx#336), F2 (fumitoh/modelx-cython#83, and fumitoh/modelx-cython#84 for
 the figures of its page), which leaves its part of the release open, F3
-(fumitoh/modelx#343), and G1 and G2 of phase G (fumitoh/modelx#351). Phases B, C, D and E
-are complete, and phase F is but for the two releases. A3, G3 and phase H remain.
+(fumitoh/modelx#343), G1 and G2 of phase G (fumitoh/modelx#351), and G3
+(fumitoh/modelx-cython#86). Phases B, C, D, E and G are complete, and phase F is but for
+the two releases. A3 and phase H remain.
 
 Phase D went into `main` as one pull request, from the branch `feature/item-cap-d`
 (decision 44). Its tasks had been merged into the branch one by one: D1
@@ -3433,7 +3437,8 @@ and E3 (fumitoh/modelx-cython#80). E4 turned out to be covered already.
 
 G1 and G2 of phase G went the same way in modelx, from the branch `feature/item-cap-g`.
 They had been merged into the branch one by one: G1 (fumitoh/modelx#345) and G2
-(fumitoh/modelx#348). G3 is in modelx-cython, and was not part of the branch.
+(fumitoh/modelx#348). G3 is in modelx-cython, and was not part of the branch: it went
+into `main` there directly, as fumitoh/modelx-cython#86.
 
 Phases A, B and C do not depend on the cap and can go at any time, in their own order.
 Phase D is the cap in the exported model, phase E the same in the compiled model, phase F
@@ -4160,7 +4165,8 @@ nothing of the exported body.
       renamed or taken out in modelx alone any more.
   - `_mx_itemspaces` is not `public` any more, in any compiled model, as before E1.
   - `_mx_clear` stays a plain method. Declared a C method in a hand-edited copy, it gave
-    no gain that shows: 886 ns against 889 ns for a new key.
+    no gain that shows: 886 ns against 889 ns for a new key. G3 makes it a C method
+    after all, for the Spaces below a capped Space (section 12.9).
   - The oldest ItemSpace is still read by `next(iter(...))`, as exported. The figures are
     below.
 - Measured on the compiled `BasicTerm_SC`, Python 3.13.18. Nanoseconds for a request with
@@ -4685,7 +4691,8 @@ this record.
 
 G1 and G2 are in modelx, and on `main`. Their PRs went into `feature/item-cap-g`, which
 then went into `main` as one PR, fumitoh/modelx#351 (decision 44), with a merge commit.
-G3 is in modelx-cython, after them. Checked on the head of the branch when it went in:
+G3 is in modelx-cython, after them, and on its `main` (fumitoh/modelx-cython#86).
+Checked on the head of `feature/item-cap-g` when it went in:
 - Outside `devnotes/` its code was that of G2, file for file, so the checks of G2 stand.
 - The 16 models of five libraries of lifelib 0.17.5, exported by `main` as it was and by
   the branch. The ids of the data objects, which differ from one process to the next, are
@@ -4903,7 +4910,8 @@ itself. What a handle gives for a child Space is a handle now, at any depth.
     script, reading a Reference to a child Space then takes 260 ns in place of 91 ns, and
     a model point takes the same time. In a compiled model the handle would still give
     the object: the typed handle of E3 writes a property of its own for every Reference,
-    after the exported ones, and that one takes over.
+    after the exported ones, and that one takes over. G3 has changed that: the typed
+    handle leaves out a name for which the exported class has a property (see G3).
 - Found on the way, and not a matter of the cap: fumitoh/modelx#349. On `main`, with the
   default export, a model in which a Reference of a parameterized Space refers to a Cells
   or a Space that was deleted stops with `AttributeError` at its first ItemSpace.
@@ -4951,34 +4959,228 @@ itself. What a handle gives for a child Space is a handle now, at any depth.
     test left out too;
   - the docstring builds in Sphinx with no warning.
 
-**G3 (modelx-cython): Child Spaces in the compiled model**
-- `_mx_clear` for the classes of the child Spaces, the typed tree reuse, and the handles of
-  G2 as extension classes. The compiled form of the reuse of a tree was not built in the
-  session.
-- From E3: mx2cy makes an extension class of `_h_<Space>` only where `<Space>` is a capped
-  class. A handle class of G2 for a child Space passes through as a plain Python class
-  until G3 takes it in. The handle of the parent has no property for a child Space.
-- From G1: modelx-cython on `main` stops the build on an export in which a capped Space
-  has child Spaces, with `Cannot assign None to long long` in the `_mx_clear()` of a child
-  class. It rewrites `_mx_clear()` only in a class that has the marker of a capped class,
-  which a class below one has not. The reuse reaches each Space below as
-  `_mx_root.<path>`, through the variable that the translation types. A locked class
-  below a capped Space has `_mx_clear()` as well.
-- From G2: the class of the handles of a capped Space has a property for each child Space,
-  and the class of each Space below has a class of handles of its own, with the slots
-  `_mx_up`, `_mx_space`, `_mx_root` and `_mx_gen`. None of it was compiled: the build
-  stops before, as above. Read from the code of modelx-cython on `main`:
-  - `forwarded_names` leaves a child Space out, so the typed handle writes no property of
-    its own over the one that modelx exports for a child Space.
-  - `__init__` of a handle of a Space below reads `_mx_root` and `_mx_gen` of the handle
-    it is given. In the typed handle `_mx_gen` is a C field that Python code cannot reach
-    (`HANDLE_FIELDS`). So a class of handles that passes through as a plain class cannot
-    be made from a typed handle: in a small compiled example with the fields declared
-    that way, reading the child Space raised `AttributeError`.
-  - If fumitoh/modelx#347 is taken up, the typed handle has to leave out the References
-    for which the exported class defines a property. Its own property for a Reference
-    comes later in the class and takes over: on a small model the compiled handle gave
-    the object.
+**G3 (modelx-cython): Child Spaces in the compiled model** (decisions 9, 12, 52). Done:
+fumitoh/modelx-cython#86, rebase-merged into `main` of modelx-cython as five commits. It
+stands alone in modelx-cython, so it had no intermediate branch (section 12.1). mx2cy
+stopped the build on an export in which a capped Space has child Spaces, with `Cannot
+assign None to long long` in the `_mx_clear()` of a child class. It compiles such an
+export now, and the compiled model runs like the exported one: the objects of the child
+Spaces go to the next key with their ItemSpace, and a child Space that is read from a
+handle is a handle.
+- 587 lines added and 81 changed, in six files of `modelx_cython`, their comments and
+  docstrings included:
+  - `builder.py`: **each Space class knows the class above it.** modelx exports the
+    classes of the child Spaces of `<Space>` into the package `_m_<Space>`, so the class
+    above follows from the name of the module. `link_classes()` sets `ClassInfo.parent`
+    and `children` once every module is read. A class below a capped Space has no marker
+    of its own: `cap_root` is the nearest capped class above it, and `is_below_capped`
+    says that there is one. `handle_name` gives the class of the handles of such a class
+    too, `handle_fields` the attributes of a handle with their types, and `handle_object`
+    the attribute that has the object of its own Space.
+  - `parser.py`: `ModuleVisitor.clear_classes`, the classes that define `_mx_clear`, and
+    `param_assigns`, what `_mx_assign_params` of a class assigns, read from its body.
+  - `typedefs.py`: the four attributes of a handle of a Space below, in the tuple
+    `BELOW_HANDLE_FIELDS`.
+
+    | Attribute | Declared as | Why so |
+    | --- | --- | --- |
+    | `_mx_up` | the class of the handles of the Space above | `__init__` reads `_mx_gen` of the handle it is made from, a C field that Python code cannot reach. So the variable it is read through needs that class for its type. |
+    | `_mx_space` | `readonly`, the Space class | With the type, the methods of the handle call the Cells in C. |
+    | `_mx_root` | `readonly`, the capped class | The generation and the mark of an ItemSpace in use are read and set as C fields. |
+    | `_mx_gen` | `long long` | |
+
+  - `transformer.py`, for `_mx_clear()`: it is written for the compiled caches in every
+    class that defines it, where E1 did so in a capped class only, and it is a C method,
+    with `@_mx_cy.ccall` and a `cpdef` line in the `.pxd` file. A locked class below a
+    capped Space keeps an empty dict for a Cells that is cached in one, because its Cells
+    do not make the dict again.
+  - `transformer.py`, for the capped `__call__`: each call
+    `_self._mx_assign_params(_mx_root.<path>, <args>)` is replaced by the statements of
+    that method on the object, so the new arguments are set as C fields
+    (`_assign_params_in_place`).
+  - `transformer.py`, for the class of the handles of a Space below: an extension class,
+    as that of a capped Space is since E3. The four attributes are declared in place of
+    `__slots__` and in the `.pxd` file, and the two parameters of `__init__` have their
+    types. `_mx_up` and `_mx_root` have classes of the modules above for their types, by
+    their full names, and the `.pxd` file cimports those modules.
+  - `cli.py`: `link_classes()` once the modules are read, and the switch for the function
+    of the build failure below. `consts.py`: the names.
+
+  For `A` below `T[i]` of the sample, in the `.pxd` file:
+
+  ```cython
+  cdef class _h_A:
+
+      cdef ItemCap_nomx_cy._mx_classes._h_T _mx_up
+      cdef readonly _c_A _mx_space
+      cdef readonly ItemCap_nomx_cy._mx_classes._c_T _mx_root
+      cdef long long _mx_gen
+  ```
+
+  And where `__call__` of `T` gives an object to another key:
+
+  ```python
+          _mx_root._mx_clear()            # a C method
+          _mx_root._mx_itemspaces.clear()
+          _mx_root.i = i                  # was _self._mx_assign_params(_mx_root, i)
+          _mx_root.A._mx_clear()
+          _mx_root.A.i = i                # was _self._mx_assign_params(_mx_root.A, i)
+  ```
+
+- The rest of a class of handles is compiled as modelx exported it: the method for each
+  Cells, `__getattr__`, `_mx_stale()`, the properties `_space`, `_parent` and `_cells`,
+  and the property for each child Space.
+- In modelx, the docstring of `export_model` and the release notes of v0.34.0 lose the
+  limit that G1 had put there, that modelx-cython does not compile a capped Space with
+  child Spaces. That change came with this record, in one pull request.
+- Settled here. The typed reuse, what a script reaches of a child handle, and the function
+  of the build failure below were listed for review, and the PR merged as it was:
+  - **The reuse is typed, which reverses a choice of E2.** E2 left `_mx_clear()` a plain
+    method, because a C method showed no gain for a Space without child Spaces. In a
+    tree, each Space below costs two Python calls at a reuse. Compiled, with the reuse
+    as modelx exports it and typed, in nanoseconds:
+
+    | | As exported | Typed |
+    | --- | ---: | ---: |
+    | A request that reuses a tree of five Spaces | 485 | 277 |
+    | The same for a Space without child Spaces | 316 | 265 |
+    | A model point | 575 | 359 |
+
+    A Space below costs about 42 ns at a reuse as exported and about 3 ns typed. The
+    price: modelx-cython now reads the body of `_mx_assign_params()` of modelx, which it
+    compiled as exported before.
+  - **A call stays as exported where the translation cannot put the statements in its
+    place.** That is where `_mx_assign_params` is anything but one assignment of a
+    parameter after another, and the model then runs as it did before G3. It is also
+    where the class at the path has no field for a parameter, as for a Space that the
+    sample never asks for, which cannot be used in the compiled model in any case
+    (fumitoh/modelx-cython#78): an assignment in place would stop the build there.
+  - **What a script reaches of a handle of a child Space:** `_mx_space`, the object of
+    the child Space, and `_mx_root`, the object of the ItemSpace, which it can read and
+    not set, as `_mx_root` of the handle of an ItemSpace. `_mx_up` and `_mx_gen` are for
+    the compiled code only. In the exported model a script can read and set all four.
+  - **A class of handles gets no property for a name that the exported class defines.**
+    E3 gave the compiled handle a property for each name that it reads from the object.
+    modelx writes the one for a child Space, and `_parent` of a handle of a Space below.
+    A property of the translation would come later in the class and take its place, so
+    the translation leaves those names out. It follows that the compiled handle keeps a
+    property that modelx writes for a Reference into the same ItemSpace
+    (fumitoh/modelx#347, decision 52): an export made by that issue's branch compiles,
+    and through 9 steps its compiled handles give what the exported ones give, handles
+    for those References among it. Without that branch such a Reference is read as the
+    object in both models.
+- Found on the way, and not a matter of the cap: on `main` of modelx-cython, with a
+  default export, a model did not build when a class cached an array in a memoryview, as
+  one does whose array is read by element, and the model had one of two shapes. The C
+  compiler stopped with `unknown type name '__Pyx_memviewslice'`. The sample of G3 met it
+  because it has Spaces three levels deep beside a Space that caches an array.
+  - The two shapes: a Space of the model caches the array, and another Space has a child
+    Space that has a child Space of its own; or a child Space caches the array, and
+    another Space has a child Space. With two levels and the array in a Space of the
+    model, the model built.
+  - **The cause is a bug in Cython**, reported as cython/cython#8330. Every module of a
+    translated model has the struct of each class of the model in its C file, and the
+    struct of a class with a memoryview needs the C type of one. A module that names no
+    memoryview should get that type from the `.pxd` file that names one. Cython keeps the
+    `.pxd` files that it loads for a module under the names by which they are cimported,
+    and not under their full names. Each `__init__.pxd` of a translated model reads
+    `from . cimport _mx_classes`, so the files of all the modules get the same name: each
+    replaces the one loaded before it, and the C declarations that the replaced file
+    needs are lost. Only the file loaded last is left, beside the module's own, which
+    Cython keeps under its full name.
+  - **The first commit of the PR works around it.** Where a module of a model names a
+    memoryview type, the `.pxd` file of every module that names none gets a function
+    that names one, which nothing calls. The module then names the type in its own file.
+
+    ```cython
+    cdef inline bint _mx_memview_decl(const double[:] x) noexcept:
+        return True
+    ```
+
+    It can go when every version of Cython that modelx-cython supports keeps the files
+    under their full names. modelx-cython requires Cython 3.2 or later.
+  - How it was found. The PR first gave a wrong cause, a Reference to the Space above. A
+    sample model that the maintainer asked for showed that no Reference is needed, and
+    the branch was rewritten once for it, on the maintainer's word. A second session
+    then traced the cause in Cython's source, from a package of 37 lines without modelx
+    in it, and the cause was written into the PR as a commit of its own.
+  - Checked in this session, with Cython 3.3.2. Printed from Cython while it compiled
+    the module of `B` of a generated package with `Data` and `A.B.C`: the entry
+    `_mx_classes` held the file of the module of `C`, and the file of the module of
+    `Data` was gone. With the key changed to the full name of the module in a copy of
+    Cython, the model built as `main` translated it, without the function. Cython 3.0.12
+    and 3.2.9 fail as 3.3.2 does. The other session found the same for 3.1.8 and for the
+    development branch of 2026-12-30.
+  - It is wider than memoryviews: two `.pxd` files of the same name in two packages, each
+    with an inline function, give a module that compiles and cannot be imported. mx2cy
+    writes no such function that is called.
+- Measured on a test model, Python 3.13.18, nanoseconds, the least of four runs:
+
+  | | Exported | Compiled |
+  | --- | ---: | ---: |
+  | A request that reuses a tree of five Spaces | 923 | 277 |
+  | The same for a Space without child Spaces | 561 | 265 |
+  | A tree created and deleted, without a cap | 5,498 | 3,814 |
+  | A Cells of a child Space, its handle kept | 52 | 33 |
+  | Reading a child Space from a handle | 123 | 30 |
+  | A Cells of a child Space, the child handle read each time | 200 | 61 |
+  | A Cells two levels down, the handles read each time | 349 | 98 |
+  | A parameter of a child Space, its handle kept | 59 | 12 |
+  | A model point, the Cells of the tree calculated | 1,538 | 358 |
+
+  - The two columns were measured together. The machine was faster than for G2's record,
+    whose figures for the exported model are higher.
+  - The translated source of `BasicTerm_SC`, which has no child Space, differs from what
+    `main` gave before in four lines: the `cpdef` line and the decorator of
+    `_mx_clear()`, and `_mx_root.idx = idx` for the call of `_mx_assign_params`.
+    `_mx_classes.py` has 2,101 lines for 2,100, and `_mx_classes.pxd` 234 for 233.
+  - A package without the cap code is translated as before, but for that function where
+    the model has a memoryview.
+- Tests:
+  - `test_item_cap.py`, 19 tests that translate and do not compile, 9 of them new, on a
+    model with trees: the classes and how they are linked; `_mx_clear()` of each kind of
+    class; the reuse, and what is put in place of a call; the classes of handles of the
+    Spaces below; a name that modelx defines; and a sample that sets a cap.
+  - `test_memoryview_decl.py`, new, 4 tests on default exports: the two shapes that did
+    not build, the two-level model that did, and a model without a memoryview.
+  - The sample `item_cap` gets a tree: `T[i]` with child Spaces two levels deep, one of
+    them locked, and a child Space below `Box.Item[n]`. `assert_cy.py` takes the exported
+    and the compiled model through the same 137 steps, 107 before: the values through
+    child handles under caps, kept handles, the mark of an ItemSpace in use,
+    `_mx_clear_items()`, random steps, and eight threads.
+- Checked:
+  - on the code that was merged, the whole suite on Python 3.13.18, against the code of
+    modelx `main` at `10b2457`: 286 passed and 7 skipped;
+  - all 25 checks of the CI, on the head that was merged, the job on free-threaded
+    Python among them;
+  - the command of that job on free-threaded Python 3.14.6 without the GIL, run when the
+    fix had 2 tests where it has 4: 278 passed and 5 skipped;
+  - the exported and the compiled test model through the same 115 steps, with no
+    difference;
+  - broken in 36 ways in a copy, the new code of the translator fails the tests 30 times
+    at once. Of the other six, three showed code that did nothing, which is gone, and
+    three showed code that no test covered, which has tests now;
+  - the documentation of modelx-cython builds with no warning.
+- Found while this record was written, for `devnotes/002-DependentPackages.md`: what a
+  change of the names of G2 on the modelx side alone does. One name was changed in a copy
+  of the export of the model with child Spaces of the tests, and `mx2cy` translated and
+  compiled the copy.
+  - `_mx_up` renamed, `_mx_space` of the handles renamed, or one more attribute given to
+    a handle of a Space below: it builds, and runs without a cap. Under a cap a child
+    Space that is read from a handle is the object itself, with no error, and a kept one
+    answers for other arguments once its ItemSpace is reused. The constructor of the
+    child handle raises `AttributeError` inside the property of the handle above, and
+    Python answers an `AttributeError` of a property by calling `__getattr__`, which
+    gives the object.
+  - `_mx_assign_params` renamed, or given a statement that is not an assignment of a
+    parameter: it builds and runs. The calls stay as exported, and a request that reuses
+    the tree of five Spaces of that model takes 810 ns for 540 ns. Its Spaces have more
+    caches to empty than those of the model measured above.
+  - The first is the only break of the cap code found so far that shows neither in the
+    build nor as an error under a cap. The sample `item_cap` does catch it: with `_mx_up`
+    renamed in its export, its script stops where it copies a child handle. mx2cy could
+    refuse a class of handles whose `__slots__` are not the names that it declares. That
+    is not written (section 12.11).
 
 ### 12.10 Phase H: nested ItemSpaces
 
@@ -5019,6 +5221,11 @@ itself. What a handle gives for a child Space is a handle now, at any depth.
 - The compiled form of H1 to H3, not built in the session. In the compiled model an
   ItemSpace is far larger and costlier to create than in the exported one, so keeping the
   nested objects matters more there; the PR measures it for `TradLife_A_EX1`.
+- From G3: `ClassInfo.cap_root` of a class is the nearest capped class above it, and the
+  types of the fields of a handle of a Space below follow from it. A class of handles
+  below a capped Space is an extension class only where the class above has one too
+  (`handle_name`). What a capped Space below a capped Space needs of them was not looked
+  at.
 
 ### 12.11 Not in this plan
 
@@ -5051,7 +5258,17 @@ Each is a task of its own.
   `_mx_sys.pxd`, and the bodies that modelx-cython regenerates. No issue is open for it.
 - A Reference into the same ItemSpace that is read from a handle as a handle:
   fumitoh/modelx#347 (decision 52). Its code is on a branch, with its tests (section 12.9,
-  G2). The compiled model needs a change in modelx-cython as well.
+  G2). The compiled model needs nothing more since G3: an export of that branch compiles,
+  and its compiled handles give handles for those References.
+- The function that names a memoryview type in the `.pxd` files of a translated model,
+  which works around a bug in Cython, cython/cython#8330 (section 12.9, G3). It can go
+  when every version of Cython that modelx-cython supports keeps the `.pxd` files that it
+  loads under their full names. No issue is open for it in modelx-cython.
+- A check in mx2cy that the attributes of a class of handles are the ones that it
+  declares. Without it, a change of those names on the modelx side alone gives a compiled
+  model in which a child Space that is read from a handle is the object itself, with no
+  error (section 12.9, G3, and `devnotes/002-DependentPackages.md`). No issue is open for
+  it.
 - An exported model that fails at its first ItemSpace when a Reference of a parameterized
   Space refers to a deleted object, or is given a plain value before a run:
   fumitoh/modelx#349.
