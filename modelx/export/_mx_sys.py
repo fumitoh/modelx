@@ -356,6 +356,17 @@ class BaseSpace(BaseParent):
             itemspaces.clear()
 
 
+def is_space_in(obj, parent):
+    """Return True if ``obj`` is a BaseSpace inside ``parent``."""
+    return isinstance(obj, BaseSpace) and obj._mx_is_in(parent)
+
+
+def is_cells_in(obj, parent):
+    """Return True if ``obj`` is a bound Cells method of a BaseSpace inside ``parent``."""
+    owner = getattr(obj, '__self__', None)
+    return isinstance(owner, BaseSpace) and owner._mx_is_in(parent)
+
+
 class MiniBaseSharedIO:
 
     def __init__(self, path, load_from, kwargs):

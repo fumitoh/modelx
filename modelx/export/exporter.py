@@ -443,12 +443,16 @@ class ParentTranslator:
             base_k = 'base.' + k
             self_k = SELF_NAME + '.' + k
 
-            if isinstance(v, (Cells, BaseSpace)):
+            if isinstance(v, (Cells, BaseSpace)) and v._is_valid():
 
                 proxy = parent._get_object(k, as_proxy=True)
                 refmode = proxy.refmode
                 if refmode == 'auto' or refmode == 'relative':
-                    if_clause = 'if ' + (base_k + '.__self__' if isinstance(v, Cells) else base_k) + '._mx_is_in(base_root) else ' + base_k
+                    check = (
+                        '_mx_sys.is_cells_in' if isinstance(v, Cells)
+                        else '_mx_sys.is_space_in'
+                    )
+                    if_clause = f'if {check}({base_k}, base_root) else {base_k}'
                     result.append(self_k + ' = ' + self.ref_value(parent, v) + ' ' + if_clause)
                 elif refmode == 'absolute' or (
                         refmode is None and isinstance(proxy.parent, Model)):
