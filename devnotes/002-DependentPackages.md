@@ -304,7 +304,8 @@ in the same way, with the model with child Spaces of `tests/test_item_cap.py`
 So most of these breaks show neither in the build nor in a run without a cap,
 and the first of the second table raises nothing under a cap either: it shows
 only in what a child Space read from a handle is. modelx-cython has no check
-that the attributes of a class of handles are the ones it declares.
+that the attributes of a class of handles are the ones it declares:
+fumitoh/modelx-cython#87 asks for one.
 Two things catch them. On the modelx side, a change of the generated cap code
 changes `modelx/tests/export/samples/golden_exports_item_cap.json`, which is
 the moment to go through this list. On the modelx-cython side, the sample
