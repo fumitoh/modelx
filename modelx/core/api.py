@@ -1798,9 +1798,7 @@ def export_model(model, path, use_slots=True, locked_spaces=None,
       ItemSpace, and arguments that a thread does not hold take longer
       as the cap grows.
     * Compiling a model exported with the option requires a
-      `modelx-cython`_ later than v0.1.0. It does not compile a model
-      in which a Space that has the code of the cap has child Spaces
-      yet.
+      `modelx-cython`_ later than v0.1.0.
 
     .. _modelx-cython: https://github.com/fumitoh/modelx-cython
 
